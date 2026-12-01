@@ -23,9 +23,9 @@
     "db:migrate": "npm run prisma:migrate --workspace=database",
     "db:deploy": "npm run prisma:deploy --workspace=database",
     "db:seed": "npm run prisma:seed --workspace=database",
-    "cpanel:install-api": "npm install --include=dev --no-audit --no-fund --workspace=apps/api --workspace=packages/shared --workspace=database --include-workspace-root",
-    "cpanel:prisma-generate": "npm run db:generate",
-    "cpanel:build-api": "npm run db:generate && npm run build:api",
+    "cpanel:install-api": "node -e \"const fs=require('fs'),p=require('path'),c=process.cwd(),i=c.indexOf('/nodevenv/'),s=i>-1?c.slice(i+10).split('/').filter(Boolean):[],v=i>-1&&s.length>=3?p.join(c.slice(0,i),...s.slice(0,-2)):'';const r=[c,fs.existsSync(p.join(c,'package.json'))?p.dirname(fs.realpathSync(p.join(c,'package.json'))):'',v].find(d=>d&&fs.existsSync(p.join(d,'scripts','cpanel-deploy.cjs')));if(!r){console.error('Could not locate repo root from',c);process.exit(1);}require(p.join(r,'scripts','cpanel-deploy.cjs'))('install-api');\"",
+    "cpanel:prisma-generate": "node -e \"const fs=require('fs'),p=require('path'),c=process.cwd(),i=c.indexOf('/nodevenv/'),s=i>-1?c.slice(i+10).split('/').filter(Boolean):[],v=i>-1&&s.length>=3?p.join(c.slice(0,i),...s.slice(0,-2)):'';const r=[c,fs.existsSync(p.join(c,'package.json'))?p.dirname(fs.realpathSync(p.join(c,'package.json'))):'',v].find(d=>d&&fs.existsSync(p.join(d,'scripts','cpanel-deploy.cjs')));if(!r){console.error('Could not locate repo root from',c);process.exit(1);}require(p.join(r,'scripts','cpanel-deploy.cjs'))('prisma-generate');\"",
+    "cpanel:build-api": "node -e \"const fs=require('fs'),p=require('path'),c=process.cwd(),i=c.indexOf('/nodevenv/'),s=i>-1?c.slice(i+10).split('/').filter(Boolean):[],v=i>-1&&s.length>=3?p.join(c.slice(0,i),...s.slice(0,-2)):'';const r=[c,fs.existsSync(p.join(c,'package.json'))?p.dirname(fs.realpathSync(p.join(c,'package.json'))):'',v].find(d=>d&&fs.existsSync(p.join(d,'scripts','cpanel-deploy.cjs')));if(!r){console.error('Could not locate repo root from',c);process.exit(1);}require(p.join(r,'scripts','cpanel-deploy.cjs'))('build-api');\"",
     "test": "npm run test --workspaces --if-present",
     "test:api": "npm run test --workspace=apps/api",
     "test:web": "npm run test --workspace=apps/web"
