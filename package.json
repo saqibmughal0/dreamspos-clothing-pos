@@ -23,6 +23,9 @@
     "db:migrate": "npm run prisma:migrate --workspace=database",
     "db:deploy": "npm run prisma:deploy --workspace=database",
     "db:seed": "npm run prisma:seed --workspace=database",
+    "cpanel:install-api": "npm install --include=dev --no-audit --no-fund --workspace=apps/api --workspace=packages/shared --workspace=database --include-workspace-root",
+    "cpanel:prisma-generate": "npm run db:generate",
+    "cpanel:build-api": "npm run db:generate && npm run build:api",
     "test": "npm run test --workspaces --if-present",
     "test:api": "npm run test --workspace=apps/api",
     "test:web": "npm run test --workspace=apps/web"
