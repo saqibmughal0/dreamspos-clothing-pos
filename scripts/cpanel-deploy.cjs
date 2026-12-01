@@ -20,11 +20,23 @@ function getNodeModulesStatus(repoRoot) {
       return `symlink -> ${fs.readlinkSync(nmPath)}`;
     }
     if (stat.isDirectory()) {
-      return "directory";
+      return "directory (local dir inside repo root; not deleted)";
     }
     return "other";
   } catch (_) {
     return "missing";
+  }
+}
+
+function getPackageVersion(pkgName, repoRoot) {
+  try {
+    const pkgPath = require.resolve(`${pkgName}/package.json`, {
+      paths: [path.join(repoRoot, "database"), repoRoot]
+    });
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
+    return `${pkg.version} (${path.dirname(pkgPath)})`;
+  } catch (_) {
+    return "not-found";
   }
 }
 
@@ -145,6 +157,8 @@ function runAction(action, extraArgs = []) {
     }
 
     case "prisma-generate": {
+      console.log(`[cpanel-deploy] prisma: ${getPackageVersion("prisma", REPO_ROOT)}`);
+      console.log(`[cpanel-deploy] @prisma/client: ${getPackageVersion("@prisma/client", REPO_ROOT)}`);
       runNpm(["run", "db:generate", ...extraArgs], { repoRoot: REPO_ROOT });
       break;
     }
