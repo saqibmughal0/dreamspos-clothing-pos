@@ -61,9 +61,21 @@ export const PosPaymentSchema = z.object({
   referenceNumber: z.string().optional()
 });
 
+const LEGACY_WALKIN_CUSTOMER_IDS = new Set(["cust-walkin", "walk-in", "walkin"]);
+
 export const PosCheckoutSchema = z.object({
   storeId: z.string().uuid(),
-  customerId: z.string().uuid().optional().nullable(),
+  customerId: z.preprocess((val) => {
+    if (val === undefined || val === null) return null;
+    if (typeof val === "string") {
+      const trimmed = val.trim();
+      if (trimmed === "" || LEGACY_WALKIN_CUSTOMER_IDS.has(trimmed.toLowerCase())) {
+        return null;
+      }
+      return trimmed;
+    }
+    return val;
+  }, z.string().uuid("Invalid customer ID").nullable().optional()),
   channel: z.nativeEnum(SalesChannel).default(SalesChannel.POS),
   items: z.array(PosCartItemSchema).min(1, "Cart cannot be empty"),
   orderDiscount: z.number().nonnegative().default(0),
@@ -122,6 +134,10 @@ export const PurchaseItemSchema = z.object({
 export const PurchaseCreateSchema = z.object({
   warehouseId: z.string().uuid(),
   supplierId: z.string().uuid(),
+  purchaseNumber: z.string().optional(),
+  status: z.enum(["ORDERED", "RECEIVED"]).optional(),
+  paidAmount: z.number().nonnegative("Paid amount must be non-negative").optional(),
+  paymentMethod: z.string().optional(),
   notes: z.string().optional(),
   items: z.array(PurchaseItemSchema).min(1, "At least one item required for purchase")
 });
@@ -169,9 +185,15 @@ export const SupplierPaymentCreateSchema = z.object({
 export type SupplierPaymentCreateInput = z.infer<typeof SupplierPaymentCreateSchema>;
 
 export const ExpenseCategoryCreateSchema = z.object({
-  name: z.string().min(2, "Category name is required"),
-  code: z.string().min(2, "Category code is required"),
-  description: z.string().optional()
+  name: z.string().trim().min(2, "Category name is required (at least 2 characters)."),
+  code: z.preprocess(
+    (val) => (typeof val === "string" && val.trim() === "" ? undefined : val),
+    z.string().trim().min(2, "Please enter a valid category code (at least 2 characters).").optional().nullable()
+  ),
+  description: z.preprocess(
+    (val) => (typeof val === "string" && val.trim() === "" ? undefined : val),
+    z.string().trim().optional().nullable()
+  )
 });
 
 export type ExpenseCategoryCreateInput = z.infer<typeof ExpenseCategoryCreateSchema>;

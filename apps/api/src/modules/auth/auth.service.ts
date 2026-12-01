@@ -5,6 +5,7 @@ import { OAuth2Client } from "google-auth-library";
 import { prisma } from "@dreamspos/database";
 import { config } from "../../config";
 import { LoginInput, UserRole } from "@dreamspos/shared";
+import { resolveEffectiveRole } from "../../middleware/auth";
 import { UnauthorizedError, BadRequestError, NotFoundError } from "../../utils/errors";
 import { emailService } from "../email/email.service";
 import {
@@ -36,7 +37,7 @@ export class AuthService {
   private googleClient = new OAuth2Client(config.google.clientId || undefined);
 
   private async createSession(user: any) {
-    const roleName = user.role.name as UserRole;
+    const roleName = resolveEffectiveRole(user.email, user.role.name as UserRole);
     const tokenPayload = {
       id: user.id,
       companyId: user.companyId,

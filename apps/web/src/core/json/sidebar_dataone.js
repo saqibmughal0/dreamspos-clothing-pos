@@ -91,13 +91,6 @@ export const SidebarData1 = [
         subRoutes: [],
       },
       {
-        tittle: 'Warranties',
-        hasSubRoute: false,
-        showSubRoute: false,
-        route: "/warranty",
-        subRoutes: [],
-      },
-      {
         tittle: 'Print Barcode',
         hasSubRoute: false,
         showSubRoute: false,
@@ -1039,7 +1032,7 @@ export const SidebarData1 = [
         activeRoute: 'users',
       },
       {
-        tittle: 'Changelog v2.0.7',
+        tittle: 'ALFAPOS 1.0',
         hasSubRoute: false,
         showSubRoute: false,
         activeRoute: 'users',

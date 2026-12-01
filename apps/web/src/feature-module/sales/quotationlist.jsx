@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import { Link } from "react-router-dom";
 import Table from "../../core/pagination/datatable";
 import TooltipIcons from "../../core/common/tooltip-content/tooltipIcons";
@@ -6,21 +6,52 @@ import RefreshIcon from "../../core/common/tooltip-content/refresh";
 import CollapesIcon from "../../core/common/tooltip-content/collapes";
 import CommonFooter from "../../core/common/footer/commonFooter";
 import { apiClient } from "../../core/apiClient";
+import {
+  exportQuotationsToPdf,
+  exportQuotationsToExcel,
+} from "../../core/utils/productExport";
+
+const mapQuotationRow = (q) => ({
+  id: q.id,
+  key: q.id,
+  quotationNumber: q.quotationNumber,
+  Product_Name: q.productName,
+  Custmer_Name: q.customerName,
+  totalAmountNum: Number(q.totalAmount || 0),
+  Total: `Rs ${Number(q.totalAmount || 0).toLocaleString("en-PK", {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 2,
+  })}`,
+  Status: q.status,
+  createdAtMs: q.createdAt ? new Date(q.createdAt).getTime() : 0,
+  Date: q.createdAt ? new Date(q.createdAt).toLocaleDateString("en-PK") : "—",
+});
 
 const QuotationList = () => {
   const [dataSource, setDataSource] = useState([]);
   const [customers, setCustomers] = useState([]);
   const [products, setProducts] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [error, setError] = useState(null);
+  const [notice, setNotice] = useState(null);
   const [searchTerm, setSearchTerm] = useState("");
   const [form, setForm] = useState({ customerId: "", productId: "", quantity: "1", unitPrice: "0", notes: "" });
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState(null);
+  const isFetchingRef = useRef(false);
 
-  const fetchData = useCallback(async () => {
-    setLoading(true);
+  const fetchData = useCallback(async ({ isRefresh = false } = {}) => {
+    if (isFetchingRef.current) return;
+    isFetchingRef.current = true;
+    if (isRefresh) {
+      setRefreshing(true);
+    } else {
+      setLoading(true);
+    }
     setError(null);
+    setNotice(null);
     try {
       const [qtRes, custRes, prodRes] = await Promise.all([
         apiClient.get("/sales/quotations"),
@@ -31,30 +62,75 @@ const QuotationList = () => {
       setCustomers(custRes.data?.data?.items || []);
       const prods = prodRes.data?.data?.items || [];
       setProducts(prods);
-      if (prods[0] && !form.productId) {
-        setForm((prev) => ({ ...prev, productId: prods[0].id, unitPrice: String(prods[0].sellingPrice || 0) }));
+      if (prods[0]) {
+        setForm((prev) =>
+          prev.productId
+            ? prev
+            : { ...prev, productId: prods[0].id, unitPrice: String(prods[0].sellingPrice || 0) }
+        );
       }
-      setDataSource(items.map((q) => ({
-        id: q.id,
-        key: q.id,
-        quotationNumber: q.quotationNumber,
-        Product_Name: q.productName,
-        Custmer_Name: q.customerName,
-        Total: `Rs ${Number(q.totalAmount).toFixed(2)}`,
-        Status: q.status,
-        Date: new Date(q.createdAt).toLocaleDateString("en-PK"),
-      })));
+      setDataSource(items.map(mapQuotationRow));
     } catch (err) {
       setError(err?.response?.data?.message || err?.message || "Failed to load quotations");
-      setDataSource([]);
     } finally {
       setLoading(false);
+      setRefreshing(false);
+      isFetchingRef.current = false;
     }
   }, []);
 
   useEffect(() => {
     fetchData();
   }, [fetchData]);
+
+  const handleRefresh = () => {
+    fetchData({ isRefresh: true });
+  };
+
+  const fetchMatchingForExport = async () => {
+    const params = searchTerm.trim() ? { search: searchTerm.trim() } : {};
+    const res = await apiClient.get("/sales/quotations", { params });
+    const items = res.data?.data?.items || [];
+    return items.map(mapQuotationRow);
+  };
+
+  const handlePdfExport = async () => {
+    if (exporting) return;
+    setExporting(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const rows = await fetchMatchingForExport();
+      if (rows.length === 0) {
+        setNotice("No matching quotations found to export.");
+        return;
+      }
+      exportQuotationsToPdf(rows, { search: searchTerm.trim() });
+    } catch (err) {
+      setError(err?.response?.data?.message || err?.message || "Failed to export quotations to PDF");
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const handleExcelExport = async () => {
+    if (exporting) return;
+    setExporting(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const rows = await fetchMatchingForExport();
+      if (rows.length === 0) {
+        setNotice("No matching quotations found to export.");
+        return;
+      }
+      exportQuotationsToExcel(rows);
+    } catch (err) {
+      setError(err?.response?.data?.message || err?.message || "Failed to export quotations to Excel");
+    } finally {
+      setExporting(false);
+    }
+  };
 
   const handleCreate = async (e) => {
     e.preventDefault();
@@ -75,7 +151,7 @@ const QuotationList = () => {
         }],
       });
       document.querySelector("#add-quotation .btn-close")?.click();
-      fetchData();
+      fetchData({ isRefresh: true });
     } catch (err) {
       setFormError(err?.response?.data?.message || err?.message || "Failed to create quotation");
     } finally {
@@ -86,7 +162,7 @@ const QuotationList = () => {
   const handleConvert = async (id) => {
     try {
       await apiClient.post(`/sales/quotations/${id}/convert-to-sale`);
-      fetchData();
+      fetchData({ isRefresh: true });
     } catch (err) {
       setError(err?.response?.data?.message || err?.message || "Failed to convert quotation to sale");
     }
@@ -95,7 +171,7 @@ const QuotationList = () => {
   const handleDelete = async (id) => {
     try {
       await apiClient.delete(`/sales/quotations/${id}`);
-      fetchData();
+      fetchData({ isRefresh: true });
     } catch (err) {
       setError(err?.response?.data?.message || err?.message || "Failed to delete quotation");
     }
@@ -109,14 +185,35 @@ const QuotationList = () => {
   );
 
   const columns = [
-    { title: "Quotation #", dataIndex: "quotationNumber" },
-    { title: "Product", dataIndex: "Product_Name" },
-    { title: "Customer", dataIndex: "Custmer_Name" },
-    { title: "Total", dataIndex: "Total" },
-    { title: "Date", dataIndex: "Date" },
+    {
+      title: "Quotation #",
+      dataIndex: "quotationNumber",
+      sorter: (a, b) => a.quotationNumber.localeCompare(b.quotationNumber),
+    },
+    {
+      title: "Product",
+      dataIndex: "Product_Name",
+      sorter: (a, b) => a.Product_Name.localeCompare(b.Product_Name),
+    },
+    {
+      title: "Customer",
+      dataIndex: "Custmer_Name",
+      sorter: (a, b) => a.Custmer_Name.localeCompare(b.Custmer_Name),
+    },
+    {
+      title: "Total",
+      dataIndex: "Total",
+      sorter: (a, b) => a.totalAmountNum - b.totalAmountNum,
+    },
+    {
+      title: "Date",
+      dataIndex: "Date",
+      sorter: (a, b) => a.createdAtMs - b.createdAtMs,
+    },
     {
       title: "Status",
       dataIndex: "Status",
+      sorter: (a, b) => a.Status.localeCompare(b.Status),
       render: (text) => (
         <span className={`badge ${text === "CONVERTED" ? "bg-success" : "bg-warning"} badge-xs`}>
           {text}
@@ -152,8 +249,8 @@ const QuotationList = () => {
             </div>
           </div>
           <ul className="table-top-head">
-            <TooltipIcons />
-            <RefreshIcon onClick={fetchData} />
+            <TooltipIcons onPdf={handlePdfExport} onExcel={handleExcelExport} />
+            <RefreshIcon onClick={handleRefresh} loading={refreshing} />
             <CollapesIcon />
           </ul>
           <div className="page-btn">
@@ -176,15 +273,22 @@ const QuotationList = () => {
                 />
               </div>
             </div>
+            {(refreshing || exporting) && (
+              <div className="text-muted small d-flex align-items-center gap-2">
+                <span className="spinner-border spinner-border-sm text-primary" role="status" />
+                <span>{exporting ? "Exporting..." : "Refreshing..."}</span>
+              </div>
+            )}
           </div>
           <div className="card-body">
+            {error && <div className="alert alert-danger">{error}</div>}
+            {notice && <div className="alert alert-warning">{notice}</div>}
             <div className="table-responsive">
               {loading && <div className="text-center py-5"><div className="spinner-border text-primary" /></div>}
-              {!loading && error && <div className="alert alert-danger">{error}</div>}
               {!loading && !error && filtered.length === 0 && (
                 <div className="text-center py-5 text-muted">No quotations found.</div>
               )}
-              {!loading && !error && filtered.length > 0 && <Table columns={columns} dataSource={filtered} />}
+              {!loading && filtered.length > 0 && <Table columns={columns} dataSource={filtered} hideSearch />}
             </div>
           </div>
         </div>

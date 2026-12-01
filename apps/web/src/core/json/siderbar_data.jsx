@@ -89,13 +89,6 @@ export const SidebarData = [
         submenu: false,
       },
       {
-        label: "Warranties",
-        link: "/warranty",
-        icon: 'certificate',
-        showSubRoute: false,
-        submenu: false,
-      },
-      {
         label: "Print Barcode",
         link: "/barcode",
         icon: 'barcode',
@@ -746,19 +739,13 @@ export const SidebarData = [
   },
 
   {
-    label: "Help",
+    label: "Version Control",
     submenuOpen: true,
     showSubRoute: false,
-    submenuHdr: "Help",
+    submenuHdr: "Version Control",
     submenuItems: [
       {
-        label: "Documentation",
-        link: "#",
-        icon: 'file-text',
-        showSubRoute: false,
-      },
-      {
-        label: "Changelog v2.0.7",
+        label: "ALFAPOS v1.0",
         link: "#",
         icon: 'exchange',
         showSubRoute: false,

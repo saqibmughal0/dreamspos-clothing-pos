@@ -4,15 +4,17 @@ import { reportsService } from "./reports.service";
 export class ReportsController {
   async getSalesReport(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
-      const companyId = req.user?.companyId || "default-company-id";
-      const { startDate, endDate, cashierId, page, limit } = req.query;
+      const companyId = req.user!.companyId;
+      const { startDate, endDate, storeId, productId, cashierId, page, limit } = req.query;
 
       const report = await reportsService.getSalesReport(companyId, {
-        startDate: startDate as string,
-        endDate: endDate as string,
-        cashierId: cashierId as string,
+        startDate: startDate as string | undefined,
+        endDate: endDate as string | undefined,
+        storeId: storeId as string | undefined,
+        productId: productId as string | undefined,
+        cashierId: cashierId as string | undefined,
         page: page ? parseInt(page as string, 10) : 1,
-        limit: limit ? parseInt(limit as string, 10) : 20
+        limit: limit ? parseInt(limit as string, 10) : 20,
       });
 
       res.status(200).json({ success: true, data: report });
@@ -31,6 +33,27 @@ export class ReportsController {
         endDate: endDate as string,
         page: page ? parseInt(page as string, 10) : 1,
         limit: limit ? parseInt(limit as string, 10) : 20
+      });
+
+      res.status(200).json({ success: true, data: report });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async getInventoryReport(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const companyId = req.user!.companyId;
+      const { startDate, endDate, categoryId, productId, unitId, page, limit } = req.query;
+
+      const report = await reportsService.getInventoryReport(companyId, {
+        startDate: startDate as string | undefined,
+        endDate: endDate as string | undefined,
+        categoryId: categoryId as string | undefined,
+        productId: productId as string | undefined,
+        unitId: unitId as string | undefined,
+        page: page ? parseInt(page as string, 10) : 1,
+        limit: limit ? parseInt(limit as string, 10) : 50,
       });
 
       res.status(200).json({ success: true, data: report });
@@ -61,13 +84,15 @@ export class ReportsController {
 
   async getPurchasesReport(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
-      const companyId = req.user?.companyId || "default-company-id";
-      const { startDate, endDate, supplierId, page, limit } = req.query;
+      const companyId = req.user!.companyId;
+      const { startDate, endDate, storeId, productId, supplierId, page, limit } = req.query;
 
       const report = await reportsService.getPurchasesReport(companyId, {
-        startDate: startDate as string,
-        endDate: endDate as string,
-        supplierId: supplierId as string,
+        startDate: startDate as string | undefined,
+        endDate: endDate as string | undefined,
+        storeId: storeId as string | undefined,
+        productId: productId as string | undefined,
+        supplierId: supplierId as string | undefined,
         page: page ? parseInt(page as string, 10) : 1,
         limit: limit ? parseInt(limit as string, 10) : 20
       });
@@ -90,15 +115,33 @@ export class ReportsController {
 
   async getExpensesReport(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
-      const companyId = req.user?.companyId || "default-company-id";
-      const { startDate, endDate, categoryId, page, limit } = req.query;
+      const companyId = req.user!.companyId;
+      const { startDate, endDate, categoryId, paymentMethod, status, page, limit } = req.query;
 
       const report = await reportsService.getExpensesReport(companyId, {
-        startDate: startDate as string,
-        endDate: endDate as string,
-        categoryId: categoryId as string,
+        startDate: startDate as string | undefined,
+        endDate: endDate as string | undefined,
+        categoryId: categoryId as string | undefined,
+        paymentMethod: paymentMethod as string | undefined,
+        status: status as string | undefined,
         page: page ? parseInt(page as string, 10) : 1,
-        limit: limit ? parseInt(limit as string, 10) : 20
+        limit: limit ? parseInt(limit as string, 10) : 200,
+      });
+
+      res.status(200).json({ success: true, data: report });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async getAnnualReport(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const companyId = req.user!.companyId;
+      const { year, storeId } = req.query;
+
+      const report = await reportsService.getAnnualReport(companyId, {
+        year: year !== undefined && year !== "" ? Number(year) : undefined,
+        storeId: storeId as string | undefined,
       });
 
       res.status(200).json({ success: true, data: report });

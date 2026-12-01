@@ -1,32 +1,131 @@
 import { Request, Response, NextFunction } from "express";
 import { prisma } from "@dreamspos/database";
+import { PosCheckoutSchema } from "@dreamspos/shared";
 import { saleService } from "./sale.service";
+import { posService } from "../pos/pos.service";
 
 export class SaleController {
   async list(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const companyId = req.user!.companyId;
-      const { channel } = req.query;
+      const { channel, customerId, status, paymentStatus, search, limit } = req.query;
 
       const where: any = { companyId };
-      if (channel) {
-        where.channel = String(channel);
+      if (channel && String(channel).trim()) {
+        where.channel = String(channel).trim().toUpperCase();
       }
+      if (customerId && String(customerId).trim()) {
+        const cid = String(customerId).trim();
+        where.customerId = cid === "WALK_IN" ? null : cid;
+      }
+      if (status && String(status).trim()) {
+        where.status = String(status).trim().toUpperCase();
+      }
+      if (paymentStatus && String(paymentStatus).trim()) {
+        where.paymentStatus = String(paymentStatus).trim().toUpperCase();
+      }
+      if (search && String(search).trim()) {
+        const q = String(search).trim();
+        where.OR = [
+          { invoiceNumber: { contains: q } },
+          { notes: { contains: q } },
+          { customer: { name: { contains: q } } },
+          { customer: { phone: { contains: q } } },
+          { cashier: { name: { contains: q } } }
+        ];
+      }
+
+      const take = Math.min(200, Math.max(1, parseInt(String(limit || "100"), 10) || 100));
 
       const sales = await prisma.sale.findMany({
         where,
-        take: 50,
+        take,
         orderBy: { createdAt: "desc" },
         include: {
           customer: true,
-          cashier: true,
+          cashier: {
+            select: { id: true, name: true, email: true, avatar: true }
+          },
+          registerSession: {
+            select: { id: true, status: true }
+          },
           items: { include: { product: true, variant: true } },
           payments: true,
-          returns: true
+          returns: { include: { items: true } }
         }
       });
 
       res.status(200).json({ success: true, data: sales });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async createSale(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const companyId = req.user!.companyId;
+      const cashierId = req.user!.id;
+      const requestedChannel =
+        typeof req.body?.channel === "string" ? req.body.channel.trim().toUpperCase() : "ONLINE";
+
+      let storeId = req.user!.storeId || req.body?.storeId;
+      if (!storeId) {
+        const defaultStore = await prisma.store.findFirst({
+          where: { companyId },
+          select: { id: true }
+        });
+        if (!defaultStore) {
+          res.status(400).json({ success: false, message: "No active store found for your company." });
+          return;
+        }
+        storeId = defaultStore.id;
+      }
+
+      const parsed = PosCheckoutSchema.parse({
+        ...req.body,
+        storeId,
+        channel: requestedChannel
+      });
+
+      if (requestedChannel === "POS") {
+        // Reuse authoritative POS checkout (enforces open cash register session)
+        const result = await posService.checkout(companyId, cashierId, parsed);
+        res.status(201).json({ success: true, data: result });
+        return;
+      }
+
+      const warehouseId =
+        typeof req.body?.warehouseId === "string" && req.body.warehouseId.trim()
+          ? req.body.warehouseId.trim()
+          : undefined;
+      const result = await saleService.createOnlineSale(companyId, storeId, cashierId, parsed, warehouseId);
+      res.status(201).json({ success: true, data: result });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async voidSale(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const companyId = req.user!.companyId;
+      const userId = req.user!.id;
+      const saleId = String(req.params.id);
+      const reason = typeof req.body?.reason === "string" ? req.body.reason.trim() : "";
+
+      if (!reason || reason.length < 3) {
+        res.status(400).json({
+          success: false,
+          message: "A clear cancellation/void reason (at least 3 characters) is required."
+        });
+        return;
+      }
+
+      const result = await saleService.voidSale(companyId, saleId, reason, userId);
+      res.status(200).json({
+        success: true,
+        message: result.message,
+        data: result.sale
+      });
     } catch (err) {
       next(err);
     }
@@ -41,7 +140,15 @@ export class SaleController {
         where: { id, companyId },
         include: {
           customer: true,
-          cashier: true,
+          cashier: {
+            select: { id: true, name: true, email: true, avatar: true }
+          },
+          store: {
+            select: { id: true, name: true }
+          },
+          registerSession: {
+            select: { id: true, status: true }
+          },
           items: { include: { product: true, variant: true } },
           payments: true,
           returns: { include: { items: true } }
@@ -62,16 +169,174 @@ export class SaleController {
   async listReturns(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const companyId = req.user!.companyId;
+      const { customerId, status, paymentStatus, refundMethod, search, startDate, endDate, limit } =
+        req.query;
+
+      const where: any = { companyId };
+
+      if (status && String(status).trim()) {
+        where.status = String(status).trim().toUpperCase();
+      }
+      if (refundMethod && String(refundMethod).trim()) {
+        where.refundMethod = String(refundMethod).trim().toUpperCase();
+      }
+      if (paymentStatus && String(paymentStatus).trim()) {
+        const ps = String(paymentStatus).trim().toUpperCase();
+        if (ps === "PAID") {
+          where.status = "COMPLETED";
+        } else if (ps === "UNPAID" || ps === "PENDING") {
+          where.status = "PENDING";
+        } else if (ps === "REVERSED" || ps === "CANCELLED") {
+          where.status = ps;
+        }
+      }
+      if (customerId && String(customerId).trim()) {
+        const cid = String(customerId).trim();
+        where.sale = cid === "WALK_IN" ? { customerId: null } : { customerId: cid };
+      }
+      if ((startDate && String(startDate).trim()) || (endDate && String(endDate).trim())) {
+        where.createdAt = {};
+        if (startDate && String(startDate).trim()) {
+          where.createdAt.gte = new Date(String(startDate).trim());
+        }
+        if (endDate && String(endDate).trim()) {
+          where.createdAt.lte = new Date(String(endDate).trim());
+        }
+      }
+      if (search && String(search).trim()) {
+        const q = String(search).trim();
+        where.OR = [
+          { returnNumber: { contains: q } },
+          { reason: { contains: q } },
+          { sale: { invoiceNumber: { contains: q } } },
+          { sale: { customer: { name: { contains: q } } } },
+          { sale: { customer: { phone: { contains: q } } } },
+          { items: { some: { product: { name: { contains: q } } } } },
+          { items: { some: { product: { sku: { contains: q } } } } }
+        ];
+      }
+
+      const take = Math.min(200, Math.max(1, parseInt(String(limit || "100"), 10) || 100));
+
       const returns = await prisma.salesReturn.findMany({
-        where: { companyId },
-        take: 50,
+        where,
+        take,
         orderBy: { createdAt: "desc" },
         include: {
-          sale: { include: { customer: true } },
-          items: { include: { product: true } }
+          store: { select: { id: true, name: true } },
+          sale: {
+            include: {
+              customer: true,
+              cashier: { select: { id: true, name: true, email: true, avatar: true } },
+              registerSession: { select: { id: true, status: true } }
+            }
+          },
+          items: {
+            include: {
+              product: true,
+              saleItem: { include: { variant: true } }
+            }
+          }
         }
       });
-      res.status(200).json({ success: true, data: returns });
+
+      const returnIds = returns.map((r) => r.id);
+      const auditMap = new Map<string, { createdBy?: any; reversedBy?: any; logs: any[] }>();
+      if (returnIds.length > 0 && prisma.auditLog?.findMany) {
+        const logs = await prisma.auditLog.findMany({
+          where: { entityType: "SALES_RETURN", entityId: { in: returnIds } },
+          include: { user: { select: { id: true, name: true, email: true } } },
+          orderBy: { createdAt: "asc" }
+        });
+        for (const log of logs) {
+          if (!log.entityId) continue;
+          const entry = auditMap.get(log.entityId) || { logs: [] };
+          entry.logs.push({
+            id: log.id,
+            action: log.action,
+            createdAt: log.createdAt,
+            user: log.user || null
+          });
+          if (log.action === "SALES_RETURN_CREATED" && !entry.createdBy && log.user) {
+            entry.createdBy = log.user;
+          }
+          if (
+            (log.action === "SALES_RETURN_REVERSED" || log.action === "SALES_RETURN_CANCELLED") &&
+            log.user
+          ) {
+            entry.reversedBy = log.user;
+          }
+          auditMap.set(log.entityId, entry);
+        }
+      }
+
+      const enriched = returns.map((r) => {
+        const audit = auditMap.get(r.id);
+        return {
+          ...r,
+          createdBy: audit?.createdBy || null,
+          reversedBy: audit?.reversedBy || null,
+          auditLogs: audit?.logs || []
+        };
+      });
+
+      res.status(200).json({ success: true, data: enriched });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async getReturnById(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const companyId = req.user!.companyId;
+      const id = String(req.params.id);
+
+      const ret = await prisma.salesReturn.findFirst({
+        where: { id, companyId },
+        include: {
+          store: { select: { id: true, name: true } },
+          sale: {
+            include: {
+              customer: true,
+              cashier: { select: { id: true, name: true, email: true, avatar: true } },
+              registerSession: { select: { id: true, status: true } }
+            }
+          },
+          items: {
+            include: {
+              product: true,
+              saleItem: { include: { variant: true } }
+            }
+          }
+        }
+      });
+
+      if (!ret) {
+        res.status(404).json({ success: false, message: "Sales return record not found." });
+        return;
+      }
+
+      const logs = prisma.auditLog?.findMany
+        ? await prisma.auditLog.findMany({
+            where: { entityType: "SALES_RETURN", entityId: ret.id },
+            include: { user: { select: { id: true, name: true, email: true } } },
+            orderBy: { createdAt: "asc" }
+          })
+        : [];
+      const createdLog = logs.find((l) => l.action === "SALES_RETURN_CREATED");
+      const reversedLog = logs.find(
+        (l) => l.action === "SALES_RETURN_REVERSED" || l.action === "SALES_RETURN_CANCELLED"
+      );
+
+      res.status(200).json({
+        success: true,
+        data: {
+          ...ret,
+          createdBy: createdLog?.user || null,
+          reversedBy: reversedLog?.user || null,
+          auditLogs: logs
+        }
+      });
     } catch (err) {
       next(err);
     }
@@ -80,11 +345,37 @@ export class SaleController {
   async processReturn(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const companyId = req.user!.companyId;
-      const storeId = req.user!.storeId || req.body.storeId;
+      const storeId = req.user!.storeId || req.body.storeId || "";
       const cashierId = req.user!.id;
 
       const result = await saleService.processReturn(companyId, storeId, req.body, cashierId);
       res.status(201).json({ success: true, data: result });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async reverseReturn(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const companyId = req.user!.companyId;
+      const userId = req.user!.id;
+      const returnId = String(req.params.id);
+      const reason = typeof req.body?.reason === "string" ? req.body.reason.trim() : "";
+
+      if (!reason || reason.length < 3) {
+        res.status(400).json({
+          success: false,
+          message: "A clear cancellation/reversal reason (at least 3 characters) is required."
+        });
+        return;
+      }
+
+      const result = await saleService.reverseReturn(companyId, returnId, reason, userId);
+      res.status(200).json({
+        success: true,
+        message: result.message,
+        data: result.salesReturn
+      });
     } catch (err) {
       next(err);
     }

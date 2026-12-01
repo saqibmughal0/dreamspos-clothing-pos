@@ -25,9 +25,9 @@ $__basecolor: #2c3038;
 }
 
 .swal2-confirm {
-  background-color: #ff8d1f !important;
-  border: 1px solid #ff8d1f !important;
-  box-shadow: 0 3px 10px rgba(255, 159, 67, 0.5);
+  background-color: #1E62EC !important;
+  border: 1px solid #1E62EC !important;
+  box-shadow: 0 3px 10px rgba(30, 98, 236, 0.35);
   color: #ffffff !important;
 }
 
@@ -84,10 +84,14 @@ $__basecolor: #2c3038;
   background-color: #e7f6f8;
 }
 
-#primaryToast .toast-body,
+#primaryToast .toast-body {
+  color: #1E62EC;
+  background-color: #EBF2FE;
+}
+
 #warningToast .toast-body {
-  color: #ff9f43;
-  background-color: #fff5ec;
+  color: #F59E0B;
+  background-color: #FFFBEB;
 }
 
 #secondaryToast .toast-body {
@@ -1813,6 +1817,43 @@ body {
 
     .login-userset {
       width: 100%;
+
+      .login-logo.logo-normal {
+        width: 100%;
+        max-width: 100%;
+        display: flex;
+        justify-content: center;
+        align-items: center;
+        margin: 0 auto 16px;
+
+        img {
+          display: block;
+          margin: 0 auto;
+        }
+      }
+
+      .login-userheading.text-center {
+        width: 100%;
+        text-align: center;
+        margin: 0 0 24px;
+        padding: 0;
+
+        h3 {
+          text-align: center;
+          margin: 0;
+        }
+      }
+
+      .copyright-text {
+        width: 100%;
+        text-align: center;
+
+        p {
+          max-width: 100%;
+          text-align: center;
+          line-height: 1.5;
+        }
+      }
     }
   }
 

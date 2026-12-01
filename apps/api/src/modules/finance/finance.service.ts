@@ -4,6 +4,7 @@ import {
   ExpenseCreateInput,
   JournalEntryCreateInput
 } from "@dreamspos/shared";
+import { AppError } from "../../utils/errors";
 
 export class FinanceService {
   /**
@@ -46,61 +47,314 @@ export class FinanceService {
   }
 
   // --- Expense Categories ---
-  async listExpenseCategories(companyId: string) {
-    return await prisma.expenseCategory.findMany({
-      where: { companyId },
+  async listExpenseCategories(
+    companyId: string,
+    options: { status?: string; dateFilter?: string; sortBy?: string; search?: string } = {}
+  ) {
+    const dateFilter = options.dateFilter || "all";
+    const sortBy = options.sortBy || "asc";
+    const search = (options.search || "").trim().toLowerCase();
+    const statusFilter = (options.status || "").trim();
+
+    const where: any = { companyId };
+    if (dateFilter === "last7days" || dateFilter === "lastMonth") {
+      const daysBack = dateFilter === "last7days" ? 6 : 29;
+      const todayKarachiStr = new Intl.DateTimeFormat("en-CA", {
+        timeZone: "Asia/Karachi"
+      }).format(new Date());
+      const startDate = new Date(`${todayKarachiStr}T00:00:00+05:00`);
+      startDate.setDate(startDate.getDate() - daysBack);
+      where.createdAt = { gte: startDate };
+    }
+
+    const orderBy: any =
+      sortBy === "newest"
+        ? { createdAt: "desc" }
+        : sortBy === "desc"
+        ? { name: "desc" }
+        : { name: "asc" };
+
+    const categories = await prisma.expenseCategory.findMany({
+      where,
       include: {
         _count: { select: { expenses: true } }
       },
-      orderBy: { name: "asc" }
+      orderBy
     });
+
+    let mapped = categories.map(c => ({
+      ...c,
+      status: "Active",
+      expenseCount: c._count?.expenses ?? 0
+    }));
+
+    if (statusFilter && statusFilter !== "ALL") {
+      mapped = mapped.filter(c => c.status === statusFilter);
+    }
+
+    if (search) {
+      mapped = mapped.filter(
+        c =>
+          c.name.toLowerCase().includes(search) ||
+          c.code.toLowerCase().includes(search) ||
+          (c.description || "").toLowerCase().includes(search)
+      );
+    }
+
+    return mapped;
+  }
+
+  async getExpenseCategoryById(companyId: string, id: string) {
+    const cat = await prisma.expenseCategory.findFirst({
+      where: { id, companyId },
+      include: {
+        _count: { select: { expenses: true } }
+      }
+    });
+    if (!cat) return null;
+    return {
+      ...cat,
+      status: "Active",
+      expenseCount: cat._count?.expenses ?? 0
+    };
   }
 
   async createExpenseCategory(companyId: string, input: ExpenseCategoryCreateInput) {
-    return await prisma.expenseCategory.create({
+    const trimmedName = String(input.name || "").trim();
+    if (trimmedName.length < 2) {
+      throw new AppError(400, "Category name is required.");
+    }
+
+    const dupName = await prisma.expenseCategory.findFirst({
+      where: { companyId, name: trimmedName }
+    });
+    if (dupName) {
+      throw new AppError(409, "This category name already exists.");
+    }
+
+    const rawCode = typeof input.code === "string" ? input.code.trim().toUpperCase() : "";
+    let finalCode = rawCode;
+
+    if (finalCode) {
+      if (finalCode.length < 2) {
+        throw new AppError(400, "Please enter a valid category code (at least 2 characters).");
+      }
+      const dupCode = await prisma.expenseCategory.findFirst({
+        where: { companyId, code: finalCode }
+      });
+      if (dupCode) {
+        throw new AppError(409, "Category code is already in use.");
+      }
+    } else {
+      const prefix =
+        trimmedName
+          .replace(/[^a-zA-Z0-9]/g, "")
+          .slice(0, 6)
+          .toUpperCase() || "CAT";
+      let candidate = `${prefix}-${Date.now().toString().slice(-4)}`;
+      const existingCode = await prisma.expenseCategory.findFirst({
+        where: { companyId, code: candidate }
+      });
+      if (existingCode) {
+        candidate = `${prefix}-${Date.now().toString().slice(-4)}-${Math.floor(Math.random() * 90 + 10)}`;
+      }
+      finalCode = candidate;
+    }
+
+    const created = await prisma.expenseCategory.create({
       data: {
         companyId,
-        name: input.name,
-        code: input.code,
-        description: input.description
+        name: trimmedName,
+        code: finalCode,
+        description: input.description?.trim() || null
+      },
+      include: {
+        _count: { select: { expenses: true } }
       }
     });
+
+    return {
+      ...created,
+      status: "Active",
+      expenseCount: created._count?.expenses ?? 0
+    };
+  }
+
+  async updateExpenseCategory(
+    companyId: string,
+    id: string,
+    input: Partial<ExpenseCategoryCreateInput>
+  ) {
+    const existing = await prisma.expenseCategory.findFirst({
+      where: { id, companyId }
+    });
+    if (!existing) {
+      throw new AppError(404, "Expense category not found");
+    }
+
+    const nextName = input.name !== undefined ? String(input.name).trim() : existing.name;
+    if (nextName.length < 2) {
+      throw new AppError(400, "Category name is required.");
+    }
+
+    if (nextName.toLowerCase() !== existing.name.toLowerCase()) {
+      const dup = await prisma.expenseCategory.findFirst({
+        where: { companyId, name: nextName, id: { not: existing.id } }
+      });
+      if (dup) {
+        throw new AppError(409, "This category name already exists.");
+      }
+    }
+
+    let nextCode = existing.code;
+    if (input.code !== undefined && input.code !== null && String(input.code).trim() !== "") {
+      const trimmedCode = String(input.code).trim().toUpperCase();
+      if (trimmedCode.length < 2) {
+        throw new AppError(400, "Please enter a valid category code (at least 2 characters).");
+      }
+      if (trimmedCode !== existing.code) {
+        const dupCode = await prisma.expenseCategory.findFirst({
+          where: { companyId, code: trimmedCode, id: { not: existing.id } }
+        });
+        if (dupCode) {
+          throw new AppError(409, "Category code is already in use.");
+        }
+      }
+      nextCode = trimmedCode;
+    }
+
+    const updated = await prisma.expenseCategory.update({
+      where: { id: existing.id },
+      data: {
+        name: nextName,
+        code: nextCode,
+        description:
+          input.description !== undefined
+            ? input.description?.trim() || null
+            : existing.description
+      },
+      include: {
+        _count: { select: { expenses: true } }
+      }
+    });
+
+    return {
+      ...updated,
+      status: "Active",
+      expenseCount: updated._count?.expenses ?? 0
+    };
+  }
+
+  async deleteExpenseCategory(companyId: string, id: string) {
+    const existing = await prisma.expenseCategory.findFirst({
+      where: { id, companyId }
+    });
+    if (!existing) {
+      throw new AppError(404, "Expense category not found");
+    }
+
+    const linkedCount = await prisma.expense.count({
+      where: { categoryId: existing.id }
+    });
+    if (linkedCount > 0) {
+      throw new AppError(
+        400,
+        `Cannot delete "${existing.name}" because it is linked to ${linkedCount} existing expense(s). Deactivation requires an isActive schema migration.`
+      );
+    }
+
+    await prisma.expenseCategory.delete({ where: { id: existing.id } });
+    return { deleted: true, name: existing.name };
   }
 
   // --- Expenses ---
-  async listExpenses(companyId: string, options: { categoryId?: string; page?: number; limit?: number }) {
+  async listExpenses(
+    companyId: string,
+    options: {
+      categoryId?: string;
+      status?: string;
+      search?: string;
+      page?: number;
+      limit?: number;
+    }
+  ) {
     const page = Math.max(1, options.page || 1);
-    const limit = Math.min(100, Math.max(1, options.limit || 20));
-    const skip = (page - 1) * limit;
+    const limit = Math.min(500, Math.max(1, options.limit || 20));
+    const search = (options.search || "").trim().toLowerCase();
+    const statusFilter = (options.status || "").trim();
 
     const where: any = { companyId };
-    if (options.categoryId) where.categoryId = options.categoryId;
+    if (options.categoryId && options.categoryId !== "ALL") {
+      where.categoryId = options.categoryId;
+    }
 
-    const [expenses, total] = await Promise.all([
-      prisma.expense.findMany({
-        where,
-        skip,
-        take: limit,
-        include: { category: true },
-        orderBy: { date: "desc" }
-      }),
-      prisma.expense.count({ where })
-    ]);
+    const expenses = await prisma.expense.findMany({
+      where,
+      include: { category: true },
+      orderBy: { date: "desc" }
+    });
 
-    return {
-      items: expenses.map(e => ({
+    // Check if any expenses have linked JournalEntries (posted to ledger)
+    const expenseIds = expenses.map(e => e.id);
+    const postedIds = new Set<string>();
+    if (expenseIds.length > 0 && prisma.journalEntry?.findMany) {
+      const entries = await prisma.journalEntry.findMany({
+        where: {
+          companyId,
+          referenceType: "EXPENSE",
+          referenceId: { in: expenseIds }
+        },
+        select: { referenceId: true }
+      });
+      for (const je of entries) {
+        if (je.referenceId) postedIds.add(je.referenceId);
+      }
+    }
+
+    let mapped = expenses.map(e => {
+      const isPosted = postedIds.has(e.id);
+      const amount = Number(e.amount);
+      const taxAmount = Number(e.taxAmount);
+      return {
         id: e.id,
         expenseNumber: e.expenseNumber,
-        categoryName: e.category.name,
-        amount: Number(e.amount),
-        taxAmount: Number(e.taxAmount),
-        totalAmount: Number(e.amount) + Number(e.taxAmount),
+        categoryId: e.categoryId,
+        categoryName: e.category?.name || "",
+        amount,
+        taxAmount,
+        totalAmount: amount + taxAmount,
         paymentMethod: e.paymentMethod,
         referenceNumber: e.referenceNumber,
         date: e.date.toISOString(),
         notes: e.notes,
+        isPosted,
+        status: isPosted ? "Posted" : "Recorded",
         createdAt: e.createdAt.toISOString()
-      })),
+      };
+    });
+
+    if (statusFilter && statusFilter !== "ALL") {
+      mapped = mapped.filter(e => e.status === statusFilter);
+    }
+
+    if (search) {
+      mapped = mapped.filter(
+        e =>
+          e.expenseNumber.toLowerCase().includes(search) ||
+          (e.referenceNumber || "").toLowerCase().includes(search) ||
+          e.categoryName.toLowerCase().includes(search) ||
+          (e.notes || "").toLowerCase().includes(search) ||
+          String(e.totalAmount).includes(search) ||
+          String(e.amount).includes(search)
+      );
+    }
+
+    const total = mapped.length;
+    const skip = (page - 1) * limit;
+    const items = mapped.slice(skip, skip + limit);
+
+    return {
+      items,
       meta: {
         total,
         page,
@@ -110,10 +364,59 @@ export class FinanceService {
     };
   }
 
-  async createExpense(companyId: string, input: ExpenseCreateInput) {
-    const expenseNumber = `EXP-${Date.now().toString().slice(-6)}`;
+  async getExpenseById(companyId: string, id: string) {
+    const e = await prisma.expense.findFirst({
+      where: { id, companyId },
+      include: { category: true }
+    });
+    if (!e) return null;
 
-    return await prisma.expense.create({
+    let isPosted = false;
+    if (prisma.journalEntry?.findFirst) {
+      const je = await prisma.journalEntry.findFirst({
+        where: { companyId, referenceType: "EXPENSE", referenceId: e.id },
+        select: { id: true }
+      });
+      isPosted = Boolean(je);
+    }
+
+    const amount = Number(e.amount);
+    const taxAmount = Number(e.taxAmount);
+    return {
+      id: e.id,
+      expenseNumber: e.expenseNumber,
+      categoryId: e.categoryId,
+      categoryName: e.category?.name || "",
+      amount,
+      taxAmount,
+      totalAmount: amount + taxAmount,
+      paymentMethod: e.paymentMethod,
+      referenceNumber: e.referenceNumber,
+      date: e.date.toISOString(),
+      notes: e.notes,
+      isPosted,
+      status: isPosted ? "Posted" : "Recorded",
+      createdAt: e.createdAt.toISOString()
+    };
+  }
+
+  async createExpense(companyId: string, input: ExpenseCreateInput) {
+    const category = await prisma.expenseCategory.findFirst({
+      where: { id: input.categoryId, companyId }
+    });
+    if (!category) {
+      throw new AppError(404, "Selected expense category was not found for your company.");
+    }
+    if (!Number.isFinite(Number(input.amount)) || Number(input.amount) <= 0) {
+      throw new AppError(400, "Expense amount must be greater than 0.");
+    }
+    if (input.taxAmount !== undefined && (!Number.isFinite(Number(input.taxAmount)) || Number(input.taxAmount) < 0)) {
+      throw new AppError(400, "Tax amount cannot be negative.");
+    }
+
+    const expenseNumber = `EXP-${Date.now().toString().slice(-6)}-${Math.floor(Math.random() * 90 + 10)}`;
+
+    const created = await prisma.expense.create({
       data: {
         companyId,
         categoryId: input.categoryId,
@@ -121,12 +424,104 @@ export class FinanceService {
         amount: input.amount,
         taxAmount: input.taxAmount || 0,
         paymentMethod: input.paymentMethod || "CASH",
-        referenceNumber: input.referenceNumber,
+        referenceNumber: input.referenceNumber || null,
         date: input.date ? new Date(input.date) : new Date(),
-        notes: input.notes
+        notes: input.notes || null
       },
       include: { category: true }
     });
+
+    return {
+      ...created,
+      amount: Number(created.amount),
+      taxAmount: Number(created.taxAmount),
+      categoryName: created.category?.name || "",
+      status: "Recorded"
+    };
+  }
+
+  async updateExpense(companyId: string, id: string, input: Partial<ExpenseCreateInput>) {
+    const existing = await prisma.expense.findFirst({
+      where: { id, companyId }
+    });
+    if (!existing) {
+      throw new AppError(404, "Expense not found");
+    }
+
+    if (prisma.journalEntry?.findFirst) {
+      const je = await prisma.journalEntry.findFirst({
+        where: { companyId, referenceType: "EXPENSE", referenceId: id },
+        select: { id: true }
+      });
+      if (je) {
+        throw new AppError(
+          400,
+          "Cannot edit an expense that is already posted to a journal entry. Reverse the journal entry first."
+        );
+      }
+    }
+
+    if (input.categoryId) {
+      const cat = await prisma.expenseCategory.findFirst({
+        where: { id: input.categoryId, companyId }
+      });
+      if (!cat) {
+        throw new AppError(404, "Selected expense category was not found for your company.");
+      }
+    }
+    if (input.amount !== undefined && (!Number.isFinite(Number(input.amount)) || Number(input.amount) <= 0)) {
+      throw new AppError(400, "Expense amount must be greater than 0.");
+    }
+    if (input.taxAmount !== undefined && (!Number.isFinite(Number(input.taxAmount)) || Number(input.taxAmount) < 0)) {
+      throw new AppError(400, "Tax amount cannot be negative.");
+    }
+
+    const updated = await prisma.expense.update({
+      where: { id: existing.id },
+      data: {
+        categoryId: input.categoryId ?? existing.categoryId,
+        amount: input.amount ?? existing.amount,
+        taxAmount: input.taxAmount ?? existing.taxAmount,
+        paymentMethod: input.paymentMethod ?? existing.paymentMethod,
+        referenceNumber: input.referenceNumber !== undefined ? input.referenceNumber : existing.referenceNumber,
+        date: input.date ? new Date(input.date) : existing.date,
+        notes: input.notes !== undefined ? input.notes : existing.notes
+      },
+      include: { category: true }
+    });
+
+    return {
+      ...updated,
+      amount: Number(updated.amount),
+      taxAmount: Number(updated.taxAmount),
+      categoryName: updated.category?.name || "",
+      status: "Recorded"
+    };
+  }
+
+  async deleteExpense(companyId: string, id: string) {
+    const existing = await prisma.expense.findFirst({
+      where: { id, companyId }
+    });
+    if (!existing) {
+      throw new AppError(404, "Expense not found");
+    }
+
+    if (prisma.journalEntry?.findFirst) {
+      const je = await prisma.journalEntry.findFirst({
+        where: { companyId, referenceType: "EXPENSE", referenceId: id },
+        select: { id: true }
+      });
+      if (je) {
+        throw new AppError(
+          400,
+          "Cannot delete an expense with posted journal entries. A schema status/void migration is required for controlled cancellation."
+        );
+      }
+    }
+
+    await prisma.expense.delete({ where: { id: existing.id } });
+    return { deleted: true, expenseNumber: existing.expenseNumber };
   }
 
   // --- Accounts & General Ledger ---

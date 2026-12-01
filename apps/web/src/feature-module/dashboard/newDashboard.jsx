@@ -181,7 +181,7 @@ const NewDashboard = () => {
     // 1. Sales & Purchase Chart Options
     const salesDayChart = {
         chart: { height: 245, type: "bar", stacked: true, toolbar: { show: false } },
-        colors: ["#FE9F43", "#FFE3CB"],
+        colors: ["#1E62EC", "#D2E1FC"],
         plotOptions: { bar: { borderRadius: 8, borderRadiusWhenStacked: "all", horizontal: false } },
         series: [
             { name: "Sales", data: salesAndPurchaseChart.sales },
@@ -240,7 +240,7 @@ const NewDashboard = () => {
     };
 
     // 4. Top Categories Doughnut Chart
-    const catColors = ['#092C4C', '#FE9F43', '#E04F16', '#0E9384', '#3550DC'];
+    const catColors = ['#0E1B42', '#1E62EC', '#00BFA5', '#4F88F3', '#2C3F6D'];
     const categoryDoughnutData = {
         labels: topCategories.length > 0 ? topCategories.map(c => c.name) : ['No Sales'],
         datasets: [
@@ -261,7 +261,7 @@ const NewDashboard = () => {
     const heatmapOptions = {
         chart: { height: 320, type: 'heatmap', toolbar: { show: false } },
         dataLabels: { enabled: false },
-        colors: ['#FE9F43'],
+        colors: ['#1E62EC'],
         plotOptions: {
             heatmap: {
                 shadeIntensity: 0.5,
@@ -269,7 +269,7 @@ const NewDashboard = () => {
                     ranges: [
                         { from: 0, to: 0, color: '#F3F4F6', name: '0' },
                         { from: 1, to: 5, color: '#FFE3CB', name: '1-5' },
-                        { from: 6, to: 20, color: '#FE9F43', name: '6-20' },
+                        { from: 6, to: 20, color: '#1E62EC', name: '6-20' },
                         { from: 21, to: 1000, color: '#E04F16', name: '20+' },
                     ],
                 },

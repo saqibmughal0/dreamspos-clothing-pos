@@ -70,8 +70,8 @@ export class ProductController {
 
   async create(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
-      const companyId = req.user?.companyId || "default-company-id";
-      const product = await productService.create(companyId, req.body);
+      const companyId = req.user!.companyId;
+      const product = await productService.create(companyId, req.body, req.user?.id);
       res.status(201).json({ success: true, data: product });
     } catch (err) {
       next(err);
@@ -91,10 +91,10 @@ export class ProductController {
 
   async delete(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
-      const companyId = req.user?.companyId || "default-company-id";
+      const companyId = req.user!.companyId;
       const id = req.params.id as string;
-      await productService.delete(companyId, id);
-      res.status(200).json({ success: true, message: "Product deleted successfully" });
+      const result = await productService.delete(companyId, id);
+      res.status(200).json({ success: true, data: result, message: result.message });
     } catch (err) {
       next(err);
     }
@@ -113,8 +113,13 @@ export class ProductController {
 
   async exportProducts(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
-      const companyId = req.user?.companyId || "default-company-id";
-      const products = await productService.exportProducts(companyId);
+      const companyId = req.user!.companyId;
+      const { search, categoryId, brandId } = req.query as Record<string, string | undefined>;
+      const products = await productService.exportProducts(companyId, {
+        search,
+        categoryId,
+        brandId
+      });
       res.status(200).json({ success: true, data: products });
     } catch (err) {
       next(err);
@@ -123,13 +128,13 @@ export class ProductController {
 
   async importProducts(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
-      const companyId = req.user?.companyId || "default-company-id";
+      const companyId = req.user!.companyId;
       const { items } = req.body;
       if (!Array.isArray(items)) {
         res.status(400).json({ success: false, message: "Items must be an array" });
         return;
       }
-      const result = await productService.importProducts(companyId, items);
+      const result = await productService.importProducts(companyId, items, req.user?.id);
       res.status(200).json({ success: true, data: result });
     } catch (err) {
       next(err);

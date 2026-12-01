@@ -21,12 +21,17 @@ export const errorHandler = (
     return;
   }
 
-  if (err instanceof ZodError) {
+  const isZodError =
+    err instanceof ZodError ||
+    (err?.name === "ZodError" && Array.isArray((err as any)?.errors || (err as any)?.issues));
+
+  if (isZodError) {
+    const issues = (err as any).errors || (err as any).issues || [];
     res.status(400).json({
       success: false,
       message: "Validation Error",
-      errors: err.errors.map(e => ({
-        field: e.path.join("."),
+      errors: issues.map((e: any) => ({
+        field: Array.isArray(e.path) ? e.path.join(".") : "",
         message: e.message
       }))
     });
@@ -46,11 +51,48 @@ export const errorHandler = (
     return;
   }
 
+  // Sanitize Prisma database/validation errors so internal queries, schemas, and local file paths never leak to clients
+  const prismaCode = typeof (err as any)?.code === "string" ? (err as any).code : "";
+  const isPrismaError =
+    (typeof err?.name === "string" && err.name.startsWith("PrismaClient")) ||
+    /^P\d{4}$/.test(prismaCode) ||
+    (typeof err?.message === "string" && err.message.includes("Invalid `prisma.") || err?.message?.includes("Invalid `tx."));
+
+  if (isPrismaError) {
+    logger.error(`Database error [${prismaCode || err.name}] at ${req.method} ${req.originalUrl}:`, err.stack || err.message);
+    if (prismaCode === "P2002") {
+      res.status(409).json({
+        success: false,
+        message: "A duplicate record already exists. Please check your input and try again."
+      });
+      return;
+    }
+    if (prismaCode === "P2003") {
+      res.status(409).json({
+        success: false,
+        message: "This operation cannot be completed because the record is linked to existing data."
+      });
+      return;
+    }
+    if (prismaCode === "P2025") {
+      res.status(404).json({
+        success: false,
+        message: "The requested record was not found."
+      });
+      return;
+    }
+    res.status(400).json({
+      success: false,
+      message: "Unable to complete the request. Please verify the entered values and try again."
+    });
+    return;
+  }
+
   // Fallback for unexpected 500 errors
   logger.error(`Unhandled Exception at ${req.method} ${req.originalUrl}:`, err.stack || err.message);
 
   res.status(500).json({
     success: false,
-    message: process.env.NODE_ENV === "production" ? "Internal Server Error" : err.message
+    message: "An unexpected server error occurred. Please try again."
   });
 };

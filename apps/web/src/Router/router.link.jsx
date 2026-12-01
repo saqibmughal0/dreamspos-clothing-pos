@@ -6,7 +6,6 @@ import AddProduct from "../feature-module/inventory/addproduct";
 import SalesDashbaord from "../feature-module/dashboard/salesdashbaord";
 import BrandList from "../feature-module/inventory/brandlist";
 import VariantAttributes from "../feature-module/inventory/variantattributes";
-import Warranty from "../feature-module/inventory/warranty";
 import PrintBarcode from "../feature-module/inventory/printbarcode";
 import Grid from "../feature-module/uiinterface/grid";
 import Images from "../feature-module/uiinterface/images";
@@ -339,7 +338,7 @@ export const publicRoutes = [
     id: 8,
     path: routes.warranty,
     name: "warranty",
-    element: <Warranty />,
+    element: <Navigate to={routes.newdashboard} replace />,
     route: Route,
   },
   {

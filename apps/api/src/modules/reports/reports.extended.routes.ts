@@ -1,14 +1,40 @@
 import { Router, Request, Response, NextFunction } from "express";
 import { prisma } from "@dreamspos/database";
+import { AppError } from "../../utils/errors";
 
 export const reportsExtendedRouter = Router();
 
+const DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function parseReportDate(val: string, boundary: "start" | "end"): Date {
+  const trimmed = String(val).trim();
+  if (DATE_ONLY_RE.test(trimmed)) {
+    const suffix = boundary === "start" ? "T00:00:00.000+05:00" : "T23:59:59.999+05:00";
+    return new Date(`${trimmed}${suffix}`);
+  }
+  return new Date(trimmed);
+}
+
 function getDateFilter(req: Request) {
   const { startDate, endDate } = req.query as { startDate?: string; endDate?: string };
-  if (startDate && endDate) {
-    return { gte: new Date(startDate), lte: new Date(endDate) };
+  let start: Date | undefined;
+  let end: Date | undefined;
+  if (startDate && String(startDate).trim()) {
+    start = parseReportDate(String(startDate), "start");
+    if (Number.isNaN(start.getTime())) throw new AppError(400, "Invalid start date.");
   }
-  return undefined;
+  if (endDate && String(endDate).trim()) {
+    end = parseReportDate(String(endDate), "end");
+    if (Number.isNaN(end.getTime())) throw new AppError(400, "Invalid end date.");
+  }
+  if (start && end && start.getTime() > end.getTime()) {
+    throw new AppError(400, "From Date cannot be later than To Date.");
+  }
+  if (!start && !end) return undefined;
+  return {
+    ...(start ? { gte: start } : {}),
+    ...(end ? { lte: end } : {}),
+  };
 }
 
 // 1. Best Seller Report

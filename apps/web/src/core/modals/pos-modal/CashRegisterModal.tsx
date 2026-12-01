@@ -145,6 +145,7 @@ export const CashRegisterModal: React.FC<CashRegisterModalProps> = ({
         setActiveSession(res.data.data);
         setMovementAmountInput("");
         setSuccessMsg(`Cash ${movementType === "IN" ? "In" : "Out"} of ${fmt(parsed)} recorded.`);
+        window.dispatchEvent(new CustomEvent("pos:financial-updated"));
         if (onSessionChanged) {
           onSessionChanged(res.data.data);
         }

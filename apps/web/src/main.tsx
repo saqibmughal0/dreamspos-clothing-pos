@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Provider } from "react-redux";
+import { ConfigProvider } from "antd";
 import store from "./core/redux/store.jsx";
 import AllRoutes from "./Router/router.jsx";
 
@@ -35,13 +36,29 @@ if (rootElement) {
   const root = createRoot(rootElement);
   root.render(
     <React.StrictMode>
-      <QueryClientProvider client={queryClient}>
-        <Provider store={store}>
-          <BrowserRouter>
-            <AllRoutes />
-          </BrowserRouter>
-        </Provider>
-      </QueryClientProvider>
+      <ConfigProvider
+        theme={{
+          token: {
+            colorPrimary: "#1E62EC",
+            colorSuccess: "#00BFA5",
+            colorInfo: "#1E62EC",
+            colorWarning: "#F59E0B",
+            colorError: "#DC2626",
+            colorTextBase: "#090D1A",
+            colorBgContainer: "#FFFFFF",
+            fontFamily: "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
+            borderRadius: 6,
+          },
+        }}
+      >
+        <QueryClientProvider client={queryClient}>
+          <Provider store={store}>
+            <BrowserRouter>
+              <AllRoutes />
+            </BrowserRouter>
+          </Provider>
+        </QueryClientProvider>
+      </ConfigProvider>
     </React.StrictMode>
   );
 } else {

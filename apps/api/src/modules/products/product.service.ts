@@ -1,5 +1,6 @@
 import { prisma } from "@dreamspos/database";
 import { ProductCreateInput } from "@dreamspos/shared";
+import { BadRequestError, NotFoundError } from "../../utils/errors";
 
 export class ProductService {
   async list(companyId: string, options: { page?: number; limit?: number; search?: string; categoryId?: string; brandId?: string; season?: string; gender?: string }) {
@@ -48,10 +49,43 @@ export class ProductService {
       prisma.product.count({ where })
     ]);
 
+    // Look up recorded product creators from AuditLog (company-scoped via productIds)
+    const productIds = products.map(p => p.id);
+    const creatorMap = new Map<string, { id: string; name: string; avatar: string | null }>();
+    if (productIds.length > 0 && prisma.auditLog?.findMany) {
+      try {
+        const logs = await prisma.auditLog.findMany({
+          where: {
+            entityType: "PRODUCT",
+            action: "PRODUCT_CREATE",
+            entityId: { in: productIds }
+          },
+          include: {
+            user: { select: { id: true, name: true, avatar: true, companyId: true } }
+          },
+          orderBy: { createdAt: "asc" }
+        });
+        for (const log of logs) {
+          if (log.entityId && log.user && log.user.companyId === companyId && !creatorMap.has(log.entityId)) {
+            creatorMap.set(log.entityId, {
+              id: log.user.id,
+              name: log.user.name,
+              avatar: log.user.avatar || null
+            });
+          }
+        }
+      } catch {
+        // Non-blocking: if audit log lookup fails, leave createdBy as null rather than breaking product listing
+      }
+    }
+
     const items = products.map(p => {
       const warehouseStock = p.stockBalances.reduce((sum, b) => sum + Number(b.quantity), 0);
       const variantStock = p.variants.reduce((sum, v) => sum + Number(v.stockQty), 0);
-      const totalStock = Math.max(warehouseStock, variantStock);
+      // Authoritative stock: for variant products, per-variant stockQty is authoritative;
+      // for non-variant products, warehouse StockBalance is authoritative.
+      const totalStock = p.variants.length > 0 ? variantStock : warehouseStock;
+      const creator = creatorMap.get(p.id) || null;
 
       let parsedImages: string[] = [];
       if (p.images) {
@@ -99,6 +133,7 @@ export class ProductService {
           image: v.image
         })),
         isActive: p.isActive,
+        createdBy: creator,
         createdAt: p.createdAt.toISOString()
       };
     });
@@ -182,7 +217,7 @@ export class ProductService {
 
     const warehouseStock = product.stockBalances.reduce((sum, b) => sum + Number(b.quantity), 0);
     const variantStock = product.variants.reduce((sum, v) => sum + Number(v.stockQty), 0);
-    const totalStock = Math.max(warehouseStock, variantStock);
+    const totalStock = product.variants.length > 0 ? variantStock : warehouseStock;
 
     return {
       id: product.id,
@@ -279,7 +314,7 @@ export class ProductService {
     };
   }
 
-  async create(companyId: string, input: ProductCreateInput) {
+  async create(companyId: string, input: ProductCreateInput, userId?: string) {
     return await prisma.$transaction(async tx => {
       const imagesJson = input.images ? JSON.stringify(input.images) : input.image ? JSON.stringify([input.image]) : null;
 
@@ -308,8 +343,11 @@ export class ProductService {
       });
 
       // If clothing size/color variants are provided, create them
+      let openingTotalQty = 0;
       if (input.variants && input.variants.length > 0) {
         for (const variant of input.variants) {
+          const vStock = Math.max(0, Number(variant.stockQty || 0));
+          openingTotalQty += vStock;
           await tx.productVariant.create({
             data: {
               productId: product.id,
@@ -319,11 +357,64 @@ export class ProductService {
               barcode: variant.barcode || variant.sku,
               costPrice: variant.costPrice !== undefined ? variant.costPrice : input.costPrice,
               priceDiff: variant.priceDiff || 0,
-              stockQty: variant.stockQty || 0,
+              stockQty: vStock,
               image: variant.image || input.image
             }
           });
         }
+      } else if ((input as any).openingStock !== undefined || (input as any).stockQuantity !== undefined) {
+        openingTotalQty = Math.max(0, Number((input as any).openingStock ?? (input as any).stockQuantity ?? 0));
+      }
+
+      // Persist authoritative warehouse StockBalance (and opening movement) for the company's primary warehouse
+      const primaryWarehouse = await tx.warehouse.findFirst({
+        where: { companyId },
+        orderBy: { createdAt: "asc" }
+      });
+
+      if (primaryWarehouse) {
+        await tx.stockBalance.upsert({
+          where: {
+            productId_warehouseId: {
+              productId: product.id,
+              warehouseId: primaryWarehouse.id
+            }
+          },
+          create: {
+            productId: product.id,
+            warehouseId: primaryWarehouse.id,
+            quantity: openingTotalQty
+          },
+          update: {
+            quantity: openingTotalQty
+          }
+        });
+
+        if (openingTotalQty > 0) {
+          await tx.stockMovement.create({
+            data: {
+              productId: product.id,
+              warehouseId: primaryWarehouse.id,
+              type: "ADJUSTMENT_ADD",
+              quantity: openingTotalQty,
+              referenceType: "OPENING_STOCK",
+              referenceId: product.id,
+              notes: "Opening stock recorded on product creation"
+            }
+          });
+        }
+      }
+
+      if (userId && (tx as any).auditLog?.create) {
+        await (tx as any).auditLog.create({
+          data: {
+            userId,
+            action: "PRODUCT_CREATE",
+            entityType: "PRODUCT",
+            entityId: product.id,
+            newValues: JSON.stringify({ sku: product.sku, name: product.name })
+          }
+        });
       }
 
       return product;
@@ -397,6 +488,35 @@ export class ProductService {
             });
           }
         }
+
+        // Keep primary warehouse StockBalance aligned with total active variant stock
+        const primaryWarehouse = await tx.warehouse.findFirst({
+          where: { companyId },
+          orderBy: { createdAt: "asc" }
+        });
+        if (primaryWarehouse) {
+          const allActiveVariants = await tx.productVariant.findMany({
+            where: { productId: id, isActive: true },
+            select: { stockQty: true }
+          });
+          const syncedQty = allActiveVariants.reduce((sum, v) => sum + Number(v.stockQty), 0);
+          await tx.stockBalance.upsert({
+            where: {
+              productId_warehouseId: {
+                productId: id,
+                warehouseId: primaryWarehouse.id
+              }
+            },
+            create: {
+              productId: id,
+              warehouseId: primaryWarehouse.id,
+              quantity: syncedQty
+            },
+            update: {
+              quantity: syncedQty
+            }
+          });
+        }
       }
 
       return updated;
@@ -404,12 +524,71 @@ export class ProductService {
   }
 
   async delete(companyId: string, id: string) {
-    const existing = await prisma.product.findFirst({ where: { id, companyId } });
-    if (!existing) throw new Error("Product not found");
+    return await prisma.$transaction(async tx => {
+      const existing = await tx.product.findFirst({
+        where: { id, companyId },
+        select: { id: true, name: true, isActive: true }
+      });
+      if (!existing) {
+        throw new NotFoundError("Product not found for your company.");
+      }
 
-    return await prisma.product.update({
-      where: { id },
-      data: { isActive: false }
+      // Check all dependent transaction tables to prevent breaking historical records
+      const [
+        saleItems,
+        salesReturnItems,
+        purchaseItems,
+        purchaseReturnItems,
+        stockMovements,
+        stockAdjustmentItems,
+        stockTransferItems
+      ] = await Promise.all([
+        tx.saleItem.count({ where: { productId: id } }),
+        tx.salesReturnItem.count({ where: { productId: id } }),
+        tx.purchaseItem.count({ where: { productId: id } }),
+        tx.purchaseReturnItem.count({ where: { productId: id } }),
+        tx.stockMovement.count({ where: { productId: id } }),
+        tx.stockAdjustmentItem.count({ where: { productId: id } }),
+        tx.stockTransferItem.count({ where: { productId: id } })
+      ]);
+
+      const totalReferences =
+        saleItems +
+        salesReturnItems +
+        purchaseItems +
+        purchaseReturnItems +
+        stockMovements +
+        stockAdjustmentItems +
+        stockTransferItems;
+
+      if (totalReferences > 0) {
+        await tx.productVariant.updateMany({
+          where: { productId: id },
+          data: { isActive: false }
+        });
+        await tx.product.update({
+          where: { id },
+          data: { isActive: false }
+        });
+        return {
+          action: "ARCHIVED" as const,
+          id: existing.id,
+          name: existing.name,
+          message: `"${existing.name}" has existing transaction history and was safely archived.`
+        };
+      }
+
+      // Safe permanent deletion only when product has zero dependent transaction history
+      await tx.stockBalance.deleteMany({ where: { productId: id } });
+      await tx.productVariant.deleteMany({ where: { productId: id } });
+      await tx.product.delete({ where: { id } });
+
+      return {
+        action: "DELETED" as const,
+        id: existing.id,
+        name: existing.name,
+        message: `"${existing.name}" was permanently deleted.`
+      };
     });
   }
 
@@ -479,88 +658,264 @@ export class ProductService {
     return labels;
   }
 
-  async exportProducts(companyId: string) {
+  async exportProducts(
+    companyId: string,
+    filters: { search?: string; categoryId?: string; brandId?: string } = {}
+  ) {
+    const where: any = { companyId, isActive: true };
+    if (filters.search && filters.search.trim()) {
+      const q = filters.search.trim();
+      where.OR = [
+        { name: { contains: q } },
+        { sku: { contains: q } },
+        { barcode: { contains: q } },
+        { articleCode: { contains: q } },
+        { variants: { some: { OR: [{ sku: { contains: q } }, { barcode: { contains: q } }] } } }
+      ];
+    }
+    if (filters.categoryId && filters.categoryId !== "ALL" && filters.categoryId !== "all") {
+      where.categoryId = filters.categoryId;
+    }
+    if (filters.brandId && filters.brandId !== "ALL" && filters.brandId !== "all") {
+      where.brandId = filters.brandId;
+    }
+
     const products = await prisma.product.findMany({
-      where: { companyId, isActive: true },
+      where,
       include: {
         category: true,
         brand: true,
         unit: true,
         variants: { where: { isActive: true } },
         stockBalances: true
-      }
+      },
+      orderBy: { createdAt: "desc" }
     });
 
-    return products.map(p => ({
-      name: p.name,
-      articleCode: p.articleCode || "",
-      sku: p.sku,
-      barcode: p.barcode || "",
-      category: p.category.name,
-      brand: p.brand?.name || "",
-      season: p.season || "",
-      fabric: p.fabric || "",
-      gender: p.gender || "",
-      unit: p.unit.shortName,
-      costPrice: Number(p.costPrice),
-      sellingPrice: Number(p.sellingPrice),
-      taxRate: Number(p.taxRate),
-      taxType: p.taxType,
-      alertQuantity: p.alertQuantity,
-      variantsCount: p.variants.length,
-      totalStock: p.variants.reduce((acc, v) => acc + Number(v.stockQty), 0)
-    }));
+    return products.map(p => {
+      const warehouseStock = p.stockBalances.reduce((acc, b) => acc + Number(b.quantity), 0);
+      const variantStock = p.variants.reduce((acc, v) => acc + Number(v.stockQty), 0);
+      const totalStock = p.variants.length > 0 ? variantStock : warehouseStock;
+      const status = !p.isActive
+        ? "Inactive"
+        : totalStock <= 0
+          ? "Out of Stock"
+          : totalStock <= p.alertQuantity
+            ? "Low Stock"
+            : "Active";
+
+      return {
+        id: p.id,
+        sku: p.sku,
+        name: p.name,
+        articleCode: p.articleCode || "",
+        barcode: p.barcode || "",
+        category: p.category?.name || "",
+        brand: p.brand?.name || "",
+        season: p.season || "",
+        fabric: p.fabric || "",
+        gender: p.gender || "",
+        unit: p.unit?.shortName || "Pc",
+        costPrice: Number(p.costPrice),
+        sellingPrice: Number(p.sellingPrice),
+        taxRate: Number(p.taxRate),
+        taxType: p.taxType,
+        alertQuantity: p.alertQuantity,
+        variantsCount: p.variants.length,
+        totalStock,
+        status
+      };
+    });
   }
 
-  async importProducts(companyId: string, items: any[]) {
-    let imported = 0;
-    for (const item of items) {
-      // Find or default category and unit
-      let category = await prisma.category.findFirst({ where: { name: item.category || "Apparel" } });
-      if (!category) {
-        category = await prisma.category.create({
-          data: {
-            name: item.category || "Apparel",
-            code: `CAT-${Date.now().toString().slice(-4)}`,
-            slug: (item.category || "Apparel").toLowerCase().replace(/\s+/g, "-") + "-" + Date.now().toString().slice(-4)
-          }
-        });
-      }
-
-      let unit = await prisma.unit.findFirst({ where: { shortName: item.unit || "Pc" } });
-      if (!unit) {
-        unit = await prisma.unit.create({
-          data: {
-            name: item.unit || "Piece",
-            shortName: item.unit || "Pc"
-          }
-        });
-      }
-
-      const sku = item.sku || `ART-${Date.now().toString().slice(-6)}`;
-      const product = await prisma.product.create({
-        data: {
-          companyId,
-          name: item.name,
-          sku,
-          articleCode: item.articleCode || sku,
-          season: item.season || "SS26",
-          fabric: item.fabric || "Cotton",
-          gender: item.gender || "UNISEX",
-          barcode: item.barcode || sku,
-          categoryId: category.id,
-          unitId: unit.id,
-          costPrice: Number(item.costPrice || 0),
-          sellingPrice: Number(item.sellingPrice || 0),
-          taxRate: Number(item.taxRate || 0),
-          alertQuantity: Number(item.alertQuantity || 10)
-        }
-      });
-
-      imported++;
+  async importProducts(companyId: string, items: any[], userId?: string) {
+    if (!Array.isArray(items) || items.length === 0) {
+      throw new BadRequestError("At least one product row is required for import.");
+    }
+    if (items.length > 500) {
+      throw new BadRequestError("Maximum 500 products can be imported in a single batch.");
     }
 
-    return { imported };
+    const primaryWarehouse = await prisma.warehouse.findFirst({
+      where: { companyId },
+      orderBy: { createdAt: "asc" }
+    });
+
+    let imported = 0;
+    let skipped = 0;
+    const errors: Array<{ row: number; sku?: string; message: string }> = [];
+    const seenSkus = new Set<string>();
+
+    for (let idx = 0; idx < items.length; idx++) {
+      const rowNum = idx + 1;
+      const item = items[idx] || {};
+      const name = String(item.name || "").trim();
+      const sku = String(item.sku || "").trim();
+      const sellingPrice = Number(item.sellingPrice);
+      const costPrice = item.costPrice !== undefined && item.costPrice !== "" ? Number(item.costPrice) : 0;
+      const openingStock = item.stockQty !== undefined && item.stockQty !== "" ? Number(item.stockQty) : 0;
+      const taxRate = item.taxRate !== undefined && item.taxRate !== "" ? Number(item.taxRate) : 0;
+      const alertQuantity = item.alertQuantity !== undefined && item.alertQuantity !== "" ? Number(item.alertQuantity) : 10;
+
+      if (name.length < 2) {
+        errors.push({ row: rowNum, sku, message: "Product name must be at least 2 characters." });
+        continue;
+      }
+      if (sku.length < 2) {
+        errors.push({ row: rowNum, sku, message: "SKU is required (minimum 2 characters)." });
+        continue;
+      }
+      if (!Number.isFinite(sellingPrice) || sellingPrice < 0) {
+        errors.push({ row: rowNum, sku, message: "Selling price must be a valid non-negative number." });
+        continue;
+      }
+      if (!Number.isFinite(costPrice) || costPrice < 0) {
+        errors.push({ row: rowNum, sku, message: "Cost price must be a valid non-negative number." });
+        continue;
+      }
+      if (!Number.isFinite(openingStock) || openingStock < 0) {
+        errors.push({ row: rowNum, sku, message: "Opening stock must be a valid non-negative number." });
+        continue;
+      }
+
+      const skuKey = sku.toLowerCase();
+      if (seenSkus.has(skuKey)) {
+        skipped++;
+        continue;
+      }
+      seenSkus.add(skuKey);
+
+      const existingSku = await prisma.product.findFirst({ where: { sku } });
+      if (existingSku) {
+        skipped++;
+        continue;
+      }
+
+      try {
+        await prisma.$transaction(async tx => {
+          const categoryName = String(item.category || "").trim() || "General";
+          let category = await tx.category.findFirst({ where: { name: categoryName } });
+          if (!category) {
+            const suffix = `${Date.now().toString().slice(-4)}${idx}`;
+            category = await tx.category.create({
+              data: {
+                name: categoryName,
+                code: `${categoryName.replace(/[^A-Za-z0-9]/g, "").slice(0, 4).toUpperCase() || "CAT"}-${suffix}`,
+                slug: `${categoryName.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${suffix}`
+              }
+            });
+          }
+
+          let brandId: string | null = null;
+          const brandName = String(item.brand || "").trim();
+          if (brandName) {
+            let brand = await tx.brand.findFirst({ where: { name: brandName } });
+            if (!brand) {
+              brand = await tx.brand.create({ data: { name: brandName } });
+            }
+            brandId = brand.id;
+          }
+
+          const unitName = String(item.unit || "").trim() || "Pc";
+          let unit = await tx.unit.findFirst({
+            where: { OR: [{ shortName: unitName }, { name: unitName }] }
+          });
+          if (!unit) {
+            unit = await tx.unit.create({
+              data: { name: unitName, shortName: unitName.slice(0, 10) }
+            });
+          }
+
+          const barcodeVal = String(item.barcode || "").trim() || null;
+          const product = await tx.product.create({
+            data: {
+              companyId,
+              name,
+              sku,
+              articleCode: String(item.articleCode || "").trim() || null,
+              season: String(item.season || "").trim() || null,
+              fabric: String(item.fabric || "").trim() || null,
+              gender: String(item.gender || "").trim() || null,
+              barcode: barcodeVal,
+              categoryId: category.id,
+              brandId,
+              unitId: unit.id,
+              costPrice,
+              sellingPrice,
+              taxRate: Number.isFinite(taxRate) ? taxRate : 0,
+              alertQuantity: Number.isFinite(alertQuantity) ? Math.max(0, Math.floor(alertQuantity)) : 10
+            }
+          });
+
+          const size = String(item.size || "").trim();
+          const color = String(item.color || "").trim();
+          if (size || color) {
+            const varSize = size || "Standard";
+            const varColor = color || "Standard";
+            const varSku = `${sku}-${varSize}-${varColor.slice(0, 3).toUpperCase()}`;
+            await tx.productVariant.create({
+              data: {
+                productId: product.id,
+                size: varSize,
+                color: varColor,
+                sku: varSku,
+                barcode: varSku,
+                costPrice,
+                priceDiff: 0,
+                stockQty: openingStock
+              }
+            });
+          }
+
+          if (primaryWarehouse) {
+            await tx.stockBalance.upsert({
+              where: {
+                productId_warehouseId: { productId: product.id, warehouseId: primaryWarehouse.id }
+              },
+              create: {
+                productId: product.id,
+                warehouseId: primaryWarehouse.id,
+                quantity: openingStock
+              },
+              update: {
+                quantity: openingStock
+              }
+            });
+
+            if (openingStock > 0) {
+              await tx.stockMovement.create({
+                data: {
+                  productId: product.id,
+                  warehouseId: primaryWarehouse.id,
+                  type: "ADJUSTMENT_ADD",
+                  quantity: openingStock,
+                  referenceType: "OPENING_STOCK",
+                  referenceId: product.id,
+                  notes: "Opening stock recorded via product import"
+                }
+              });
+            }
+          }
+
+          if (userId && (tx as any).auditLog?.create) {
+            await (tx as any).auditLog.create({
+              data: {
+                userId,
+                action: "PRODUCT_CREATE",
+                entityType: "PRODUCT",
+                entityId: product.id,
+                newValues: JSON.stringify({ sku: product.sku, name: product.name, source: "IMPORT" })
+              }
+            });
+          }
+        });
+        imported++;
+      } catch (err: any) {
+        errors.push({ row: rowNum, sku, message: err?.message || "Failed to import row." });
+      }
+    }
+
+    return { imported, skipped, errors };
   }
 }
 

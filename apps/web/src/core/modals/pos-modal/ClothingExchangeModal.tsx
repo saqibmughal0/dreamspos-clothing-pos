@@ -70,6 +70,7 @@ export const ClothingExchangeModal: React.FC<ClothingExchangeModalProps> = ({
 
       if (res.data?.success) {
         setMessage("Exchange processed successfully! Inventory balances updated.");
+        window.dispatchEvent(new CustomEvent("pos:financial-updated"));
         if (onExchangeSuccess) onExchangeSuccess(res.data.exchangeSummary);
         setTimeout(() => onClose(), 1500);
       }

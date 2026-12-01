@@ -50,10 +50,17 @@ export async function fetchBusinessSettings() {
 export function extractApiError(err, fallback = "Operation failed. Please try again.") {
   const status = err?.response?.status;
   if (status === 403) {
-    return err?.response?.data?.message || "Access denied. Only Admin or Super Admin users can modify settings.";
+    return err?.response?.data?.message || "Access denied. Only Admin or Super Admin users can perform this action.";
   }
   if (status === 401) {
     return "Your session has expired. Please sign in again.";
   }
-  return err?.response?.data?.message || err?.message || fallback;
+  const raw = err?.response?.data?.message || err?.message || "";
+  if (
+    typeof raw === "string" &&
+    /PrismaClient|Invalid `tx\.|Invalid `prisma\.|invocation in|[A-Za-z]:\\.*\\src\\/i.test(raw)
+  ) {
+    return fallback;
+  }
+  return raw || fallback;
 }

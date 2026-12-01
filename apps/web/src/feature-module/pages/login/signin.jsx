@@ -3,14 +3,12 @@ import ImageWithBasePath from "../../../core/img/imagewithbasebath";
 import { Link, useNavigate } from "react-router-dom";
 import { all_routes } from "../../../Router/all_routes";
 import { apiClient } from "../../../core/apiClient";
-import { triggerGoogleAuth } from "../../../core/googleAuth";
 
 const Signin = () => {
   const [isPasswordVisible, setPasswordVisible] = useState(false);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
-  const [googleLoading, setGoogleLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
   const [infoMsg, setInfoMsg] = useState("");
   const navigate = useNavigate();
@@ -36,10 +34,15 @@ const Signin = () => {
       });
 
       if (res.data?.success && res.data.data?.accessToken) {
+        const loggedInUser = res.data.data.user;
         localStorage.setItem("accessToken", res.data.data.accessToken);
-        localStorage.setItem("user", JSON.stringify(res.data.data.user));
+        localStorage.setItem("user", JSON.stringify(loggedInUser));
         window.dispatchEvent(new Event("user-updated"));
-        navigate(route.newdashboard);
+        if (loggedInUser?.role === "CASHIER") {
+          navigate(route.pos);
+        } else {
+          navigate(route.newdashboard);
+        }
       } else {
         setErrorMsg(res.data?.message || "Invalid email or password");
       }
@@ -59,38 +62,6 @@ const Signin = () => {
     }
   };
 
-  const handleGoogleSignIn = (e) => {
-    if (e) e.preventDefault();
-    setErrorMsg("");
-    setInfoMsg("");
-    setGoogleLoading(true);
-
-    triggerGoogleAuth({
-      onSuccess: async (credential) => {
-        try {
-          const res = await apiClient.post("/auth/google", { credential });
-          if (res.data?.success && res.data.data?.accessToken) {
-            localStorage.setItem("accessToken", res.data.data.accessToken);
-            localStorage.setItem("user", JSON.stringify(res.data.data.user));
-            window.dispatchEvent(new Event("user-updated"));
-            navigate(route.newdashboard);
-          } else {
-            setErrorMsg(res.data?.message || "Google sign-in failed");
-          }
-        } catch (err) {
-          const msg = err.response?.data?.message || "Google authentication failed on server.";
-          setErrorMsg(msg);
-        } finally {
-          setGoogleLoading(false);
-        }
-      },
-      onError: (err) => {
-        setGoogleLoading(false);
-        setErrorMsg(typeof err === "string" ? err : "Google sign-in could not be completed.");
-      }
-    });
-  };
-
   return (
     <>
       {/* Main Wrapper */}
@@ -106,11 +77,8 @@ const Signin = () => {
                   <Link to={route.dashboard} className="login-logo logo-white">
                     <ImageWithBasePath src="assets/img/logo-white.png" alt="Img" />
                   </Link>
-                  <div className="login-userheading">
-                    <h3>Sign In</h3>
-                    <h4 className="fs-16">
-                      Access the MR Bilal panel using your email and passcode.
-                    </h4>
+                  <div className="login-userheading text-center mb-3">
+                    <h3 className="mb-0">Sign In</h3>
                   </div>
                   {errorMsg && (
                     <div className="alert alert-danger py-2 mb-3 fs-13">
@@ -182,46 +150,16 @@ const Signin = () => {
                   <div className="form-login">
                     <button
                       type="submit"
-                      disabled={loading || googleLoading}
+                      disabled={loading}
                       className="btn btn-primary w-100"
                     >
                       {loading ? "Signing In..." : "Sign In"}
                     </button>
                   </div>
-                  <div className="signinform">
-                    <h4>
-                      New on our platform?
-                      <Link to={route.register} className="hover-a">
-                        {" "}
-                        Create an account
-                      </Link>
-                    </h4>
-                  </div>
-                  <div className="form-setlogin or-text">
-                    <h4>OR</h4>
-                  </div>
-                  <div className="mt-2">
-                    <div className="d-flex align-items-center justify-content-center">
-                      <button
-                        type="button"
-                        onClick={handleGoogleSignIn}
-                        disabled={googleLoading || loading}
-                        className="btn btn-white auth-google-btn br-10 p-2 border d-inline-flex align-items-center justify-content-center w-100"
-                        style={{ maxWidth: "260px" }}
-                      >
-                        <ImageWithBasePath
-                          className="img-fluid m-1 me-2"
-                          src="assets/img/icons/google-logo.svg"
-                          alt="Google"
-                        />
-                        <span className="fs-14 fw-medium text-gray-9">
-                          {googleLoading ? "Connecting..." : "Sign in with Google"}
-                        </span>
-                      </button>
-                    </div>
-                  </div>
-                  <div className="my-4 d-flex justify-content-center align-items-center copyright-text">
-                    <p>Copyright © 2025 MR Bilal</p>
+                  <div className="my-4 d-flex justify-content-center align-items-center text-center copyright-text">
+                    <p className="mb-0 text-center w-100">
+                      © 2026 Blank Slate Technology Pvt. Ltd. All rights reserved.
+                    </p>
                   </div>
                 </div>
               </form>

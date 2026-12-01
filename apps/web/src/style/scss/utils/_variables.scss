@@ -10,71 +10,72 @@ $font-weight-semibold: 600;
 $font-weight-bold: 700;
 $font-weight-bolder: bolder;
 
-// Font Family
-$font-family-primary: 'Nunito', sans-serif;
-$font-family-secondary: "Poppins", sans-serif;
+// Font Family (Primary Headings: Montserrat, Secondary Body: Inter)
+$font-family-heading: 'Montserrat', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+$font-family-primary: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+$font-family-secondary: 'Montserrat', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
 $font-awesome: "Fontawesome";
-	
-// Theme Colors Variables
-$primary: #FE9F43;
+
+// Theme Colors Variables (MR BILAL POS Brand Palette)
+$primary: #1E62EC;
 $primary-hover: darken($primary, 10%);
-$secondary: #092C4C;
-$secondary-hover: darken($secondary, 10%);
-$success: #3EB780;
+$secondary: #0E1B42;
+$secondary-hover: #090D1A;
+$success: #00BFA5;
 $success-hover: darken($success, 10%);
-$info: #155EEF;
+$info: #1E62EC;
 $info-hover: darken($info, 10%);
-$warning: #FFCA18;
+$warning: #F59E0B;
 $warning-hover: darken($warning, 10%);
-$danger: #FF0000;
+$danger: #DC2626;
 $danger-hover: darken($danger, 10%);
-$dark: #1B2850;
-$light: #F9FAFB;
-$white: #ffffff;
-$black: #000000;
-$purple: #6938EF;
+$dark: #090D1A;
+$light: #F4F7FC;
+$white: #FFFFFF;
+$black: #090D1A;
+$purple: #1E62EC;
 $pink: #DD2590;
-$teal: #0E9384;
-$violet: #423B93;
-$cyan: #06AED4;
-$orange: #E04F16;
-$indigo: #3538CD;
-$green: #1dd871;
-$yellow: #ffff00;
-$blue: #3577f1;
+$teal: #00BFA5;
+$violet: #0E1B42;
+$cyan: #00BFA5;
+$orange: #1E62EC;
+$indigo: #1E62EC;
+$green: #00BFA5;
+$yellow: #F59E0B;
+$blue: #1E62EC;
 
-// Primary
-$primary-100: #FFF6EE;
-$primary-200: #FFEDDD;
-$primary-300: #FFE3CB;
-$primary-400: #FFDABA;
-$primary-500: #FFD0A8;
-$primary-600: #FFC796;
-$primary-700: #FFBD84;
-$primary-800: #FFB370;
-$primary-900: #FFA95B;
+// Primary (Royal Blue #1E62EC Scale)
+$primary-100: #EBF2FE;
+$primary-200: #D2E1FC;
+$primary-300: #B4CDFA;
+$primary-400: #91B6F8;
+$primary-500: #6E9EF6;
+$primary-600: #4F88F3;
+$primary-700: #3676F0;
+$primary-800: #1E62EC;
+$primary-900: #154EC2;
 
-// Secondary
-$secondary-100: #E4E8EC;
-$secondary-200: #C9D1D9;
-$secondary-300: #B0BBC7;
-$secondary-400: #96A5B4;
-$secondary-500: #7E8FA2;
-$secondary-600: #667A91;
-$secondary-700: #4E667F;
-$secondary-800: #38526E;
-$secondary-900: #213F5D;
+// Secondary (Navy Blue #0E1B42 Scale)
+$secondary-100: #E7E9F0;
+$secondary-200: #C8CEDE;
+$secondary-300: #A5B0CA;
+$secondary-400: #8191B5;
+$secondary-500: #60739E;
+$secondary-600: #435785;
+$secondary-700: #2C3F6D;
+$secondary-800: #1B2C57;
+$secondary-900: #0E1B42;
 
-// Success
-$success-100: #EEFAF1;
-$success-200: #DCF5E2;
-$success-300: #CBEFD4;
-$success-400: #B9EAC5;
-$success-500: #A6E4B7;
-$success-600: #93DFA9;
-$success-700: #7ED99B;
-$success-800: #68D38C;
-$success-900: #4ECD7E;
+// Success (Teal Cyan #00BFA5 Scale)
+$success-100: #E6F9F6;
+$success-200: #C2F0E9;
+$success-300: #99E6DB;
+$success-400: #6FDCCC;
+$success-500: #47D3BF;
+$success-600: #26CBB3;
+$success-700: #00BFA5;
+$success-800: #00A68F;
+$success-900: #008C78;
 
 // Warning
 $warning-100: #FFFAEE;
@@ -242,12 +243,12 @@ $theme-colors: (
     "orange": $orange,
 );
 
-$text-color: #646B72;
-$title-color: #212B36;
-$sub-title: #B8BCC9;
-$body-bg: #FAFBFE;
-$wrapper-bg: #f1f5f6;
-$text-muted: #9595b5;
+$text-color: #090D1A;
+$title-color: #0E1B42;
+$sub-title: #5A6478;
+$body-bg: #F4F7FC;
+$wrapper-bg: #EEF2F9;
+$text-muted: #5A6478;
 $default-background: #f7f8f9;
 $black-bg: #141432;
 $card-dark-bg: #1d1d42;

@@ -10,12 +10,55 @@ const financeRoles = [UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.STORE_MANAG
 financeExtendedRouter.get("/income-categories", async (req: Request, res: Response, next: NextFunction) => {
   try {
     const companyId = req.user!.companyId;
+    const search = String(req.query.search || "").trim().toLowerCase();
     const items = await prisma.incomeCategory.findMany({
       where: { companyId },
       include: { _count: { select: { incomes: true } } },
       orderBy: { name: "asc" }
     });
-    res.json({ success: true, data: { items } });
+    let mapped = items.map(c => ({
+      id: c.id,
+      companyId: c.companyId,
+      name: c.name,
+      code: c.code,
+      description: c.description,
+      createdAt: c.createdAt.toISOString(),
+      incomeCount: c._count.incomes
+    }));
+    if (search) {
+      mapped = mapped.filter(
+        c =>
+          c.name.toLowerCase().includes(search) ||
+          (c.code || "").toLowerCase().includes(search)
+      );
+    }
+    res.json({ success: true, data: { items: mapped } });
+  } catch (err) { next(err); }
+});
+
+financeExtendedRouter.get("/income-categories/:id", async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const companyId = req.user!.companyId;
+    const id = String(req.params.id);
+    const cat = await prisma.incomeCategory.findFirst({
+      where: { id, companyId },
+      include: { _count: { select: { incomes: true } } }
+    });
+    if (!cat) {
+      res.status(404).json({ success: false, message: "Income category not found" });
+      return;
+    }
+    res.json({
+      success: true,
+      data: {
+        id: cat.id,
+        name: cat.name,
+        code: cat.code,
+        description: cat.description,
+        createdAt: cat.createdAt.toISOString(),
+        incomeCount: cat._count.incomes
+      }
+    });
   } catch (err) { next(err); }
 });
 
@@ -23,32 +66,98 @@ financeExtendedRouter.post("/income-categories", requireRoles(financeRoles), asy
   try {
     const companyId = req.user!.companyId;
     const { name, code, description } = req.body;
-    if (!name || !String(name).trim()) {
-      res.status(400).json({ success: false, message: "Income category name is required" });
+    const trimmedName = String(name || "").trim();
+    if (!trimmedName || trimmedName.length < 2) {
+      res.status(400).json({ success: false, message: "Income category name must be at least 2 characters." });
       return;
     }
+    // Duplicate name check
+    const dupName = await prisma.incomeCategory.findFirst({ where: { companyId, name: trimmedName } });
+    if (dupName) {
+      res.status(409).json({ success: false, message: "This category name already exists." });
+      return;
+    }
+    const trimmedCode = code ? String(code).trim().toUpperCase() : "";
+    if (trimmedCode) {
+      const dupCode = await prisma.incomeCategory.findFirst({ where: { companyId, code: trimmedCode } });
+      if (dupCode) {
+        res.status(409).json({ success: false, message: "Category code is already in use." });
+        return;
+      }
+    }
+    const autoCode = trimmedCode || (trimmedName.replace(/[^a-zA-Z0-9]/g, "").slice(0, 6).toUpperCase() || "INC") + "-" + Date.now().toString().slice(-4);
     const created = await prisma.incomeCategory.create({
       data: {
         companyId,
-        name: String(name).trim(),
-        code: code ? String(code).trim().toUpperCase() : "INC-" + Date.now().toString().slice(-4),
-        description: description || null
+        name: trimmedName,
+        code: autoCode,
+        description: description ? String(description).trim() || null : null
       }
     });
     res.status(201).json({ success: true, data: created });
   } catch (err) { next(err); }
 });
 
-financeExtendedRouter.delete("/income-categories/:id", requireRoles(financeRoles), async (req: Request, res: Response, next: NextFunction) => {
+financeExtendedRouter.put("/income-categories/:id", requireRoles(financeRoles), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const companyId = req.user!.companyId;
-    const existing = await prisma.incomeCategory.findFirst({ where: { id: String(req.params.id), companyId } });
+    const id = String(req.params.id);
+    const existing = await prisma.incomeCategory.findFirst({ where: { id, companyId } });
     if (!existing) {
       res.status(404).json({ success: false, message: "Income category not found" });
       return;
     }
+    const { name, code, description } = req.body;
+    const trimmedName = String(name || "").trim();
+    if (!trimmedName || trimmedName.length < 2) {
+      res.status(400).json({ success: false, message: "Income category name must be at least 2 characters." });
+      return;
+    }
+    // Duplicate name check (excluding self)
+    const dupName = await prisma.incomeCategory.findFirst({ where: { companyId, name: trimmedName, NOT: { id } } });
+    if (dupName) {
+      res.status(409).json({ success: false, message: "This category name already exists." });
+      return;
+    }
+    const trimmedCode = code ? String(code).trim().toUpperCase() : "";
+    if (trimmedCode) {
+      const dupCode = await prisma.incomeCategory.findFirst({ where: { companyId, code: trimmedCode, NOT: { id } } });
+      if (dupCode) {
+        res.status(409).json({ success: false, message: "Category code is already in use." });
+        return;
+      }
+    }
+    const updated = await prisma.incomeCategory.update({
+      where: { id: existing.id },
+      data: {
+        name: trimmedName,
+        code: trimmedCode || existing.code,
+        description: description !== undefined ? (String(description).trim() || null) : existing.description
+      }
+    });
+    res.json({ success: true, data: updated });
+  } catch (err) { next(err); }
+});
+
+financeExtendedRouter.delete("/income-categories/:id", requireRoles([UserRole.ADMIN, UserRole.SUPER_ADMIN]), async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const companyId = req.user!.companyId;
+    const id = String(req.params.id);
+    const existing = await prisma.incomeCategory.findFirst({ where: { id, companyId } });
+    if (!existing) {
+      res.status(404).json({ success: false, message: "Income category not found" });
+      return;
+    }
+    const linkedCount = await prisma.income.count({ where: { categoryId: existing.id } });
+    if (linkedCount > 0) {
+      res.status(400).json({
+        success: false,
+        message: `Cannot delete '${existing.name}' because it is linked to ${linkedCount} existing income record${linkedCount !== 1 ? "s" : ""}.`
+      });
+      return;
+    }
     await prisma.incomeCategory.delete({ where: { id: existing.id } });
-    res.json({ success: true, message: "Income category deleted" });
+    res.json({ success: true, data: { deleted: true, name: existing.name } });
   } catch (err) { next(err); }
 });
 
@@ -56,25 +165,90 @@ financeExtendedRouter.delete("/income-categories/:id", requireRoles(financeRoles
 financeExtendedRouter.get("/incomes", async (req: Request, res: Response, next: NextFunction) => {
   try {
     const companyId = req.user!.companyId;
+    const search = String(req.query.search || "").trim().toLowerCase();
     const items = await prisma.income.findMany({
       where: { companyId },
       include: { category: true },
       orderBy: { date: "desc" }
     });
+
+    const incomeIds = items.map(i => i.id);
+    const postedIds = new Set<string>();
+    if (incomeIds.length > 0 && prisma.journalEntry?.findMany) {
+      const entries = await prisma.journalEntry.findMany({
+        where: { companyId, referenceType: "INCOME", referenceId: { in: incomeIds } },
+        select: { referenceId: true }
+      });
+      for (const je of entries) {
+        if (je.referenceId) postedIds.add(je.referenceId);
+      }
+    }
+
+    let mapped = items.map(i => ({
+      id: i.id,
+      incomeNumber: i.incomeNumber,
+      categoryId: i.categoryId,
+      categoryName: i.category?.name || "",
+      amount: Number(i.amount),
+      paymentMethod: i.paymentMethod,
+      referenceNumber: i.referenceNumber,
+      date: i.date.toISOString(),
+      notes: i.notes,
+      isPosted: postedIds.has(i.id),
+      createdAt: i.createdAt.toISOString()
+    }));
+
+    if (search) {
+      mapped = mapped.filter(
+        i =>
+          i.incomeNumber.toLowerCase().includes(search) ||
+          (i.referenceNumber || "").toLowerCase().includes(search) ||
+          i.categoryName.toLowerCase().includes(search) ||
+          (i.notes || "").toLowerCase().includes(search) ||
+          String(i.amount).includes(search)
+      );
+    }
+
+    res.json({
+      success: true,
+      data: { items: mapped }
+    });
+  } catch (err) { next(err); }
+});
+
+financeExtendedRouter.get("/incomes/:id", async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const companyId = req.user!.companyId;
+    const existing = await prisma.income.findFirst({
+      where: { id: String(req.params.id), companyId },
+      include: { category: true }
+    });
+    if (!existing) {
+      res.status(404).json({ success: false, message: "Income record not found" });
+      return;
+    }
+    let isPosted = false;
+    if (prisma.journalEntry?.findFirst) {
+      const je = await prisma.journalEntry.findFirst({
+        where: { companyId, referenceType: "INCOME", referenceId: existing.id },
+        select: { id: true }
+      });
+      isPosted = Boolean(je);
+    }
     res.json({
       success: true,
       data: {
-        items: items.map(i => ({
-          id: i.id,
-          incomeNumber: i.incomeNumber,
-          categoryId: i.categoryId,
-          categoryName: i.category?.name || "",
-          amount: Number(i.amount),
-          paymentMethod: i.paymentMethod,
-          referenceNumber: i.referenceNumber,
-          date: i.date.toISOString(),
-          notes: i.notes
-        }))
+        id: existing.id,
+        incomeNumber: existing.incomeNumber,
+        categoryId: existing.categoryId,
+        categoryName: existing.category?.name || "",
+        amount: Number(existing.amount),
+        paymentMethod: existing.paymentMethod,
+        referenceNumber: existing.referenceNumber,
+        date: existing.date.toISOString(),
+        notes: existing.notes,
+        isPosted,
+        createdAt: existing.createdAt.toISOString()
       }
     });
   } catch (err) { next(err); }
@@ -84,16 +258,24 @@ financeExtendedRouter.post("/incomes", requireRoles(financeRoles), async (req: R
   try {
     const companyId = req.user!.companyId;
     const { categoryId, amount, paymentMethod, referenceNumber, date, notes } = req.body;
-    if (!categoryId || !amount || Number(amount) <= 0) {
+    const numAmt = Number(amount);
+    if (!categoryId || !Number.isFinite(numAmt) || numAmt <= 0) {
       res.status(400).json({ success: false, message: "Category and positive amount are required" });
+      return;
+    }
+    const category = await prisma.incomeCategory.findFirst({
+      where: { id: String(categoryId), companyId }
+    });
+    if (!category) {
+      res.status(404).json({ success: false, message: "Selected income category was not found for your company" });
       return;
     }
     const created = await prisma.income.create({
       data: {
         companyId,
-        categoryId,
-        incomeNumber: "INC-" + Date.now().toString().slice(-6),
-        amount: Number(amount),
+        categoryId: String(categoryId),
+        incomeNumber: `INC-${Date.now().toString().slice(-6)}-${Math.floor(Math.random() * 90 + 10)}`,
+        amount: numAmt,
         paymentMethod: paymentMethod || "CASH",
         referenceNumber: referenceNumber || null,
         date: date ? new Date(date) : new Date(),
@@ -101,20 +283,92 @@ financeExtendedRouter.post("/incomes", requireRoles(financeRoles), async (req: R
       },
       include: { category: true }
     });
-    res.status(201).json({ success: true, data: created });
+    res.status(201).json({
+      success: true,
+      data: { ...created, amount: Number(created.amount), categoryName: created.category?.name || "" }
+    });
   } catch (err) { next(err); }
 });
 
-financeExtendedRouter.delete("/incomes/:id", requireRoles(financeRoles), async (req: Request, res: Response, next: NextFunction) => {
+financeExtendedRouter.put("/incomes/:id", requireRoles(financeRoles), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const companyId = req.user!.companyId;
-    const existing = await prisma.income.findFirst({ where: { id: String(req.params.id), companyId } });
+    const id = String(req.params.id);
+    const existing = await prisma.income.findFirst({ where: { id, companyId } });
     if (!existing) {
       res.status(404).json({ success: false, message: "Income record not found" });
       return;
     }
+    if (prisma.journalEntry?.findFirst) {
+      const je = await prisma.journalEntry.findFirst({
+        where: { companyId, referenceType: "INCOME", referenceId: id },
+        select: { id: true }
+      });
+      if (je) {
+        res.status(400).json({
+          success: false,
+          message: "Cannot edit an income record that has already been posted to a journal entry."
+        });
+        return;
+      }
+    }
+
+    const { categoryId, amount, paymentMethod, referenceNumber, date, notes } = req.body;
+    if (categoryId) {
+      const cat = await prisma.incomeCategory.findFirst({ where: { id: String(categoryId), companyId } });
+      if (!cat) {
+        res.status(404).json({ success: false, message: "Selected income category was not found for your company" });
+        return;
+      }
+    }
+    if (amount !== undefined && (!Number.isFinite(Number(amount)) || Number(amount) <= 0)) {
+      res.status(400).json({ success: false, message: "Amount must be greater than 0" });
+      return;
+    }
+
+    const updated = await prisma.income.update({
+      where: { id: existing.id },
+      data: {
+        categoryId: categoryId ? String(categoryId) : existing.categoryId,
+        amount: amount !== undefined ? Number(amount) : existing.amount,
+        paymentMethod: paymentMethod ?? existing.paymentMethod,
+        referenceNumber: referenceNumber !== undefined ? referenceNumber : existing.referenceNumber,
+        date: date ? new Date(date) : existing.date,
+        notes: notes !== undefined ? notes : existing.notes
+      },
+      include: { category: true }
+    });
+    res.json({
+      success: true,
+      data: { ...updated, amount: Number(updated.amount), categoryName: updated.category?.name || "" }
+    });
+  } catch (err) { next(err); }
+});
+
+financeExtendedRouter.delete("/incomes/:id", requireRoles([UserRole.ADMIN, UserRole.SUPER_ADMIN]), async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const companyId = req.user!.companyId;
+    const id = String(req.params.id);
+    const existing = await prisma.income.findFirst({ where: { id, companyId } });
+    if (!existing) {
+      res.status(404).json({ success: false, message: "Income record not found" });
+      return;
+    }
+    if (prisma.journalEntry?.findFirst) {
+      const je = await prisma.journalEntry.findFirst({
+        where: { companyId, referenceType: "INCOME", referenceId: id },
+        select: { id: true }
+      });
+      if (je) {
+        res.status(400).json({
+          success: false,
+          message: "Cannot delete an income record with posted journal entries."
+        });
+        return;
+      }
+    }
     await prisma.income.delete({ where: { id: existing.id } });
-    res.json({ success: true, message: "Income deleted" });
+    res.json({ success: true, message: "Income deleted", data: { deleted: true, incomeNumber: existing.incomeNumber } });
   } catch (err) { next(err); }
 });
 

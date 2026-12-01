@@ -1,7 +1,32 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { usePosStore } from "../../posStore";
 import { apiClient } from "../../apiClient";
 import { formatCurrency } from "../../utils/businessSettings";
+
+const LEGACY_WALKIN_IDS = new Set(["cust-walkin", "walk-in", "walkin"]);
+
+function getUserFriendlyCheckoutError(err: any): string {
+  const status = err?.response?.status;
+  const data = err?.response?.data;
+  const rawMessage = typeof data?.message === "string" ? data.message.trim() : "";
+
+  if (status === 401) {
+    return "Your session has expired. Please sign in again.";
+  }
+  if (status === 403 && rawMessage) {
+    return rawMessage;
+  }
+  if (
+    rawMessage &&
+    rawMessage !== "Validation Error" &&
+    !rawMessage.startsWith("{") &&
+    !rawMessage.startsWith("[") &&
+    !/invalid uuid/i.test(rawMessage)
+  ) {
+    return rawMessage;
+  }
+  return "Unable to complete sale. Please check the checkout information and try again.";
+}
 
 export const PaymentMethod = {
   CASH: "CASH",
@@ -39,11 +64,17 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   const [splitCash, setSplitCash] = useState<number>(grandTotal / 2);
   const [splitCard, setSplitCard] = useState<number>(grandTotal / 2);
   const [submitting, setSubmitting] = useState<boolean>(false);
+  const submittingRef = useRef<boolean>(false);
   const [error, setError] = useState<string>("");
   const [currency, setCurrency] = useState<any>(null);
 
   useEffect(() => {
     if (!isOpen) return;
+    setError("");
+    setTenderAmount(grandTotal);
+    setSplitCash(Math.round((grandTotal / 2) * 100) / 100);
+    setSplitCard(Math.round((grandTotal - Math.round((grandTotal / 2) * 100) / 100) * 100) / 100);
+
     apiClient.get("/settings")
       .then((res) => {
         if (res.data?.success && res.data.data?.currency) {
@@ -53,7 +84,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       .catch(() => {
         // Fallback to PKR
       });
-  }, [isOpen]);
+  }, [isOpen, grandTotal]);
 
   const fmt = (amount: number) => formatCurrency(amount, currency);
   const currencySymbol = currency?.symbol || "Rs";
@@ -72,34 +103,49 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   };
 
   const handleCompleteSale = async () => {
+    if (submittingRef.current || submitting) return;
     setError("");
+
+    let payments: { method: PaymentMethod; amount: number }[] = [];
+
+    if (paymentMode === "CASH") {
+      if (!Number.isFinite(tenderAmount) || tenderAmount < grandTotal) {
+        setError(`Cash tendered (${fmt(tenderAmount || 0)}) cannot be less than Total Due (${fmt(grandTotal)}).`);
+        return;
+      }
+      payments = [{ method: PaymentMethod.CASH, amount: tenderAmount }];
+    } else if (paymentMode === "CARD") {
+      payments = [{ method: PaymentMethod.CARD, amount: grandTotal }];
+    } else if (paymentMode === "BANK_TRANSFER") {
+      payments = [{ method: PaymentMethod.BANK_TRANSFER, amount: grandTotal }];
+    } else if (paymentMode === "SPLIT") {
+      if (splitCash < 0 || splitCard < 0 || splitCash + splitCard < grandTotal) {
+        setError(`Split payments (${fmt(splitCash + splitCard)}) cannot be less than Grand Total (${fmt(grandTotal)}).`);
+        return;
+      }
+      payments = [
+        ...(splitCash > 0 ? [{ method: PaymentMethod.CASH, amount: splitCash }] : []),
+        ...(splitCard > 0 ? [{ method: PaymentMethod.CARD, amount: splitCard }] : []),
+      ];
+      if (payments.length === 0) {
+        setError("Enter valid split payment amounts.");
+        return;
+      }
+    }
+
+    submittingRef.current = true;
     setSubmitting(true);
 
     try {
-      let payments: { method: PaymentMethod; amount: number }[] = [];
-
-      if (paymentMode === "CASH") {
-        payments = [{ method: PaymentMethod.CASH, amount: tenderAmount }];
-      } else if (paymentMode === "CARD") {
-        payments = [{ method: PaymentMethod.CARD, amount: grandTotal }];
-      } else if (paymentMode === "BANK_TRANSFER") {
-        payments = [{ method: PaymentMethod.BANK_TRANSFER, amount: grandTotal }];
-      } else if (paymentMode === "SPLIT") {
-        if (splitCash + splitCard < grandTotal) {
-          setError(`Split payments (${fmt(splitCash + splitCard)}) cannot be less than Grand Total (${fmt(grandTotal)})`);
-          setSubmitting(false);
-          return;
-        }
-        payments = [
-          { method: PaymentMethod.CASH, amount: splitCash },
-          { method: PaymentMethod.CARD, amount: splitCard }
-        ];
-      }
+      // Never send legacy non-UUID walk-in placeholders (e.g. "cust-walkin")
+      const rawCustomerId = typeof customer?.id === "string" ? customer.id.trim() : "";
+      const safeCustomerId =
+        rawCustomerId && !LEGACY_WALKIN_IDS.has(rawCustomerId.toLowerCase()) ? rawCustomerId : null;
 
       // Payload matching PosCheckoutSchema
       const payload = {
         storeId: "00000000-0000-0000-0000-000000000001", // fallback store UUID or active store
-        customerId: customer?.id || null,
+        customerId: safeCustomerId,
         channel: SalesChannel.POS,
         items: cart.map((i) => ({
           productId: i.productId,
@@ -120,24 +166,31 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       if (res.data?.success) {
         const saleResult = {
           ...res.data.data,
-          subtotal: getSubtotal(),
-          taxAmount: getTotalTax(),
-          discountAmount: orderDiscount,
-          totalAmount: grandTotal,
-          items: cart,
+          subtotal: res.data.data?.subtotal ?? getSubtotal(),
+          taxAmount: res.data.data?.taxAmount ?? getTotalTax(),
+          discountAmount: res.data.data?.discountAmount ?? orderDiscount,
+          shippingFee: res.data.data?.shippingFee ?? shippingFee,
+          totalAmount: res.data.data?.totalAmount ?? grandTotal,
+          items: Array.isArray(res.data.data?.items) && res.data.data.items.length > 0 ? res.data.data.items : cart,
           payments,
-          changeDue: calculateChange(),
-          customerName: customer?.name || "Walk-in Customer"
+          changeDue: res.data.data?.changeDue ?? calculateChange(),
+          customerName: res.data.data?.customerName || customer?.name || "Walk-in Customer",
+          customerPhone: res.data.data?.customerPhone || customer?.phone || "",
+          customerAddress: res.data.data?.customerAddress || "",
         };
 
         setLastCompletedSale(saleResult);
+        window.dispatchEvent(new CustomEvent("pos:financial-updated"));
         clearCart();
         onSuccess(saleResult);
       }
     } catch (err: any) {
-      console.error(err);
-      setError(err.response?.data?.message || err.message || "Failed to process sale");
+      if (import.meta.env.DEV) {
+        console.error("[POS Checkout] Failed:", err?.response?.data || err?.message);
+      }
+      setError(getUserFriendlyCheckoutError(err));
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };

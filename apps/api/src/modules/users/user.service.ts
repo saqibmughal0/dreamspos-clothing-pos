@@ -1,8 +1,16 @@
 import bcrypt from "bcrypt";
 import jwt from "jsonwebtoken";
+import crypto from "crypto";
 import { OAuth2Client } from "google-auth-library";
 import { prisma } from "@dreamspos/database";
-import { BadRequestError, NotFoundError, UnauthorizedError } from "../../utils/errors";
+import { UserRole } from "@dreamspos/shared";
+import { AppError, BadRequestError, ForbiddenError, NotFoundError, UnauthorizedError } from "../../utils/errors";
+import {
+  isPrimarySuperAdminEmail,
+  markUserActivated,
+  markUserDeactivated,
+  resolveEffectiveRole,
+} from "../../middleware/auth";
 import { emailService } from "../email/email.service";
 import { storageService } from "../storage/storage.service";
 import { config } from "../../config";
@@ -44,7 +52,7 @@ export class UserService {
       pendingEmail: user.pendingEmail,
       phone: user.phone || "",
       avatar: user.avatar,
-      role: user.role.name,
+      role: resolveEffectiveRole(user.email, user.role.name as UserRole),
       companyId: user.companyId,
       companyName: user.company?.name || "MR Bilal Boutique",
       storeId: user.storeId,
@@ -123,7 +131,7 @@ export class UserService {
       pendingEmail: updatedUser.pendingEmail,
       phone: updatedUser.phone || "",
       avatar: updatedUser.avatar,
-      role: updatedUser.role.name,
+      role: resolveEffectiveRole(updatedUser.email, updatedUser.role.name as UserRole),
       companyId: updatedUser.companyId,
       companyName: updatedUser.company?.name || "MR Bilal Boutique",
       storeId: updatedUser.storeId,
@@ -396,6 +404,794 @@ export class UserService {
 
     return {
       avatar: null
+    };
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // SUPER_ADMIN USER MANAGEMENT, ROLES MATRIX & DELETE ACCOUNT REQUESTS
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  private normalizePhone(raw: string): string {
+    const cleaned = String(raw || "").replace(/[\s\-()]/g, "").trim();
+    if (!cleaned) {
+      throw new BadRequestError("Phone number is required.");
+    }
+    // Pakistani mobile normalization: 03XXXXXXXXX -> +923XXXXXXXXX, 923XXXXXXXXX -> +923XXXXXXXXX
+    if (/^03\d{9}$/.test(cleaned)) {
+      return `+92${cleaned.slice(1)}`;
+    }
+    if (/^923\d{9}$/.test(cleaned)) {
+      return `+${cleaned}`;
+    }
+    if (/^00923\d{9}$/.test(cleaned)) {
+      return `+${cleaned.slice(2)}`;
+    }
+    if (/^\+923\d{9}$/.test(cleaned)) {
+      return cleaned;
+    }
+    // Allow other valid international / local numbers (10-15 digits, optional leading +)
+    if (/^\+?\d{10,15}$/.test(cleaned)) {
+      return cleaned;
+    }
+    throw new BadRequestError(
+      "Enter a valid phone number (e.g. 03001234567 or +923001234567)."
+    );
+  }
+
+  private async getUserDescriptionsMap(userIds: string[]): Promise<Map<string, string>> {
+    const map = new Map<string, string>();
+    if (!userIds.length) return map;
+    try {
+      const logs = await prisma.auditLog.findMany({
+        where: {
+          entityType: "USER_PROFILE_META",
+          entityId: { in: userIds },
+        },
+        orderBy: { createdAt: "desc" },
+      });
+      for (const log of logs) {
+        if (log.entityId && !map.has(log.entityId) && log.newValues) {
+          try {
+            const parsed = JSON.parse(log.newValues);
+            if (typeof parsed.description === "string") {
+              map.set(log.entityId, parsed.description);
+            }
+          } catch {
+            // ignore malformed json
+          }
+        }
+      }
+    } catch {
+      // gracefully degrade if auditLog lookup fails in mocked tests
+    }
+    return map;
+  }
+
+  private async getSoftDeletedUserIds(userIds: string[]): Promise<Set<string>> {
+    const deletedSet = new Set<string>();
+    if (!userIds.length) return deletedSet;
+    try {
+      const logs = await prisma.auditLog.findMany({
+        where: {
+          entityType: "USER",
+          entityId: { in: userIds },
+          action: { in: ["USER_DELETED", "USER_DEACTIVATED", "USER_UPDATED", "USER_RESTORED"] },
+        },
+        orderBy: { createdAt: "desc" },
+      });
+      const latestActionByUser = new Map<string, string>();
+      for (const log of logs) {
+        if (log.entityId && !latestActionByUser.has(log.entityId)) {
+          latestActionByUser.set(log.entityId, log.action);
+        }
+      }
+      for (const [uid, action] of latestActionByUser.entries()) {
+        if (action === "USER_DELETED" || action === "USER_DEACTIVATED") {
+          deletedSet.add(uid);
+        }
+      }
+    } catch {
+      // gracefully degrade if auditLog lookup fails in mocked tests
+    }
+    return deletedSet;
+  }
+
+  private async countActiveSuperAdmins(companyId: string): Promise<number> {
+    const activeUsers = await prisma.user.findMany({
+      where: { companyId, isActive: true },
+      select: { email: true, role: { select: { name: true } } },
+    });
+    return activeUsers.filter(
+      (u) => resolveEffectiveRole(u.email, u.role.name as UserRole) === UserRole.SUPER_ADMIN
+    ).length;
+  }
+
+  private formatManagedUser(u: any, description = "") {
+    const effectiveRole = resolveEffectiveRole(u.email, u.role?.name as UserRole);
+    return {
+      id: u.id,
+      name: u.name,
+      email: u.email,
+      phone: u.phone || "",
+      avatar: u.avatar || null,
+      role: effectiveRole,
+      dbRole: u.role?.name || effectiveRole,
+      isPrimarySuperAdmin: isPrimarySuperAdminEmail(u.email),
+      isActive: u.isActive,
+      status: u.isActive ? "Active" : "Inactive",
+      emailVerified: u.emailVerified,
+      storeId: u.storeId || null,
+      storeName: u.store?.name || "—",
+      description,
+      createdAt: u.createdAt instanceof Date ? u.createdAt.toISOString() : u.createdAt,
+    };
+  }
+
+  async listCompanyUsers(
+    companyId: string,
+    filters: { search?: string; status?: string; role?: string; includeDeleted?: boolean } = {}
+  ) {
+    const users = await prisma.user.findMany({
+      where: { companyId },
+      include: {
+        role: { select: { id: true, name: true } },
+        store: { select: { id: true, name: true } },
+      },
+      orderBy: { createdAt: "desc" },
+    });
+
+    const userIds = users.map((u) => u.id);
+    const [descMap, softDeletedIds] = await Promise.all([
+      this.getUserDescriptionsMap(userIds),
+      filters.includeDeleted ? Promise.resolve(new Set<string>()) : this.getSoftDeletedUserIds(userIds),
+    ]);
+
+    const visibleUsers = filters.includeDeleted
+      ? users
+      : users.filter((u) => !(u.isActive === false && softDeletedIds.has(u.id)));
+
+    let formatted = visibleUsers.map((u) => this.formatManagedUser(u, descMap.get(u.id) || ""));
+
+    if (filters.status) {
+      const s = filters.status.trim().toLowerCase();
+      if (s === "active") formatted = formatted.filter((u) => u.isActive);
+      else if (s === "inactive") formatted = formatted.filter((u) => !u.isActive);
+    }
+
+    if (filters.role) {
+      const r = filters.role.trim().toUpperCase();
+      formatted = formatted.filter((u) => u.role === r);
+    }
+
+    if (filters.search && filters.search.trim()) {
+      const q = filters.search.trim().toLowerCase();
+      formatted = formatted.filter(
+        (u) =>
+          u.name.toLowerCase().includes(q) ||
+          u.email.toLowerCase().includes(q) ||
+          u.phone.toLowerCase().includes(q) ||
+          u.role.toLowerCase().includes(q)
+      );
+    }
+
+    return {
+      items: formatted,
+      total: formatted.length,
+    };
+  }
+
+  async getCompanyUserById(companyId: string, targetUserId: string) {
+    const user = await prisma.user.findFirst({
+      where: { id: targetUserId, companyId },
+      include: {
+        role: { select: { id: true, name: true } },
+        store: { select: { id: true, name: true } },
+      },
+    });
+    if (!user) {
+      throw new NotFoundError("User not found for this company.");
+    }
+    const descMap = await this.getUserDescriptionsMap([user.id]);
+    return this.formatManagedUser(user, descMap.get(user.id) || "");
+  }
+
+  async createCompanyUser(
+    companyId: string,
+    actorId: string,
+    input: {
+      name?: string;
+      phone?: string;
+      email?: string;
+      role?: string;
+      password?: string;
+      description?: string;
+      storeId?: string;
+    },
+    avatarFile?: { buffer: Buffer; originalname: string }
+  ) {
+    const name = String(input.name || "").trim();
+    if (name.length < 2 || name.length > 100) {
+      throw new BadRequestError("User Name is required (2 to 100 characters).");
+    }
+
+    const phone = this.normalizePhone(input.phone || "");
+
+    const email = String(input.email || "").trim().toLowerCase();
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      throw new BadRequestError("A valid Email address is required.");
+    }
+
+    const requestedRole = String(input.role || "").trim().toUpperCase();
+    if (requestedRole !== UserRole.ADMIN && requestedRole !== UserRole.CASHIER) {
+      throw new BadRequestError(
+        "Role must be either ADMIN or CASHIER. SUPER_ADMIN cannot be assigned through Add New User."
+      );
+    }
+
+    const password = String(input.password || "");
+    if (password.length < 8) {
+      throw new BadRequestError("Password is required and must be at least 8 characters long.");
+    }
+
+    const description = String(input.description || "").trim();
+    if (!description) {
+      throw new BadRequestError("Description is required.");
+    }
+    if (description.length > 600) {
+      throw new BadRequestError("Description must not exceed 600 characters.");
+    }
+
+    if (!avatarFile || !avatarFile.buffer || avatarFile.buffer.length === 0) {
+      throw new BadRequestError("Profile Photo (Avatar) is required for new user creation.");
+    }
+
+    const existingEmail = await prisma.user.findUnique({ where: { email } });
+    if (existingEmail) {
+      throw new AppError(409, "An account with this email address already exists.");
+    }
+
+    let roleRecord = await prisma.role.findUnique({ where: { name: requestedRole } });
+    if (!roleRecord) {
+      roleRecord = await prisma.role.create({
+        data: {
+          name: requestedRole,
+          description: requestedRole === UserRole.ADMIN ? "Administrator" : "POS Cashier",
+          isSystem: true,
+        },
+      });
+    }
+
+    // Resolve default store for the company if storeId not specified
+    let storeId: string | null = null;
+    if (input.storeId) {
+      const store = await prisma.store.findFirst({ where: { id: input.storeId, companyId } });
+      if (!store) throw new BadRequestError("Selected store was not found for this company.");
+      storeId = store.id;
+    } else {
+      const firstStore = await prisma.store.findFirst({
+        where: { companyId },
+        orderBy: { createdAt: "asc" },
+      });
+      storeId = firstStore?.id || null;
+    }
+
+    const tempUserId = crypto.randomUUID();
+    const storedAvatar = await storageService.saveAvatar(
+      tempUserId,
+      avatarFile.buffer,
+      avatarFile.originalname
+    );
+
+    const passwordHash = await bcrypt.hash(password, 10);
+
+    const created = await prisma.user.create({
+      data: {
+        id: tempUserId,
+        companyId,
+        storeId,
+        roleId: roleRecord.id,
+        name,
+        email,
+        phone,
+        avatar: storedAvatar.url,
+        passwordHash,
+        emailVerified: true,
+        isActive: true,
+      },
+      include: {
+        role: { select: { id: true, name: true } },
+        store: { select: { id: true, name: true } },
+      },
+    });
+
+    // Persist description & audit log safely (never logging passwords)
+    await prisma.auditLog.create({
+      data: {
+        userId: actorId,
+        action: "USER_DESCRIPTION_SET",
+        entityType: "USER_PROFILE_META",
+        entityId: created.id,
+        newValues: JSON.stringify({ description }),
+      },
+    });
+
+    await prisma.auditLog.create({
+      data: {
+        userId: actorId,
+        action: "USER_CREATED",
+        entityType: "USER",
+        entityId: created.id,
+        newValues: JSON.stringify({
+          name: created.name,
+          email: created.email,
+          phone: created.phone,
+          role: requestedRole,
+          isActive: true,
+        }),
+      },
+    });
+
+    return this.formatManagedUser(created, description);
+  }
+
+  async updateCompanyUser(
+    companyId: string,
+    actorId: string,
+    targetUserId: string,
+    input: {
+      name?: string;
+      phone?: string;
+      role?: string;
+      isActive?: boolean | string;
+      description?: string;
+    },
+    avatarFile?: { buffer: Buffer; originalname: string }
+  ) {
+    const target = await prisma.user.findFirst({
+      where: { id: targetUserId, companyId },
+      include: {
+        role: { select: { id: true, name: true } },
+        store: { select: { id: true, name: true } },
+      },
+    });
+    if (!target) {
+      throw new NotFoundError("User not found for this company.");
+    }
+
+    const currentEffectiveRole = resolveEffectiveRole(target.email, target.role.name as UserRole);
+    const isProtectedPrimary = isPrimarySuperAdminEmail(target.email);
+
+    const updateData: any = {};
+
+    if (input.name !== undefined) {
+      const name = String(input.name).trim();
+      if (name.length < 2 || name.length > 100) {
+        throw new BadRequestError("User Name must be between 2 and 100 characters.");
+      }
+      updateData.name = name;
+    }
+
+    if (input.phone !== undefined) {
+      updateData.phone = this.normalizePhone(input.phone);
+    }
+
+    if (input.role !== undefined && String(input.role).trim() !== "") {
+      const nextRole = String(input.role).trim().toUpperCase();
+      if (nextRole !== currentEffectiveRole) {
+        if (isProtectedPrimary) {
+          throw new ForbiddenError("Primary Super Admin role cannot be modified.");
+        }
+        if (nextRole !== UserRole.ADMIN && nextRole !== UserRole.CASHIER) {
+          throw new BadRequestError("Only ADMIN or CASHIER roles can be assigned.");
+        }
+        if (currentEffectiveRole === UserRole.SUPER_ADMIN) {
+          const count = await this.countActiveSuperAdmins(companyId);
+          if (count <= 1) {
+            throw new BadRequestError("Cannot demote the last active Super Admin.");
+          }
+        }
+        let roleRecord = await prisma.role.findUnique({ where: { name: nextRole } });
+        if (!roleRecord) {
+          roleRecord = await prisma.role.create({
+            data: { name: nextRole, description: nextRole, isSystem: true },
+          });
+        }
+        updateData.roleId = roleRecord.id;
+      }
+    }
+
+    let nextActive: boolean | undefined;
+    if (input.isActive !== undefined) {
+      nextActive =
+        typeof input.isActive === "boolean"
+          ? input.isActive
+          : String(input.isActive).toLowerCase() === "true";
+
+      if (!nextActive) {
+        if (isProtectedPrimary) {
+          throw new ForbiddenError("Primary Super Admin account cannot be deactivated.");
+        }
+        if (target.id === actorId) {
+          throw new BadRequestError("You cannot deactivate your own active account.");
+        }
+        if (currentEffectiveRole === UserRole.SUPER_ADMIN) {
+          const count = await this.countActiveSuperAdmins(companyId);
+          if (count <= 1) {
+            throw new BadRequestError("Cannot deactivate the last active Super Admin.");
+          }
+        }
+      }
+      updateData.isActive = nextActive;
+    }
+
+    if (avatarFile && avatarFile.buffer && avatarFile.buffer.length > 0) {
+      const stored = await storageService.saveAvatar(
+        target.id,
+        avatarFile.buffer,
+        avatarFile.originalname
+      );
+      if (target.avatar && target.avatar !== stored.url) {
+        await storageService.deleteAvatar(target.avatar).catch(() => {});
+      }
+      updateData.avatar = stored.url;
+    }
+
+    let nextDescription: string | undefined;
+    if (input.description !== undefined) {
+      const desc = String(input.description).trim();
+      if (desc.length > 600) {
+        throw new BadRequestError("Description must not exceed 600 characters.");
+      }
+      nextDescription = desc;
+    }
+
+    const updated = await prisma.user.update({
+      where: { id: target.id },
+      data: updateData,
+      include: {
+        role: { select: { id: true, name: true } },
+        store: { select: { id: true, name: true } },
+      },
+    });
+
+    if (nextActive === false) {
+      await prisma.refreshToken.deleteMany({ where: { userId: target.id } });
+      markUserDeactivated(target.id);
+    } else if (nextActive === true) {
+      markUserActivated(target.id);
+    }
+
+    if (nextDescription !== undefined) {
+      await prisma.auditLog.create({
+        data: {
+          userId: actorId,
+          action: "USER_DESCRIPTION_SET",
+          entityType: "USER_PROFILE_META",
+          entityId: target.id,
+          newValues: JSON.stringify({ description: nextDescription }),
+        },
+      });
+    }
+
+    await prisma.auditLog.create({
+      data: {
+        userId: actorId,
+        action: "USER_UPDATED",
+        entityType: "USER",
+        entityId: target.id,
+        oldValues: JSON.stringify({
+          name: target.name,
+          phone: target.phone,
+          role: currentEffectiveRole,
+          isActive: target.isActive,
+        }),
+        newValues: JSON.stringify({
+          name: updated.name,
+          phone: updated.phone,
+          role: resolveEffectiveRole(updated.email, updated.role.name as UserRole),
+          isActive: updated.isActive,
+        }),
+      },
+    });
+
+    const descMap = await this.getUserDescriptionsMap([updated.id]);
+    return this.formatManagedUser(
+      updated,
+      nextDescription !== undefined ? nextDescription : descMap.get(updated.id) || ""
+    );
+  }
+
+  async deactivateCompanyUser(companyId: string, actorId: string, targetUserId: string) {
+    const target = await prisma.user.findFirst({
+      where: { id: targetUserId, companyId },
+      include: { role: { select: { name: true } } },
+    });
+    if (!target) {
+      throw new NotFoundError("User not found for this company.");
+    }
+
+    if (isPrimarySuperAdminEmail(target.email)) {
+      throw new ForbiddenError("Primary Super Admin account cannot be deactivated or deleted.");
+    }
+    if (target.id === actorId) {
+      throw new BadRequestError("You cannot deactivate your own account.");
+    }
+
+    const effectiveRole = resolveEffectiveRole(target.email, target.role.name as UserRole);
+    if (effectiveRole === UserRole.SUPER_ADMIN) {
+      const count = await this.countActiveSuperAdmins(companyId);
+      if (count <= 1) {
+        throw new BadRequestError("Cannot deactivate the last active Super Admin.");
+      }
+    }
+
+    await prisma.user.update({
+      where: { id: target.id },
+      data: { isActive: false },
+    });
+
+    await prisma.refreshToken.deleteMany({ where: { userId: target.id } });
+    markUserDeactivated(target.id);
+
+    await prisma.auditLog.create({
+      data: {
+        userId: actorId,
+        action: "USER_DELETED",
+        entityType: "USER",
+        entityId: target.id,
+        oldValues: JSON.stringify({ isActive: target.isActive, role: effectiveRole }),
+        newValues: JSON.stringify({ isActive: false, softDeleted: true, preservedHistory: true }),
+      },
+    });
+
+    return {
+      id: target.id,
+      email: target.email,
+      isActive: false,
+      softDeleted: true,
+      message: "User removed from active list and sessions revoked. Historical records preserved.",
+    };
+  }
+
+  async getRolesPermissionMatrix(companyId: string) {
+    const users = await prisma.user.findMany({
+      where: { companyId },
+      select: { id: true, email: true, isActive: true, role: { select: { name: true } } },
+    });
+    const softDeletedIds = await this.getSoftDeletedUserIds(users.map((u) => u.id));
+    const visibleUsers = users.filter((u) => !(u.isActive === false && softDeletedIds.has(u.id)));
+
+    const counts: Record<string, { total: number; active: number }> = {
+      SUPER_ADMIN: { total: 0, active: 0 },
+      ADMIN: { total: 0, active: 0 },
+      CASHIER: { total: 0, active: 0 },
+    };
+
+    for (const u of visibleUsers) {
+      const eff = resolveEffectiveRole(u.email, u.role.name as UserRole);
+      if (counts[eff]) {
+        counts[eff].total += 1;
+        if (u.isActive) counts[eff].active += 1;
+      }
+    }
+
+    const roles = [
+      {
+        code: UserRole.SUPER_ADMIN,
+        name: "Super Admin",
+        description: "Primary POS owner with complete operational and User Management control.",
+        assignableInAddUser: false,
+        usersTotal: counts.SUPER_ADMIN.total,
+        usersActive: counts.SUPER_ADMIN.active,
+      },
+      {
+        code: UserRole.ADMIN,
+        name: "Admin",
+        description: "Business operations manager (Inventory, Stock, Sales, Purchases, Finance, Reports, HRM). No User Management access.",
+        assignableInAddUser: true,
+        usersTotal: counts.ADMIN.total,
+        usersActive: counts.ADMIN.active,
+      },
+      {
+        code: UserRole.CASHIER,
+        name: "Cashier",
+        description: "POS checkout-only access (product/stock lookup, customer selection, checkout, receipt printing).",
+        assignableInAddUser: true,
+        usersTotal: counts.CASHIER.total,
+        usersActive: counts.CASHIER.active,
+      },
+    ];
+
+    const matrix = [
+      { module: "Dashboard", SUPER_ADMIN: "Full Access", ADMIN: "Full Access", CASHIER: "No Access" },
+      { module: "Products & Inventory", SUPER_ADMIN: "Full Access", ADMIN: "Business CRUD", CASHIER: "No Access" },
+      { module: "Stock Management", SUPER_ADMIN: "Full Access", ADMIN: "Business CRUD", CASHIER: "No Access" },
+      { module: "Sales & Purchases", SUPER_ADMIN: "Full Access", ADMIN: "Business CRUD", CASHIER: "POS Checkout Only" },
+      { module: "POS Checkout", SUPER_ADMIN: "Full Access", ADMIN: "Full Access", CASHIER: "Full Access" },
+      { module: "Finance & Reports", SUPER_ADMIN: "Full Access", ADMIN: "Business Access", CASHIER: "No Access" },
+      { module: "Customers & Suppliers", SUPER_ADMIN: "Full Access", ADMIN: "Business CRUD", CASHIER: "Checkout Lookup Only" },
+      { module: "Stores & Warehouses", SUPER_ADMIN: "Full Access", ADMIN: "Permitted Operations", CASHIER: "No Access" },
+      { module: "HRM", SUPER_ADMIN: "Full Access", ADMIN: "Permitted Operations", CASHIER: "No Access" },
+      { module: "Add / Edit / Delete Users", SUPER_ADMIN: "Full Access", ADMIN: "No Access", CASHIER: "No Access" },
+      { module: "Assign Admin / Cashier Roles", SUPER_ADMIN: "Full Access", ADMIN: "No Access", CASHIER: "No Access" },
+      { module: "Roles & Permissions", SUPER_ADMIN: "Full Access", ADMIN: "No Access", CASHIER: "No Access" },
+      { module: "Delete Account Requests", SUPER_ADMIN: "Full Access", ADMIN: "No Access", CASHIER: "No Access" },
+      { module: "Security-Critical Settings", SUPER_ADMIN: "Full Access", ADMIN: "No Access", CASHIER: "No Access" },
+      { module: "Logout", SUPER_ADMIN: "Allowed", ADMIN: "Allowed", CASHIER: "Allowed" },
+    ];
+
+    return {
+      enforcementMode: "BACKEND_FIXED_POLICY",
+      note: "Permissions are strictly enforced by backend RBAC middleware and cannot be altered by Admin or Cashier roles.",
+      roles,
+      matrix,
+    };
+  }
+
+  async listDeleteAccountRequests(companyId: string) {
+    const companyUsers = await prisma.user.findMany({
+      where: { companyId },
+      select: { id: true, name: true, email: true, avatar: true, isActive: true, role: { select: { name: true } } },
+    });
+    const userMap = new Map(companyUsers.map((u) => [u.id, u]));
+    const companyUserIds = Array.from(userMap.keys());
+    if (!companyUserIds.length) return { items: [], total: 0 };
+
+    const logs = await prisma.auditLog.findMany({
+      where: {
+        entityType: "DELETE_ACCOUNT_REQUEST",
+        entityId: { in: companyUserIds },
+      },
+      orderBy: { createdAt: "desc" },
+    });
+
+    // Fold latest review status onto each request
+    const requestMap = new Map<string, any>();
+    for (const log of [...logs].reverse()) {
+      let parsed: any = {};
+      try {
+        parsed = log.newValues ? JSON.parse(log.newValues) : {};
+      } catch {
+        continue;
+      }
+      if (log.action === "DELETE_ACCOUNT_REQUEST_CREATED") {
+        const u = log.entityId ? userMap.get(log.entityId) : null;
+        requestMap.set(log.id, {
+          id: log.id,
+          userId: log.entityId,
+          userName: u?.name || parsed.userName || "Unknown",
+          userEmail: u?.email || parsed.userEmail || "—",
+          userAvatar: u?.avatar || null,
+          userRole: u ? resolveEffectiveRole(u.email, u.role.name as UserRole) : parsed.userRole || "—",
+          reason: parsed.reason || "—",
+          status: "PENDING",
+          requestedAt: log.createdAt.toISOString(),
+          reviewedAt: null,
+          reviewNote: null,
+        });
+      } else if (log.action === "DELETE_ACCOUNT_REQUEST_REVIEWED" && parsed.requestId) {
+        const existing = requestMap.get(parsed.requestId);
+        if (existing) {
+          existing.status = parsed.status || existing.status;
+          existing.reviewedAt = log.createdAt.toISOString();
+          existing.reviewNote = parsed.reviewNote || null;
+        }
+      }
+    }
+
+    const items = Array.from(requestMap.values()).sort(
+      (a, b) => new Date(b.requestedAt).getTime() - new Date(a.requestedAt).getTime()
+    );
+    return { items, total: items.length };
+  }
+
+  async createDeleteAccountRequest(companyId: string, userId: string, reason: string) {
+    const trimmedReason = String(reason || "").trim();
+    if (trimmedReason.length < 5 || trimmedReason.length > 500) {
+      throw new BadRequestError("Please provide a reason between 5 and 500 characters.");
+    }
+
+    const user = await prisma.user.findFirst({
+      where: { id: userId, companyId },
+      include: { role: { select: { name: true } } },
+    });
+    if (!user) throw new NotFoundError("User not found.");
+
+    if (isPrimarySuperAdminEmail(user.email)) {
+      throw new ForbiddenError("Primary Super Admin account cannot be requested for deletion.");
+    }
+
+    const effectiveRole = resolveEffectiveRole(user.email, user.role.name as UserRole);
+    if (effectiveRole === UserRole.SUPER_ADMIN) {
+      const count = await this.countActiveSuperAdmins(companyId);
+      if (count <= 1) {
+        throw new BadRequestError("The last active Super Admin cannot request account deletion.");
+      }
+    }
+
+    const existing = await this.listDeleteAccountRequests(companyId);
+    if (existing.items.some((r) => r.userId === userId && r.status === "PENDING")) {
+      throw new BadRequestError("You already have a pending account deletion request.");
+    }
+
+    const created = await prisma.auditLog.create({
+      data: {
+        userId,
+        action: "DELETE_ACCOUNT_REQUEST_CREATED",
+        entityType: "DELETE_ACCOUNT_REQUEST",
+        entityId: userId,
+        newValues: JSON.stringify({
+          userName: user.name,
+          userEmail: user.email,
+          userRole: effectiveRole,
+          reason: trimmedReason,
+          status: "PENDING",
+        }),
+      },
+    });
+
+    return {
+      id: created.id,
+      userId,
+      userName: user.name,
+      userEmail: user.email,
+      userRole: effectiveRole,
+      reason: trimmedReason,
+      status: "PENDING",
+      requestedAt: created.createdAt.toISOString(),
+    };
+  }
+
+  async reviewDeleteAccountRequest(
+    companyId: string,
+    actorId: string,
+    requestId: string,
+    action: string,
+    reviewNote?: string
+  ) {
+    const normalizedAction = String(action || "").trim().toUpperCase();
+    if (normalizedAction !== "APPROVE" && normalizedAction !== "REJECT") {
+      throw new BadRequestError("Action must be APPROVE or REJECT.");
+    }
+
+    const list = await this.listDeleteAccountRequests(companyId);
+    const reqItem = list.items.find((r) => r.id === requestId);
+    if (!reqItem) {
+      throw new NotFoundError("Delete account request not found for this company.");
+    }
+    if (reqItem.status !== "PENDING") {
+      throw new BadRequestError(`Request has already been ${reqItem.status.toLowerCase()}.`);
+    }
+
+    const nextStatus = normalizedAction === "APPROVE" ? "APPROVED_DEACTIVATED" : "REJECTED";
+
+    if (normalizedAction === "APPROVE") {
+      // Safe deactivation preserving all historical business & audit records
+      await this.deactivateCompanyUser(companyId, actorId, reqItem.userId);
+    }
+
+    await prisma.auditLog.create({
+      data: {
+        userId: actorId,
+        action: "DELETE_ACCOUNT_REQUEST_REVIEWED",
+        entityType: "DELETE_ACCOUNT_REQUEST",
+        entityId: reqItem.userId,
+        newValues: JSON.stringify({
+          requestId,
+          status: nextStatus,
+          reviewNote: String(reviewNote || "").trim() || null,
+        }),
+      },
+    });
+
+    return {
+      id: requestId,
+      userId: reqItem.userId,
+      status: nextStatus,
+      message:
+        normalizedAction === "APPROVE"
+          ? "Request approved. User account has been safely deactivated and active sessions revoked while preserving transaction history."
+          : "Delete account request rejected.",
     };
   }
 }

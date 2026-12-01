@@ -1,96 +1,71 @@
-import React from "react";
-import { OverlayTrigger, Tooltip } from "react-bootstrap";
-import { useDispatch, useSelector } from "react-redux";
-import { Link } from "react-router-dom";
-import ImageWithBasePath from "../../core/img/imagewithbasebath";
-import { ChevronUp, RotateCcw } from "feather-icons-react/build/IconComponents";
-import { setToogleHeader } from "../../core/redux/action";
-import { Printer } from "react-feather";
-import Table from "../../core/pagination/datatable";
+import React, { useState, useEffect, useCallback } from "react";
+import RefreshIcon from "../../core/common/tooltip-content/refresh";
+import CollapesIcon from "../../core/common/tooltip-content/collapes";
+import CommonFooter from "../../core/common/footer/commonFooter";
+import { apiClient } from "../../core/apiClient";
+
+function fmtDate(iso) {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "—";
+  return d.toLocaleDateString("en-GB", { timeZone: "Asia/Karachi" });
+}
 
 const DeleteAccount = () => {
-  const dispatch = useDispatch();
-  const data = useSelector((state) => state.rootReducer.toggle_header);
-  const dataSource = useSelector((state) => state.rootReducer.deleteaccount_data);
-  const renderTooltip = (props) => (
-    <Tooltip id="pdf-tooltip" {...props}>
-      Pdf
-    </Tooltip>
-  );
-  const renderExcelTooltip = (props) => (
-    <Tooltip id="excel-tooltip" {...props}>
-      Excel
-    </Tooltip>
-  );
-  const renderPrinterTooltip = (props) => (
-    <Tooltip id="printer-tooltip" {...props}>
-      Printer
-    </Tooltip>
-  );
-  const renderRefreshTooltip = (props) => (
-    <Tooltip id="refresh-tooltip" {...props}>
-      Refresh
-    </Tooltip>
-  );
-  const renderCollapseTooltip = (props) => (
-    <Tooltip id="refresh-tooltip" {...props}>
-      Collapse
-    </Tooltip>
-  );
+  const [requests, setRequests] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState({ type: "", msg: "" });
+  const [reviewModal, setReviewModal] = useState(null); // { item, action }
+  const [reviewNote, setReviewNote] = useState("");
+  const [submitting, setSubmitting] = useState(false);
 
+  const fetchRequests = useCallback(async (isRefresh = false) => {
+    if (isRefresh) setRefreshing(true);
+    else setLoading(true);
+    setError("");
+    try {
+      const res = await apiClient.get("/users/delete-requests");
+      setRequests(res.data?.data?.items || []);
+    } catch (err) {
+      setError(err?.response?.data?.message || err?.message || "Failed to load delete account requests.");
+      setRequests([]);
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, []);
 
-  const columns = [
-    {
-      title: "User Name",
-      dataIndex: "username",
-      render: (text, record) => (
-        <div className="d-flex align-items-center">
-          <Link to="/profile" className="avatar avatar-md">
-            <ImageWithBasePath
-              alt=""
-              src={record.img}
-              className="product-img"
-            />
-          </Link>
-          <div>
-            <Link to="/profile">{text}</Link>
-          </div>
-        </div>
-      ),
-      sorter: (a, b) => a.username.length - b.username.length,
-    },
+  useEffect(() => {
+    fetchRequests(false);
+  }, [fetchRequests]);
 
-    {
-      title: "Requisition Date",
-      dataIndex: "requisitiondate",
-      sorter: (a, b) => a.requisitiondate.length - b.requisitiondate.length,
-    },
-    {
-      title: "Delete Requisition Date",
-      dataIndex: "deleterequisitiondate",
-      sorter: (a, b) =>
-        a.deleterequisitiondate.length - b.deleterequisitiondate.length,
-    },
-    {
-      title: "Actions",
-      dataIndex: "actions",
-      key: "actions",
-      render: () => (
-        <div className="action-table-data">
-          <div className="edit-delete-action">
-            <Link
-              className="confirm-text p-2"
-              to="#"
-              data-bs-toggle="modal"
-              data-bs-target="#delete_modal"
-            >
-              <i data-feather="trash-2" className="feather-trash-2"></i>
-            </Link>
-          </div>
-        </div>
-      ),
-    },
-  ];
+  const handleConfirmReview = async () => {
+    if (!reviewModal || submitting) return;
+    setSubmitting(true);
+    try {
+      const res = await apiClient.patch(`/users/delete-requests/${reviewModal.item.id}`, {
+        action: reviewModal.action,
+        reviewNote: reviewNote.trim(),
+      });
+      setNotice({
+        type: "success",
+        msg: res.data?.data?.message || "Request updated successfully.",
+      });
+      setReviewModal(null);
+      setReviewNote("");
+      fetchRequests(true);
+    } catch (err) {
+      setNotice({
+        type: "danger",
+        msg: err?.response?.data?.message || err?.message || "Failed to process request.",
+      });
+      setReviewModal(null);
+    } finally {
+      setSubmitting(false);
+    }
+  };
 
   return (
     <div>
@@ -100,127 +75,190 @@ const DeleteAccount = () => {
             <div className="add-item d-flex">
               <div className="page-title">
                 <h4>Delete Account Request</h4>
+                <h6>Review account deletion requests (Approving safely deactivates account and preserves history)</h6>
               </div>
             </div>
             <ul className="table-top-head">
-              <li>
-                <OverlayTrigger placement="top" overlay={renderTooltip}>
-                  <Link>
-                    <ImageWithBasePath
-                      src="assets/img/icons/pdf.svg"
-                      alt="img"
-                    />
-                  </Link>
-                </OverlayTrigger>
-              </li>
-              <li>
-                <OverlayTrigger placement="top" overlay={renderExcelTooltip}>
-                  <Link data-bs-toggle="tooltip" data-bs-placement="top">
-                    <ImageWithBasePath
-                      src="assets/img/icons/excel.svg"
-                      alt="img"
-                    />
-                  </Link>
-                </OverlayTrigger>
-              </li>
-              <li>
-                <OverlayTrigger placement="top" overlay={renderPrinterTooltip}>
-                  <Link data-bs-toggle="tooltip" data-bs-placement="top">
-                    <Printer />
-                  </Link>
-                </OverlayTrigger>
-              </li>
-              <li>
-                <OverlayTrigger placement="top" overlay={renderRefreshTooltip}>
-                  <Link data-bs-toggle="tooltip" data-bs-placement="top">
-                    <RotateCcw />
-                  </Link>
-                </OverlayTrigger>
-              </li>
-              <li>
-                <OverlayTrigger placement="top" overlay={renderCollapseTooltip}>
-                  <Link
-                    data-bs-toggle="tooltip"
-                    data-bs-placement="top"
-                    id="collapse-header"
-                    className={data ? "active" : ""}
-                    onClick={() => {
-                      dispatch(setToogleHeader(!data));
-                    }}
-                  >
-                    <ChevronUp />
-                  </Link>
-                </OverlayTrigger>
-              </li>
+              <RefreshIcon onClick={() => fetchRequests(true)} loading={refreshing} />
+              <CollapesIcon />
             </ul>
           </div>
-          {/* /product list */}
-          <div className="card table-list-card">
-            <div className="card-header d-flex align-items-center justify-content-between flex-wrap row-gap-3">
-              <div className="search-set">
-                <div className="search-input">
-                  <a href="#" className="btn btn-searchset">
-                    <i className="ti ti-search fs-14 feather-search" />
-                  </a>
-                  <div id="DataTables_Table_0_filter" className="dataTables_filter">
-                    <label>
-                      {" "}
-                      <input
-                        type="search"
-                        className="form-control form-control-sm"
-                        placeholder="Search"
-                        aria-controls="DataTables_Table_0"
-                      />
-                    </label>
-                  </div>
+
+          {notice.msg && (
+            <div className={`alert alert-${notice.type} alert-dismissible fade show py-2 mb-3`}>
+              {notice.msg}
+              <button
+                type="button"
+                className="btn-close"
+                onClick={() => setNotice({ type: "", msg: "" })}
+                aria-label="Close"
+              />
+            </div>
+          )}
+
+          <div className="card">
+            <div className="card-body">
+              {loading && (
+                <div className="text-center py-5">
+                  <div className="spinner-border text-primary" />
                 </div>
-              </div>
-              <div className="d-flex table-dropdown my-xl-auto right-content align-items-center flex-wrap row-gap-3">
-
-              </div>
+              )}
+              {!loading && error && <div className="alert alert-danger">{error}</div>}
+              {!loading && !error && requests.length === 0 && (
+                <div className="text-center py-5 text-muted">
+                  No account deletion requests found.
+                </div>
+              )}
+              {!loading && !error && requests.length > 0 && (
+                <div className="table-responsive">
+                  <table className="table mb-0">
+                    <thead className="thead-light">
+                      <tr>
+                        <th>Requester</th>
+                        <th>Role</th>
+                        <th>Reason</th>
+                        <th>Requested On</th>
+                        <th>Status</th>
+                        <th className="text-end">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {requests.map((r) => (
+                        <tr key={r.id}>
+                          <td>
+                            <div className="fw-medium">{r.userName}</div>
+                            <small className="text-muted">{r.userEmail}</small>
+                          </td>
+                          <td>
+                            <span className="badge bg-secondary">{r.userRole}</span>
+                          </td>
+                          <td>{r.reason}</td>
+                          <td>{fmtDate(r.requestedAt)}</td>
+                          <td>
+                            <span
+                              className={`badge ${
+                                r.status === "PENDING"
+                                  ? "bg-warning text-dark"
+                                  : r.status === "REJECTED"
+                                  ? "bg-secondary"
+                                  : "bg-success"
+                              }`}
+                            >
+                              {r.status}
+                            </span>
+                          </td>
+                          <td className="text-end">
+                            {r.status === "PENDING" ? (
+                              <div className="d-inline-flex gap-2">
+                                <button
+                                  type="button"
+                                  className="btn btn-sm btn-danger"
+                                  onClick={() => {
+                                    setReviewNote("");
+                                    setReviewModal({ item: r, action: "APPROVE" });
+                                  }}
+                                >
+                                  Approve &amp; Deactivate
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-sm btn-outline-secondary"
+                                  onClick={() => {
+                                    setReviewNote("");
+                                    setReviewModal({ item: r, action: "REJECT" });
+                                  }}
+                                >
+                                  Reject
+                                </button>
+                              </div>
+                            ) : (
+                              <span className="text-muted small">
+                                Reviewed {fmtDate(r.reviewedAt)}
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
-            <div className="card-body pb-0">
+          </div>
+        </div>
+        <CommonFooter />
+      </div>
 
-              <div className="table-responsive">
-                <Table columns={columns} dataSource={dataSource} />
+      {reviewModal && (
+        <div
+          className="modal fade show d-block"
+          style={{ backgroundColor: "rgba(0,0,0,0.5)", zIndex: 1050 }}
+          role="dialog"
+        >
+          <div className="modal-dialog modal-dialog-centered">
+            <div className="modal-content">
+              <div className="modal-header">
+                <h5 className="modal-title">
+                  {reviewModal.action === "APPROVE"
+                    ? "Approve Account Deletion Request"
+                    : "Reject Account Deletion Request"}
+                </h5>
+                <button
+                  type="button"
+                  className="btn-close"
+                  onClick={() => setReviewModal(null)}
+                  aria-label="Close"
+                />
+              </div>
+              <div className="modal-body">
+                <p className="mb-3">
+                  {reviewModal.action === "APPROVE" ? (
+                    <>
+                      Approving will safely <strong>deactivate</strong>{" "}
+                      <strong>{reviewModal.item.userName}</strong> ({reviewModal.item.userEmail})
+                      and revoke all active sessions while preserving sales, inventory, and audit
+                      history.
+                    </>
+                  ) : (
+                    <>
+                      Reject the account deletion request for{" "}
+                      <strong>{reviewModal.item.userName}</strong>?
+                    </>
+                  )}
+                </p>
+                <label className="form-label">Review Note (optional)</label>
+                <textarea
+                  className="form-control"
+                  rows={2}
+                  value={reviewNote}
+                  onChange={(e) => setReviewNote(e.target.value)}
+                  placeholder="Optional audit note..."
+                />
+              </div>
+              <div className="modal-footer">
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => setReviewModal(null)}
+                  disabled={submitting}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className={`btn ${
+                    reviewModal.action === "APPROVE" ? "btn-danger" : "btn-primary"
+                  }`}
+                  onClick={handleConfirmReview}
+                  disabled={submitting}
+                >
+                  {submitting ? "Processing…" : "Confirm"}
+                </button>
               </div>
             </div>
           </div>
-          {/* /product list */}
         </div>
-      </div>
-      <div className="modal fade modal-default" id="delete_modal">
-        <div className="modal-dialog modal-dialog-centered">
-          <div className="modal-content">
-            <div className="modal-body p-0">
-              <div className="success-wrap text-center">
-                <form action="delete-account.html">
-                  <div className="icon-success bg-danger-transparent text-danger mb-2">
-                    <i className="ti ti-trash" />
-                  </div>
-                  <h3 className="mb-2">Delete Request Account</h3>
-                  <p className="fs-16 mb-3">
-                    Are you sure you want to delete request account?
-                  </p>
-                  <div className="d-flex align-items-center justify-content-center gap-2 flex-wrap">
-                    <button
-                      type="button"
-                      className="btn btn-md btn-secondary"
-                      data-bs-dismiss="modal"
-                    >
-                      Cancel
-                    </button>
-                    <button type="button" className="btn btn-md btn-primary" data-bs-dismiss="modal">
-                      Yes, Delete
-                    </button>
-                  </div>
-                </form>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-
+      )}
     </div>
   );
 };

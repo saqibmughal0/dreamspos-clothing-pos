@@ -20,11 +20,17 @@ export interface CartItem {
 }
 
 export interface CustomerInfo {
-  id: string;
+  id: string | null;
   name: string;
   phone?: string;
   email?: string;
 }
+
+export const WALK_IN_CUSTOMER_STATE: CustomerInfo = {
+  id: null,
+  name: "Walk-in Customer",
+  phone: "",
+};
 
 export interface HeldOrder {
   id: string;
@@ -111,7 +117,7 @@ interface PosState {
 
 export const usePosStore = create<PosState>((set, get) => ({
   cart: [],
-  customer: { id: "cust-walkin", name: "Walk-in Customer", phone: "" },
+  customer: { ...WALK_IN_CUSTOMER_STATE },
   orderDiscount: 0,
   shippingFee: 0,
   heldOrders: [],
@@ -226,7 +232,7 @@ export const usePosStore = create<PosState>((set, get) => ({
       cart: [],
       orderDiscount: 0,
       shippingFee: 0,
-      customer: { id: "cust-walkin", name: "Walk-in Customer", phone: "" },
+      customer: { ...WALK_IN_CUSTOMER_STATE },
     }),
 
   holdCurrentOrder: (referenceName = "Held Order") => {
@@ -248,7 +254,7 @@ export const usePosStore = create<PosState>((set, get) => ({
       cart: [],
       orderDiscount: 0,
       shippingFee: 0,
-      customer: { id: "cust-walkin", name: "Walk-in Customer", phone: "" },
+      customer: { ...WALK_IN_CUSTOMER_STATE },
     });
   },
 
@@ -259,7 +265,7 @@ export const usePosStore = create<PosState>((set, get) => ({
 
     set({
       cart: order.items,
-      customer: order.customer || { id: "cust-walkin", name: "Walk-in Customer", phone: "" },
+      customer: order.customer || { ...WALK_IN_CUSTOMER_STATE },
       orderDiscount: order.orderDiscount,
       shippingFee: order.shippingFee,
       heldOrders: heldOrders.filter((h) => h.id !== heldOrderId),

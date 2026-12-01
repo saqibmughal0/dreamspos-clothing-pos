@@ -1,7 +1,31 @@
 import { Request, Response, NextFunction } from "express";
 import jwt from "jsonwebtoken";
+import { prisma } from "@dreamspos/database";
 import { config } from "../config";
 import { UserRole } from "@dreamspos/shared";
+
+export const PRIMARY_SUPER_ADMIN_EMAIL = "hmsaqibmughal@gmail.com";
+
+const deactivatedUserIds = new Set<string>();
+
+export function markUserDeactivated(userId: string): void {
+  deactivatedUserIds.add(userId);
+}
+
+export function markUserActivated(userId: string): void {
+  deactivatedUserIds.delete(userId);
+}
+
+export function isPrimarySuperAdminEmail(email?: string | null): boolean {
+  return (email || "").trim().toLowerCase() === PRIMARY_SUPER_ADMIN_EMAIL;
+}
+
+export function resolveEffectiveRole(email: string | undefined | null, role: UserRole): UserRole {
+  if (isPrimarySuperAdminEmail(email)) {
+    return UserRole.SUPER_ADMIN;
+  }
+  return role;
+}
 
 export interface AuthenticatedUser {
   id: string;
@@ -19,7 +43,7 @@ declare global {
   }
 }
 
-export const authenticate = (req: Request, res: Response, next: NextFunction): void => {
+export const authenticate = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith("Bearer ")) {
     res.status(401).json({ success: false, message: "Unauthorized: Missing authentication token" });
@@ -29,6 +53,31 @@ export const authenticate = (req: Request, res: Response, next: NextFunction): v
   const token = authHeader.split(" ")[1];
   try {
     const payload = jwt.verify(token, config.jwt.secret) as AuthenticatedUser;
+
+    if (deactivatedUserIds.has(payload.id)) {
+      res.status(401).json({ success: false, message: "Unauthorized: Account has been deactivated" });
+      return;
+    }
+
+    if (process.env.NODE_ENV !== "test") {
+      try {
+        const dbUser = await prisma.user.findUnique({
+          where: { id: payload.id },
+          select: { isActive: true, email: true, role: { select: { name: true } } },
+        });
+        if (!dbUser || !dbUser.isActive) {
+          res.status(401).json({ success: false, message: "Unauthorized: Account is inactive" });
+          return;
+        }
+        payload.role = resolveEffectiveRole(dbUser.email, dbUser.role.name as UserRole);
+      } catch {
+        // Fallback to token claims if DB lookup is temporarily unavailable
+        payload.role = resolveEffectiveRole(payload.email, payload.role);
+      }
+    } else {
+      payload.role = resolveEffectiveRole(payload.email, payload.role);
+    }
+
     req.user = payload;
     next();
   } catch (err) {

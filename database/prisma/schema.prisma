@@ -410,6 +410,7 @@ model Customer {
   id             String   @id @default(uuid())
   companyId      String   @map("company_id")
   name           String
+  customerType   String?  @map("customer_type")
   email          String?
   phone          String?
   address        String?  @db.Text

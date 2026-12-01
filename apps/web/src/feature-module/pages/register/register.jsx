@@ -3,7 +3,6 @@ import ImageWithBasePath from "../../../core/img/imagewithbasebath";
 import { Link, useNavigate } from "react-router-dom";
 import { all_routes } from "../../../Router/all_routes";
 import { apiClient } from "../../../core/apiClient";
-import { triggerGoogleAuth } from "../../../core/googleAuth";
 import {
   validateAvatarFile,
   savePendingRegistrationAvatar,
@@ -24,7 +23,6 @@ const Register = () => {
   const [avatarError, setAvatarError] = useState("");
   const [termsAgreed, setTermsAgreed] = useState(true);
   const [loading, setLoading] = useState(false);
-  const [googleLoading, setGoogleLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
   const [successMsg, setSuccessMsg] = useState("");
   const fileInputRef = useRef(null);
@@ -128,37 +126,6 @@ const Register = () => {
     }
   };
 
-  const handleGoogleSignUp = (e) => {
-    if (e) e.preventDefault();
-    setErrorMsg("");
-    setSuccessMsg("");
-    setGoogleLoading(true);
-
-    triggerGoogleAuth({
-      onSuccess: async (credential) => {
-        try {
-          const res = await apiClient.post("/auth/google", { credential });
-          if (res.data?.success && res.data.data?.accessToken) {
-            localStorage.setItem("accessToken", res.data.data.accessToken);
-            localStorage.setItem("user", JSON.stringify(res.data.data.user));
-            navigate(route.newdashboard);
-          } else {
-            setErrorMsg(res.data?.message || "Google sign-up failed");
-          }
-        } catch (err) {
-          const msg = err.response?.data?.message || "Google sign-up failed on server.";
-          setErrorMsg(msg);
-        } finally {
-          setGoogleLoading(false);
-        }
-      },
-      onError: (err) => {
-        setGoogleLoading(false);
-        setErrorMsg(typeof err === "string" ? err : "Google sign-up could not be completed.");
-      }
-    });
-  };
-
   return (
     <>
       {/* Main Wrapper */}
@@ -174,9 +141,8 @@ const Register = () => {
                   <Link to={route.dashboard} className="login-logo logo-white">
                     <ImageWithBasePath src="assets/img/logo-white.png" alt="Img" />
                   </Link>
-                  <div className="login-userheading">
-                    <h3>Register</h3>
-                    <h4>Create New MR Bilal Account</h4>
+                  <div className="login-userheading text-center mb-3">
+                    <h3 className="mb-0">Register</h3>
                   </div>
                   {errorMsg && (
                     <div className="alert alert-danger py-2 mb-3 fs-13">
@@ -345,7 +311,7 @@ const Register = () => {
                   <div className="form-login">
                     <button
                       type="submit"
-                      disabled={loading || googleLoading}
+                      disabled={loading}
                       className="btn btn-primary w-100"
                     >
                       {loading ? "Creating Account..." : "Sign Up"}
@@ -359,31 +325,10 @@ const Register = () => {
                       </Link>
                     </h4>
                   </div>
-                  <div className="form-setlogin or-text">
-                    <h4>OR</h4>
-                  </div>
-                  <div className="mt-2">
-                    <div className="d-flex align-items-center justify-content-center">
-                      <button
-                        type="button"
-                        onClick={handleGoogleSignUp}
-                        disabled={googleLoading || loading}
-                        className="btn btn-white auth-google-btn br-10 p-2 border d-inline-flex align-items-center justify-content-center w-100"
-                        style={{ maxWidth: "260px" }}
-                      >
-                        <ImageWithBasePath
-                          className="img-fluid m-1 me-2"
-                          src="assets/img/icons/google-logo.svg"
-                          alt="Google"
-                        />
-                        <span className="fs-14 fw-medium text-gray-9">
-                          {googleLoading ? "Connecting..." : "Sign up with Google"}
-                        </span>
-                      </button>
-                    </div>
-                  </div>
-                  <div className="my-4 d-flex justify-content-center align-items-center copyright-text">
-                    <p>Copyright © 2025 MR Bilal</p>
+                  <div className="my-4 d-flex justify-content-center align-items-center text-center copyright-text">
+                    <p className="mb-0 text-center w-100">
+                      © 2026 Blank Slate Technology Pvt. Ltd. All rights reserved.
+                    </p>
                   </div>
                 </div>
               </form>

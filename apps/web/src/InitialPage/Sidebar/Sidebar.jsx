@@ -89,14 +89,20 @@ const Sidebar = () => {
         <>
           {/* Logo */}
           <div className="sidebar-logo">
-            <Link to={route.newdashboard} className="logo logo-normal">
-              <ImageWithBasePath src="assets/img/logo.svg" alt="Img" />
+            <Link to={route.newdashboard} className="logo logo-normal sidebar-brand-link">
+              <span className="sidebar-brand-wrap">
+                <ImageWithBasePath src="assets/img/logo-sidebar-white.png" alt="M. BILAL" className="sidebar-brand-logo" />
+                <span className="sidebar-brand-text">M. BILAL</span>
+              </span>
             </Link>
-            <Link to={route.newdashboard} className="logo logo-white">
-              <ImageWithBasePath src="assets/img/logo-white.svg" alt="Img" />
+            <Link to={route.newdashboard} className="logo logo-white sidebar-brand-link">
+              <span className="sidebar-brand-wrap">
+                <ImageWithBasePath src="assets/img/logo-sidebar-white.png" alt="M. BILAL" className="sidebar-brand-logo" />
+                <span className="sidebar-brand-text">M. BILAL</span>
+              </span>
             </Link>
-            <Link to={route.newdashboard} className="logo-small">
-              <ImageWithBasePath src="assets/img/logo-small.png" alt="Img" />
+            <Link to={route.newdashboard} className="logo-small sidebar-brand-link-small">
+              <ImageWithBasePath src="assets/img/logo-sidebar-white.png" alt="M. BILAL" className="sidebar-brand-logo-small" />
             </Link>
             <Link id="toggle_btn" to="#" onClick={handlesidebar}>
               <i data-feather="chevrons-left" />
@@ -205,7 +211,20 @@ const Sidebar = () => {
           <div className="sidebar-inner slimscroll">
             <div id="sidebar-menu" className="sidebar-menu">
               <ul>
-                {SidebarData?.map((mainLabel, index) => (
+                {SidebarData?.filter((mainLabel) => {
+                  const effectiveRole =
+                    (currentUser?.email || "").trim().toLowerCase() === "hmsaqibmughal@gmail.com"
+                      ? "SUPER_ADMIN"
+                      : currentUser?.role;
+                  const lbl = String(mainLabel?.label || "").trim().toLowerCase();
+                  if (effectiveRole === "CASHIER") {
+                    return lbl === "sales" || lbl === "main";
+                  }
+                  if (lbl === "user management" && effectiveRole !== "SUPER_ADMIN") {
+                    return false;
+                  }
+                  return true;
+                }).map((mainLabel, index) => (
                   <li className="submenu-open" key={index}>
                     <h6 className="submenu-hdr">{mainLabel?.label}</h6>
                     <ul>

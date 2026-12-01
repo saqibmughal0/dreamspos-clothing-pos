@@ -221,11 +221,6 @@ const CollapsedSidebar = () => {
                 </Link>
               </li>
               <li>
-                <Link to="warranty">
-                  <span>Warranties</span>
-                </Link>
-              </li>
-              <li>
                 <Link to="barcode">
                   <span>Print Barcode</span>
                 </Link>
@@ -638,7 +633,7 @@ const CollapsedSidebar = () => {
               </li>
               <li>
                 <Link to="#">
-                  <span>Changelog v2.0.7</span>
+                  <span>ALFAPOS 1.0</span>
                 </Link>
               </li>
               <li className="submenu">

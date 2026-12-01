@@ -1,0 +1,503 @@
+// ============================================================================
+// MR BILAL POS — Global Color Palette & Typography System
+// Colors: Navy Blue (#0E1B42), Royal Blue (#1E62EC), Teal Cyan (#00BFA5),
+//         White (#FFFFFF), Dark Navy (#090D1A)
+// Fonts:  Montserrat (Bold 700 / SemiBold 600), Inter (Regular 400 / Medium 500)
+// ============================================================================
+
+:root {
+  --brand-navy: #0E1B42;
+  --brand-royal-blue: #1E62EC;
+  --brand-royal-blue-hover: #154EC2;
+  --brand-royal-blue-soft: rgba(30, 98, 236, 0.1);
+  --brand-teal-cyan: #00BFA5;
+  --brand-teal-cyan-hover: #009E88;
+  --brand-teal-cyan-soft: rgba(0, 191, 165, 0.12);
+  --brand-white: #FFFFFF;
+  --brand-dark-navy: #090D1A;
+  --brand-surface-bg: #F4F7FC;
+  --brand-border: #E2E8F0;
+  --brand-muted: #5A6478;
+
+  --font-heading: 'Montserrat', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-body: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: 'Courier New', Courier, monospace;
+
+  // Bootstrap 5 CSS custom properties
+  --bs-primary: #1E62EC;
+  --bs-primary-rgb: 30, 98, 236;
+  --bs-secondary: #0E1B42;
+  --bs-secondary-rgb: 14, 27, 66;
+  --bs-success: #00BFA5;
+  --bs-success-rgb: 0, 191, 165;
+  --bs-info: #1E62EC;
+  --bs-info-rgb: 30, 98, 236;
+  --bs-dark: #090D1A;
+  --bs-dark-rgb: 9, 13, 26;
+  --bs-body-bg: #F4F7FC;
+  --bs-body-color: #090D1A;
+  --bs-body-font-family: var(--font-body);
+  --bs-link-color: #1E62EC;
+  --bs-link-hover-color: #154EC2;
+  --bs-border-color: #E2E8F0;
+}
+
+// ----------------------------------------------------------------------------
+// 1. GLOBAL TYPOGRAPHY HIERARCHY (Montserrat Headings + Inter Body)
+// ----------------------------------------------------------------------------
+body {
+  font-family: var(--font-body);
+  font-weight: 400;
+  color: var(--brand-dark-navy);
+  background-color: var(--brand-surface-bg);
+  -webkit-font-smoothing: antialiased;
+}
+
+h1, .h1,
+.page-title h1,
+.page-title h4,
+.welcome-wrap h1 {
+  font-family: var(--font-heading);
+  font-weight: 700;
+  color: var(--brand-navy);
+  letter-spacing: -0.015em;
+}
+
+h2, .h2,
+h3, .h3,
+h4, .h4,
+h5, .h5,
+h6, .h6,
+.card-title,
+.modal-title,
+.offcanvas-title {
+  font-family: var(--font-heading);
+  font-weight: 600;
+  color: var(--brand-navy);
+}
+
+p, td, li, span, input, select, textarea, .form-control, .form-select {
+  font-family: var(--font-body);
+}
+
+label,
+.form-label,
+th,
+.table thead th,
+.ant-table-thead > tr > th,
+.nav-link,
+.dropdown-item {
+  font-family: var(--font-body);
+  font-weight: 500;
+}
+
+.btn {
+  font-family: var(--font-heading);
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+// Preserve monospace for invoices, barcodes, SKUs, and thermal receipts
+code, pre, kbd, samp, .barcode-font, .font-monospace {
+  font-family: var(--font-mono) !important;
+}
+
+// ----------------------------------------------------------------------------
+// 2. HEADER & SIDEBAR BRAND HEADER (Navy Blue #0E1B42 top-left + White Header)
+// ----------------------------------------------------------------------------
+.header {
+  background-color: var(--brand-white);
+  border-bottom: 1px solid var(--brand-border);
+
+  .header-left {
+    background-color: var(--brand-navy) !important;
+    border-right: 1px solid rgba(255, 255, 255, 0.08) !important;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+
+    #toggle_btn {
+      background-color: var(--brand-royal-blue);
+      color: var(--brand-white);
+      &:hover {
+        background-color: var(--brand-royal-blue-hover);
+      }
+    }
+  }
+
+  // Keep POS header logo area white for the existing POS black logo
+  &.pos-header .header-left {
+    background-color: var(--brand-white) !important;
+    border-right: 1px solid var(--brand-border) !important;
+    border-bottom: none;
+  }
+
+  .nav-item-box > a,
+  .pos-header .nav-item-box > a {
+    border-color: var(--brand-border);
+    color: var(--brand-navy);
+    &:hover {
+      background-color: var(--brand-royal-blue-soft);
+      border-color: var(--brand-royal-blue);
+      color: var(--brand-royal-blue);
+    }
+  }
+}
+
+.sidebar .sidebar-logo {
+  background-color: var(--brand-navy) !important;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.header .header-left .sidebar-brand-link,
+.sidebar .sidebar-logo .sidebar-brand-link {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.sidebar-brand-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  white-space: nowrap;
+}
+
+.header .header-left .sidebar-brand-logo,
+.sidebar .sidebar-logo .sidebar-brand-logo {
+  height: 32px !important;
+  max-height: 32px !important;
+  width: auto !important;
+  object-fit: contain !important;
+  display: block;
+  flex-shrink: 0;
+}
+
+.sidebar-brand-text {
+  font-family: var(--font-heading) !important;
+  font-weight: 700 !important;
+  font-size: 18px !important;
+  letter-spacing: 0.04em;
+  color: var(--brand-white) !important;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.header .header-left .sidebar-brand-logo-small,
+.sidebar .sidebar-logo .sidebar-brand-logo-small {
+  height: 28px !important;
+  max-height: 28px !important;
+  width: auto !important;
+  object-fit: contain !important;
+  display: block;
+  margin: 0 auto;
+}
+
+// ----------------------------------------------------------------------------
+// 3. SIDEBAR (Navy Blue #0E1B42 surface + Royal Blue #1E62EC active state)
+// ----------------------------------------------------------------------------
+.sidebar {
+  background-color: var(--brand-navy) !important;
+  border-right: 1px solid rgba(255, 255, 255, 0.08) !important;
+
+  .sidebar-menu {
+    > ul > li {
+      &.submenu-open > h6.submenu-hdr,
+      > h6.submenu-hdr {
+        font-family: var(--font-heading);
+        font-weight: 600;
+        color: rgba(255, 255, 255, 0.55) !important;
+        letter-spacing: 0.04em;
+        border-bottom-color: rgba(255, 255, 255, 0.08);
+      }
+
+      > a,
+      ul li a {
+        color: #E2E8F0 !important;
+        font-family: var(--font-body);
+        font-weight: 500;
+        border-radius: 6px;
+
+        span {
+          color: #E2E8F0 !important;
+          font-weight: 500;
+        }
+
+        i, svg {
+          color: #94A3B8 !important;
+        }
+
+        &:hover {
+          background-color: rgba(30, 98, 236, 0.22) !important;
+          color: var(--brand-white) !important;
+          span, i, svg {
+            color: var(--brand-white) !important;
+          }
+        }
+
+        &.active,
+        &.subdrop {
+          background-color: var(--brand-royal-blue) !important;
+          color: var(--brand-white) !important;
+          span, i, svg {
+            color: var(--brand-white) !important;
+            font-weight: 600;
+          }
+          &::after {
+            background-color: var(--brand-teal-cyan) !important;
+          }
+        }
+      }
+
+      &.active > a {
+        background-color: var(--brand-royal-blue) !important;
+        color: var(--brand-white) !important;
+        span, i, svg {
+          color: var(--brand-white) !important;
+        }
+      }
+
+      &.submenu > ul {
+        background-color: rgba(9, 13, 26, 0.35);
+        border-radius: 6px;
+        margin-top: 4px;
+        padding: 4px 0;
+      }
+
+      .menu-arrow {
+        background-color: rgba(255, 255, 255, 0.1) !important;
+        &::before {
+          border-color: #CBD5E1 !important;
+        }
+      }
+    }
+  }
+}
+
+// Keep Settings inner sidebar clean light with Navy & Royal Blue accents
+.settings-sidebar {
+  background-color: var(--brand-white);
+  border-right: 1px solid var(--brand-border);
+
+  .sidebar-menu ul li a {
+    color: var(--brand-dark-navy);
+    &:hover,
+    &.active,
+    &.subdrop {
+      background-color: var(--brand-royal-blue-soft) !important;
+      color: var(--brand-royal-blue) !important;
+      span, i, svg {
+        color: var(--brand-royal-blue) !important;
+      }
+    }
+  }
+}
+
+// ----------------------------------------------------------------------------
+// 4. BUTTONS, LINKS, TABS & FOCUS STATES
+// ----------------------------------------------------------------------------
+a {
+  color: var(--brand-royal-blue);
+  &:hover {
+    color: var(--brand-royal-blue-hover);
+  }
+}
+
+.btn-primary {
+  background-color: var(--brand-royal-blue) !important;
+  border-color: var(--brand-royal-blue) !important;
+  color: var(--brand-white) !important;
+  &:hover, &:focus, &:active {
+    background-color: var(--brand-royal-blue-hover) !important;
+    border-color: var(--brand-royal-blue-hover) !important;
+    color: var(--brand-white) !important;
+  }
+}
+
+.btn-outline-primary {
+  color: var(--brand-royal-blue) !important;
+  border-color: var(--brand-royal-blue) !important;
+  &:hover, &:focus, &.active {
+    background-color: var(--brand-royal-blue) !important;
+    border-color: var(--brand-royal-blue) !important;
+    color: var(--brand-white) !important;
+  }
+}
+
+.btn-secondary {
+  background-color: var(--brand-navy) !important;
+  border-color: var(--brand-navy) !important;
+  color: var(--brand-white) !important;
+  &:hover, &:focus {
+    background-color: var(--brand-dark-navy) !important;
+    border-color: var(--brand-dark-navy) !important;
+  }
+}
+
+.btn-success,
+.btn-teal {
+  background-color: var(--brand-teal-cyan) !important;
+  border-color: var(--brand-teal-cyan) !important;
+  color: var(--brand-white) !important;
+  &:hover, &:focus {
+    background-color: var(--brand-teal-cyan-hover) !important;
+    border-color: var(--brand-teal-cyan-hover) !important;
+  }
+}
+
+.btn-dark {
+  background-color: var(--brand-dark-navy) !important;
+  border-color: var(--brand-dark-navy) !important;
+  color: var(--brand-white) !important;
+}
+
+.text-primary {
+  color: var(--brand-royal-blue) !important;
+}
+
+.bg-primary {
+  background-color: var(--brand-royal-blue) !important;
+}
+
+.border-primary {
+  border-color: var(--brand-royal-blue) !important;
+}
+
+.text-success,
+.text-teal {
+  color: var(--brand-teal-cyan) !important;
+}
+
+.bg-success,
+.bg-teal {
+  background-color: var(--brand-teal-cyan) !important;
+}
+
+.bg-success-transparent {
+  background-color: var(--brand-teal-cyan-soft) !important;
+}
+
+.bg-primary-transparent {
+  background-color: var(--brand-royal-blue-soft) !important;
+}
+
+.bg-secondary {
+  background-color: var(--brand-navy) !important;
+}
+
+.nav-pills .nav-link.active,
+.nav-pills .show > .nav-link,
+.nav-tabs .nav-link.active {
+  background-color: var(--brand-royal-blue);
+  border-color: var(--brand-royal-blue);
+  color: var(--brand-white);
+}
+
+.form-control:focus,
+.form-select:focus {
+  border-color: var(--brand-royal-blue) !important;
+  box-shadow: 0 0 0 3px rgba(30, 98, 236, 0.15) !important;
+}
+
+.form-check-input:checked {
+  background-color: var(--brand-royal-blue) !important;
+  border-color: var(--brand-royal-blue) !important;
+}
+
+// ----------------------------------------------------------------------------
+// 5. CARDS, TABLES, MODALS, SWEETALERT & ANT DESIGN CONSISTENCY
+// ----------------------------------------------------------------------------
+.card {
+  background-color: var(--brand-white);
+  border-color: var(--brand-border);
+  box-shadow: 0 1px 3px rgba(14, 27, 66, 0.05);
+}
+
+.table {
+  color: var(--brand-dark-navy);
+  thead th {
+    background-color: #F8FAFC;
+    color: var(--brand-navy);
+    border-bottom-color: var(--brand-border);
+  }
+  tbody td {
+    border-color: #EDF2F7;
+  }
+}
+
+.modal-content {
+  background-color: var(--brand-white);
+  border-color: var(--brand-border);
+  .modal-header {
+    border-bottom-color: var(--brand-border);
+  }
+  .modal-footer {
+    border-top-color: var(--brand-border);
+  }
+}
+
+// Override legacy orange SweetAlert2 confirm button & Ant Design accents
+.swal2-confirm {
+  background-color: var(--brand-royal-blue) !important;
+  border-color: var(--brand-royal-blue) !important;
+  box-shadow: 0 3px 10px rgba(30, 98, 236, 0.35) !important;
+}
+
+.ant-pagination .ant-pagination-item-active {
+  border-color: var(--brand-royal-blue) !important;
+  background-color: var(--brand-royal-blue) !important;
+  a {
+    color: var(--brand-white) !important;
+  }
+}
+
+.ant-btn-primary {
+  background-color: var(--brand-royal-blue) !important;
+  border-color: var(--brand-royal-blue) !important;
+}
+
+// POS Product Cards & Category Pills
+.pos-wrapper {
+  .product-info.card {
+    border: 1px solid var(--brand-border);
+    &:hover,
+    &.active {
+      border-color: var(--brand-royal-blue) !important;
+      box-shadow: 0 4px 12px rgba(30, 98, 236, 0.12);
+    }
+  }
+  .tabs_wrapper ul.tabs li.active,
+  .tabs_wrapper ul.tabs li:hover {
+    border-color: var(--brand-royal-blue);
+    background-color: var(--brand-royal-blue-soft);
+    color: var(--brand-royal-blue);
+  }
+}
+
+// Auth pages (Login, Register, OTP Verification)
+.login-wrapper {
+  background-color: var(--brand-surface-bg);
+  .login-content {
+    background-color: var(--brand-white);
+  }
+  .login-userheading h3 {
+    font-family: var(--font-heading);
+    font-weight: 700;
+    color: var(--brand-navy);
+  }
+}
+
+// ----------------------------------------------------------------------------
+// 6. PRINT PROTECTION (Keep thermal receipts & invoices crisp monochrome)
+// ----------------------------------------------------------------------------
+@media print {
+  body {
+    background: #FFFFFF !important;
+    color: #000000 !important;
+  }
+  #pos-receipt-printable,
+  #pos-receipt-printable * {
+    color: #000000 !important;
+    background-color: transparent !important;
+  }
+}

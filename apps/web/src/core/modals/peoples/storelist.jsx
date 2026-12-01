@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import { Link } from "react-router-dom";
 import Table from "../../../core/pagination/datatable";
 import TooltipIcons from "../../common/tooltip-content/tooltipIcons";
@@ -7,43 +7,126 @@ import CollapesIcon from "../../common/tooltip-content/collapes";
 import { PlusCircle } from "feather-icons-react/build/IconComponents";
 import CommonFooter from "../../common/footer/commonFooter";
 import { apiClient } from "../../../core/apiClient";
+import {
+  exportStoresToPdf,
+  exportStoresToExcel,
+} from "../../../core/utils/productExport";
+
+function mapStoreRow(s) {
+  return {
+    id: s.id,
+    key: s.id,
+    name: s.name,
+    code: s.code || "—",
+    phone: s.phone || "—",
+    address: s.address || "—",
+    status: s.isActive ? "Active" : "Inactive",
+    isActive: s.isActive,
+  };
+}
+
+function filterStores(items, searchTerm) {
+  const q = searchTerm.trim().toLowerCase();
+  if (!q) return items;
+  return items.filter(
+    (s) =>
+      (s.name || "").toLowerCase().includes(q) ||
+      (s.code || "").toLowerCase().includes(q) ||
+      (s.phone || "").toLowerCase().includes(q) ||
+      (s.address || "").toLowerCase().includes(q)
+  );
+}
 
 const StoreList = () => {
   const [data, setData] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [notice, setNotice] = useState({ type: "", msg: "" });
   const [error, setError] = useState(null);
   const [searchTerm, setSearchTerm] = useState("");
   const [form, setForm] = useState({ id: null, name: "", code: "", phone: "", address: "", isActive: true });
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState(null);
+  const isFetchingRef = useRef(false);
 
-  const fetchStores = useCallback(() => {
-    setLoading(true);
+  const fetchStores = useCallback(async (opts = {}) => {
+    if (isFetchingRef.current) return;
+    isFetchingRef.current = true;
+    const isRefresh = opts.refresh === true;
+    if (isRefresh) setRefreshing(true);
+    else setLoading(true);
     setError(null);
-    apiClient.get("/catalog/stores")
-      .then((res) => {
-        const items = res.data?.data?.items || [];
-        setData(items.map((s) => ({
-          id: s.id,
-          key: s.id,
-          name: s.name,
-          code: s.code,
-          phone: s.phone || "—",
-          address: s.address || "—",
-          status: s.isActive ? "Active" : "Inactive",
-          isActive: s.isActive,
-        })));
-      })
-      .catch((err) => {
-        setError(err?.response?.data?.message || err?.message || "Failed to load stores");
+    if (!opts.keepNotice) setNotice({ type: "", msg: "" });
+
+    try {
+      const res = await apiClient.get("/catalog/stores");
+      const items = res.data?.data?.items || [];
+      setData(items.map(mapStoreRow));
+    } catch (err) {
+      const msg = err?.response?.data?.message || err?.message || "Failed to load stores";
+      if (isRefresh) {
+        setNotice({ type: "danger", msg });
+      } else {
+        setError(msg);
         setData([]);
-      })
-      .finally(() => setLoading(false));
+      }
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+      isFetchingRef.current = false;
+    }
   }, []);
 
   useEffect(() => {
     fetchStores();
   }, [fetchStores]);
+
+  const handleRefresh = () => fetchStores({ refresh: true });
+
+  const fetchMatchingStoresForExport = async () => {
+    const res = await apiClient.get("/catalog/stores");
+    const items = (res.data?.data?.items || []).map(mapStoreRow);
+    return filterStores(items, searchTerm);
+  };
+
+  const handlePdfExport = async () => {
+    if (exporting) return;
+    setExporting(true);
+    setNotice({ type: "", msg: "" });
+    try {
+      const rows = await fetchMatchingStoresForExport();
+      if (rows.length === 0) {
+        setNotice({ type: "warning", msg: "No stores match the current search filter to export." });
+        return;
+      }
+      exportStoresToPdf(rows, { search: searchTerm.trim() });
+    } catch (err) {
+      const msg = err?.response?.data?.message || err?.message || "Failed to export PDF";
+      setNotice({ type: "danger", msg: `PDF export failed: ${msg}` });
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const handleExcelExport = async () => {
+    if (exporting) return;
+    setExporting(true);
+    setNotice({ type: "", msg: "" });
+    try {
+      const rows = await fetchMatchingStoresForExport();
+      if (rows.length === 0) {
+        setNotice({ type: "warning", msg: "No stores match the current search filter to export." });
+        return;
+      }
+      exportStoresToExcel(rows);
+    } catch (err) {
+      const msg = err?.response?.data?.message || err?.message || "Failed to export Excel";
+      setNotice({ type: "danger", msg: `Excel export failed: ${msg}` });
+    } finally {
+      setExporting(false);
+    }
+  };
 
   const handleSave = async (e, isEdit = false) => {
     e.preventDefault();
@@ -68,7 +151,7 @@ const StoreList = () => {
       }
       setForm({ id: null, name: "", code: "", phone: "", address: "", isActive: true });
       document.querySelector(isEdit ? "#edit-store .btn-close" : "#add-store .btn-close")?.click();
-      fetchStores();
+      fetchStores({ refresh: true, keepNotice: true });
     } catch (err) {
       setFormError(err?.response?.data?.message || err?.message || "Failed to save store");
     } finally {
@@ -79,17 +162,13 @@ const StoreList = () => {
   const handleDelete = async (id) => {
     try {
       await apiClient.delete(`/catalog/stores/${id}`);
-      fetchStores();
+      fetchStores({ refresh: true, keepNotice: true });
     } catch (err) {
       setError(err?.response?.data?.message || err?.message || "Cannot delete store (may have linked sales).");
     }
   };
 
-  const filtered = data.filter((s) =>
-    !searchTerm.trim() ||
-    s.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    (s.code || "").toLowerCase().includes(searchTerm.toLowerCase())
-  );
+  const filtered = filterStores(data, searchTerm);
 
   const columns = [
     { title: "Store Name", dataIndex: "name", sorter: (a, b) => a.name.localeCompare(b.name) },
@@ -146,8 +225,8 @@ const StoreList = () => {
             </div>
           </div>
           <ul className="table-top-head">
-            <TooltipIcons />
-            <RefreshIcon onClick={fetchStores} />
+            <TooltipIcons onPdf={handlePdfExport} onExcel={handleExcelExport} />
+            <RefreshIcon onClick={handleRefresh} loading={refreshing} />
             <CollapesIcon />
           </ul>
           <div className="page-btn">
@@ -165,6 +244,25 @@ const StoreList = () => {
             </Link>
           </div>
         </div>
+
+        {notice.msg && (
+          <div className={`alert alert-${notice.type} alert-dismissible fade show py-2 mb-3`} role="alert">
+            {notice.msg}
+            <button
+              type="button"
+              className="btn-close"
+              onClick={() => setNotice({ type: "", msg: "" })}
+              aria-label="Close"
+            />
+          </div>
+        )}
+
+        {exporting && (
+          <div className="text-center py-2">
+            <span className="spinner-border spinner-border-sm text-primary me-2" />
+            <span className="text-muted">Preparing export…</span>
+          </div>
+        )}
 
         <div className="card table-list-card">
           <div className="card-header d-flex align-items-center justify-content-between">
@@ -187,7 +285,9 @@ const StoreList = () => {
               {!loading && !error && filtered.length === 0 && (
                 <div className="text-center py-5 text-muted">No stores found.</div>
               )}
-              {!loading && !error && filtered.length > 0 && <Table columns={columns} dataSource={filtered} />}
+              <div className={loading || error || filtered.length === 0 ? "d-none" : ""}>
+                <Table columns={columns} dataSource={filtered} />
+              </div>
             </div>
           </div>
         </div>

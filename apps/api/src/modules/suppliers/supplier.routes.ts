@@ -1,13 +1,26 @@
 import { Router } from "express";
 import { supplierController } from "./supplier.controller";
-import { authenticate } from "../../middleware/auth";
+import { authenticate, requireRoles } from "../../middleware/auth";
+import { UserRole } from "@dreamspos/shared";
 
 export const supplierRouter = Router();
 
+const manageRoles = [UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.STORE_MANAGER];
+const deleteRoles = [UserRole.ADMIN, UserRole.SUPER_ADMIN];
+
 supplierRouter.use(authenticate);
+supplierRouter.use(
+  requireRoles([
+    UserRole.SUPER_ADMIN,
+    UserRole.ADMIN,
+    UserRole.STORE_MANAGER,
+    UserRole.WAREHOUSE_STAFF,
+    UserRole.INVENTORY_CLERK,
+  ])
+);
 
 supplierRouter.get("/", supplierController.list);
 supplierRouter.get("/:id", supplierController.getById);
-supplierRouter.post("/", supplierController.create);
-supplierRouter.put("/:id", supplierController.update);
-supplierRouter.delete("/:id", supplierController.delete);
+supplierRouter.post("/", requireRoles(manageRoles), supplierController.create);
+supplierRouter.put("/:id", requireRoles(manageRoles), supplierController.update);
+supplierRouter.delete("/:id", requireRoles(deleteRoles), supplierController.delete);

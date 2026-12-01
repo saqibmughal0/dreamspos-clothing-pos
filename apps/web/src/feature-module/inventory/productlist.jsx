@@ -5,135 +5,312 @@ import {
   RotateCcw,
   Trash2,
 } from "feather-icons-react/build/IconComponents";
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useDispatch, useSelector } from "react-redux";
 import { Link } from "react-router-dom";
 import ImageWithBasePath from "../../core/img/imagewithbasebath";
-import Brand from "../../core/modals/inventory/brand";
+import ImportProductModal from "../../core/modals/inventory/ImportProductModal";
 import { all_routes } from "../../Router/all_routes";
 import { OverlayTrigger, Tooltip } from "react-bootstrap";
 import Table from "../../core/pagination/datatable";
 import { setToogleHeader } from "../../core/redux/action";
 import { Download } from "react-feather";
 import { apiClient } from "../../core/apiClient";
+import { NO_PRODUCT_IMAGE, resolveMediaUrl } from "../../core/utils/mediaUrl";
+import { extractApiError } from "../../core/utils/businessSettings";
+import {
+  exportProductsToExcel,
+  exportProductsToPdf,
+} from "../../core/utils/productExport";
+
+const CreatorAvatar = ({ creator }) => {
+  const [imgFailed, setImgFailed] = useState(false);
+  const avatarSrc = !imgFailed && creator?.avatar ? resolveMediaUrl(creator.avatar) : null;
+  const initials = creator?.name
+    ? creator.name
+        .split(" ")
+        .filter(Boolean)
+        .slice(0, 2)
+        .map((part) => part[0].toUpperCase())
+        .join("")
+    : "";
+
+  return (
+    <span className="d-inline-flex align-items-center gap-2">
+      <span
+        className="rounded-circle border bg-light d-inline-flex align-items-center justify-content-center overflow-hidden flex-shrink-0"
+        style={{ width: "30px", height: "30px" }}
+      >
+        {avatarSrc ? (
+          <img
+            src={avatarSrc}
+            alt={creator?.name || "User"}
+            style={{ width: "100%", height: "100%", objectFit: "cover" }}
+            onError={() => setImgFailed(true)}
+          />
+        ) : initials ? (
+          <span className="fw-semibold text-primary" style={{ fontSize: "11px" }}>
+            {initials}
+          </span>
+        ) : (
+          <i className="ti ti-user text-muted fs-14" />
+        )}
+      </span>
+      <span className="text-dark">{creator?.name || "—"}</span>
+    </span>
+  );
+};
 
 const ProductList = () => {
   const [dataSource, setDataSource] = useState([]);
+  const [categories, setCategories] = useState([]);
+  const [brands, setBrands] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [error, setError] = useState(null);
+  const [notice, setNotice] = useState(null);
+
   const [searchTerm, setSearchTerm] = useState("");
   const [selectedCategory, setSelectedCategory] = useState("ALL");
   const [selectedBrand, setSelectedBrand] = useState("ALL");
+
+  const [showImportModal, setShowImportModal] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleting, setDeleting] = useState(false);
+  const deletingRef = useRef(false);
+
   const dispatch = useDispatch();
   const data = useSelector((state) => state.rootReducer.toggle_header);
+  const route = all_routes;
 
-  const categories = Array.from(new Set(dataSource.map((d) => d.category).filter((c) => c && c !== "—")));
-  const brands = Array.from(new Set(dataSource.map((d) => d.brand).filter((b) => b && b !== "—")));
-  const filteredData = dataSource.filter((item) => {
-    const q = searchTerm.trim().toLowerCase();
-    const matchesSearch = !q || item.product.toLowerCase().includes(q) || item.sku.toLowerCase().includes(q);
-    const matchesCat = selectedCategory === "ALL" || item.category === selectedCategory;
-    const matchesBrand = selectedBrand === "ALL" || item.brand === selectedBrand;
-    return matchesSearch && matchesCat && matchesBrand;
-  });
+  const showNotice = (type, text) => {
+    setNotice({ type, text });
+    setTimeout(() => {
+      setNotice((curr) => (curr?.text === text ? null : curr));
+    }, 5000);
+  };
 
-  useEffect(() => {
-    setLoading(true);
-    setError(null);
-    apiClient.get("/products")
-      .then((res) => {
-        if (res.data?.success && res.data.data?.items) {
+  const loadFilters = useCallback(async () => {
+    try {
+      const [catRes, brandRes] = await Promise.all([
+        apiClient.get("/catalog/categories"),
+        apiClient.get("/catalog/brands"),
+      ]);
+      setCategories(catRes.data?.data?.items || []);
+      setBrands(brandRes.data?.data?.items || []);
+    } catch {
+      // Keep existing filter lists if catalog endpoint fails transiently
+    }
+  }, []);
+
+  const fetchProducts = useCallback(
+    async ({ silent = false } = {}) => {
+      if (silent) {
+        setRefreshing(true);
+      } else {
+        setLoading(true);
+      }
+      setError(null);
+
+      try {
+        const params = { limit: 100 };
+        if (searchTerm.trim()) params.search = searchTerm.trim();
+        if (selectedCategory !== "ALL") params.categoryId = selectedCategory;
+        if (selectedBrand !== "ALL") params.brandId = selectedBrand;
+
+        const res = await apiClient.get("/products", { params });
+        if (res.data?.success && Array.isArray(res.data.data?.items)) {
           const mapped = res.data.data.items.map((p, idx) => ({
             id: p.id,
             key: p.id || idx,
             sku: p.sku || "—",
+            barcode: p.barcode || "",
+            articleCode: p.articleCode || "",
             product: p.name,
             productImage: p.image || (Array.isArray(p.images) ? p.images[0] : "") || "",
-            category: p.categoryName || "Apparel",
+            categoryId: p.categoryId || "",
+            category: p.categoryName || "—",
+            brandId: p.brandId || "",
             brand: p.brandName || "—",
-            price: `Rs ${Number(p.sellingPrice || 0).toFixed(2)}`,
-            unit: p.unitName || "pc",
-            qty: `${p.stockQuantity ?? 0} Pcs`,
-            createdby: "Admin"
+            sellingPriceNum: Number(p.sellingPrice || 0),
+            price: `Rs ${Number(p.sellingPrice || 0).toLocaleString("en-US", {
+              minimumFractionDigits: 2,
+              maximumFractionDigits: 2,
+            })}`,
+            unit: p.unitName || "Pc",
+            stockNum: Number(p.stockQuantity ?? 0),
+            qty: `${p.stockQuantity ?? 0} ${p.unitName || "Pcs"}`,
+            createdBy: p.createdBy || null,
+            createdby: p.createdBy?.name || "—",
           }));
           setDataSource(mapped);
         } else {
           setDataSource([]);
         }
-      })
-      .catch((err) => {
-        setError(err.message || "Failed to load product list");
+      } catch (err) {
+        setError(extractApiError(err, "Failed to load product list."));
         setDataSource([]);
-      })
-      .finally(() => {
+      } finally {
         setLoading(false);
+        setRefreshing(false);
+      }
+    },
+    [searchTerm, selectedCategory, selectedBrand]
+  );
+
+  useEffect(() => {
+    loadFilters();
+  }, [loadFilters]);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      fetchProducts();
+    }, 200);
+    return () => clearTimeout(timer);
+  }, [fetchProducts]);
+
+  const handleRefresh = (e) => {
+    e.preventDefault();
+    loadFilters();
+    fetchProducts({ silent: true });
+  };
+
+  const fetchAllFilteredForExport = async () => {
+    const params = {};
+    if (searchTerm.trim()) params.search = searchTerm.trim();
+    if (selectedCategory !== "ALL") params.categoryId = selectedCategory;
+    if (selectedBrand !== "ALL") params.brandId = selectedBrand;
+
+    const res = await apiClient.get("/products/export", { params });
+    if (res.data?.success && Array.isArray(res.data.data)) {
+      return res.data.data;
+    }
+    return [];
+  };
+
+  const handleExportPdf = async (e) => {
+    e.preventDefault();
+    if (exporting) return;
+    setExporting(true);
+    try {
+      const records = await fetchAllFilteredForExport();
+      if (records.length === 0) {
+        showNotice("warning", "No matching products available to export to PDF.");
+        return;
+      }
+      const catObj = categories.find((c) => c.id === selectedCategory);
+      const brandObj = brands.find((b) => b.id === selectedBrand);
+      exportProductsToPdf(records, {
+        search: searchTerm.trim(),
+        categoryLabel: catObj ? catObj.name : "All Categories",
+        brandLabel: brandObj ? brandObj.name : "All Brands",
       });
-  }, []);
+      showNotice("success", `Exported ${records.length} product(s) to PDF.`);
+    } catch (err) {
+      showNotice("danger", extractApiError(err, "Failed to export products to PDF."));
+    } finally {
+      setExporting(false);
+    }
+  };
 
+  const handleExportExcel = async (e) => {
+    e.preventDefault();
+    if (exporting) return;
+    setExporting(true);
+    try {
+      const records = await fetchAllFilteredForExport();
+      if (records.length === 0) {
+        showNotice("warning", "No matching products available to export to Excel.");
+        return;
+      }
+      exportProductsToExcel(records);
+      showNotice("success", `Exported ${records.length} product(s) to Excel (.xlsx).`);
+    } catch (err) {
+      showNotice("danger", extractApiError(err, "Failed to export products to Excel."));
+    } finally {
+      setExporting(false);
+    }
+  };
 
-  const route = all_routes;
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget || deletingRef.current || deleting) return;
+    deletingRef.current = true;
+    setDeleting(true);
 
+    try {
+      const res = await apiClient.delete(`/products/${deleteTarget.id}`);
+      const msg =
+        res.data?.message ||
+        res.data?.data?.message ||
+        `"${deleteTarget.product}" was removed.`;
+      setDeleteTarget(null);
+      showNotice("success", msg);
+      await fetchProducts({ silent: true });
+    } catch (err) {
+      showNotice("danger", extractApiError(err, "Failed to delete product."));
+    } finally {
+      deletingRef.current = false;
+      setDeleting(false);
+    }
+  };
 
   const columns = [
     {
       title: "SKU",
       dataIndex: "sku",
-      sorter: (a, b) => a.sku.length - b.sku.length,
+      sorter: (a, b) => a.sku.localeCompare(b.sku),
     },
     {
       title: "Product",
       dataIndex: "product",
       render: (text, record) => (
         <div className="d-flex align-items-center">
-          <Link to="#" className="avatar avatar-md me-2">
-            <ImageWithBasePath alt="" src={record.productImage} />
+          <Link to={`${route.productdetails}?id=${record.id}`} className="avatar avatar-md me-2">
+            <img
+              alt={text}
+              src={resolveMediaUrl(record.productImage)}
+              style={{ width: "40px", height: "40px", objectFit: "cover", borderRadius: "6px" }}
+              onError={(e) => {
+                e.currentTarget.src = NO_PRODUCT_IMAGE;
+              }}
+            />
           </Link>
-          <Link to="#">{text}</Link>
+          <Link to={`${route.productdetails}?id=${record.id}`}>{text}</Link>
         </div>
       ),
-      sorter: (a, b) => a.product.length - b.product.length,
+      sorter: (a, b) => a.product.localeCompare(b.product),
     },
-
-
     {
       title: "Category",
       dataIndex: "category",
-      sorter: (a, b) => a.category.length - b.category.length,
+      sorter: (a, b) => a.category.localeCompare(b.category),
     },
-
     {
       title: "Brand",
       dataIndex: "brand",
-      sorter: (a, b) => a.brand.length - b.brand.length,
+      sorter: (a, b) => a.brand.localeCompare(b.brand),
     },
     {
       title: "Price",
       dataIndex: "price",
-      sorter: (a, b) => a.price.length - b.price.length,
+      sorter: (a, b) => a.sellingPriceNum - b.sellingPriceNum,
     },
     {
       title: "Unit",
       dataIndex: "unit",
-      sorter: (a, b) => a.unit.length - b.unit.length,
+      sorter: (a, b) => a.unit.localeCompare(b.unit),
     },
     {
       title: "Qty",
       dataIndex: "qty",
-      sorter: (a, b) => a.qty.length - b.qty.length,
+      sorter: (a, b) => a.stockNum - b.stockNum,
     },
-
     {
       title: "Created By",
       dataIndex: "createdby",
-      render: (text, record) => (
-        <span className="userimgname">
-          <Link to="/profile" className="product-img">
-            <ImageWithBasePath alt="" src={record.img} />
-          </Link>
-          <Link to="/profile">{text}</Link>
-        </span>
-      ),
-      sorter: (a, b) => a.createdby.length - b.createdby.length,
+      render: (_, record) => <CreatorAvatar creator={record.createdBy} />,
+      sorter: (a, b) => a.createdby.localeCompare(b.createdby),
     },
     {
       title: "Action",
@@ -141,46 +318,58 @@ const ProductList = () => {
       render: (_, record) => (
         <div className="action-table-data">
           <div className="edit-delete-action">
-            <Link className="me-2 p-2" to={`${route.productdetails}?id=${record.id}`}>
+            <Link
+              className="me-2 p-2"
+              to={`${route.productdetails}?id=${record.id}`}
+              title="View Product"
+            >
               <Eye className="feather-view" />
             </Link>
-            <Link className="me-2 p-2" to={`${route.editproduct}?id=${record.id}`}>
+            <Link
+              className="me-2 p-2"
+              to={`${route.editproduct}?id=${record.id}`}
+              title="Edit Product"
+            >
               <Edit className="feather-edit" />
             </Link>
-            <Link
-              className="confirm-text p-2"
-              to="#" data-bs-toggle="modal" data-bs-target="#delete-modal"
+            <button
+              type="button"
+              className="btn btn-link confirm-text p-2 text-danger border-0"
+              title="Delete Product"
+              onClick={() => setDeleteTarget(record)}
             >
               <Trash2 className="feather-trash-2" />
-            </Link>
+            </button>
           </div>
         </div>
       ),
-      sorter: (a, b) => a.createdby.length - b.createdby.length,
     },
   ];
 
   const renderTooltip = (props) => (
     <Tooltip id="pdf-tooltip" {...props}>
-      Pdf
+      Export PDF
     </Tooltip>
   );
   const renderExcelTooltip = (props) => (
     <Tooltip id="excel-tooltip" {...props}>
-      Excel
+      Export Excel (.xlsx)
     </Tooltip>
   );
-
   const renderRefreshTooltip = (props) => (
     <Tooltip id="refresh-tooltip" {...props}>
-      Refresh
+      Refresh Products
     </Tooltip>
   );
   const renderCollapseTooltip = (props) => (
-    <Tooltip id="refresh-tooltip" {...props}>
+    <Tooltip id="collapse-tooltip" {...props}>
       Collapse
     </Tooltip>
   );
+
+  const hasActiveFilters =
+    searchTerm.trim() !== "" || selectedCategory !== "ALL" || selectedBrand !== "ALL";
+
   return (
     <>
       <div className="page-wrapper">
@@ -195,34 +384,29 @@ const ProductList = () => {
             <ul className="table-top-head">
               <li>
                 <OverlayTrigger placement="top" overlay={renderTooltip}>
-                  <Link>
-                    <ImageWithBasePath src="assets/img/icons/pdf.svg" alt="img" />
+                  <Link to="#" onClick={handleExportPdf} aria-label="Export PDF">
+                    <ImageWithBasePath src="assets/img/icons/pdf.svg" alt="PDF Export" />
                   </Link>
                 </OverlayTrigger>
               </li>
               <li>
                 <OverlayTrigger placement="top" overlay={renderExcelTooltip}>
-                  <Link data-bs-toggle="tooltip" data-bs-placement="top">
-                    <ImageWithBasePath
-                      src="assets/img/icons/excel.svg"
-                      alt="img"
-                    />
+                  <Link to="#" onClick={handleExportExcel} aria-label="Export Excel">
+                    <ImageWithBasePath src="assets/img/icons/excel.svg" alt="Excel Export" />
                   </Link>
                 </OverlayTrigger>
               </li>
-
               <li>
                 <OverlayTrigger placement="top" overlay={renderRefreshTooltip}>
-                  <Link data-bs-toggle="tooltip" data-bs-placement="top">
-                    <RotateCcw />
+                  <Link to="#" onClick={handleRefresh} aria-label="Refresh Products">
+                    <RotateCcw className={refreshing ? "spin-icon" : ""} />
                   </Link>
                 </OverlayTrigger>
               </li>
               <li>
                 <OverlayTrigger placement="top" overlay={renderCollapseTooltip}>
                   <Link
-                    data-bs-toggle="tooltip"
-                    data-bs-placement="top"
+                    to="#"
                     id="collapse-header"
                     className={data ? "active" : ""}
                     onClick={(e) => {
@@ -237,189 +421,113 @@ const ProductList = () => {
             </ul>
             <div className="page-btn">
               <Link to={route.addproduct} className="btn btn-primary">
-              <i className='ti ti-circle-plus me-1'></i>
+                <i className="ti ti-circle-plus me-1"></i>
                 Add New Product
               </Link>
             </div>
             <div className="page-btn import">
-              <Link
-                to="#"
+              <button
+                type="button"
                 className="btn btn-secondary color"
-                data-bs-toggle="modal"
-                data-bs-target="#view-notes"
+                onClick={() => setShowImportModal(true)}
               >
                 <Download className="feather me-2" />
                 Import Product
-              </Link>
+              </button>
             </div>
           </div>
-          {/* /product list */}
+
+          {notice && (
+            <div
+              className={`alert alert-${notice.type} alert-dismissible fade show py-2 px-3 mb-3 fs-13`}
+              role="alert"
+            >
+              {notice.text}
+              <button
+                type="button"
+                className="btn-close py-2"
+                onClick={() => setNotice(null)}
+                aria-label="Close"
+              />
+            </div>
+          )}
+
           <div className="card table-list-card">
-            <div className="card-header d-flex align-items-center justify-content-between flex-wrap row-gap-3">
-              <div className="search-set">
-                <div className="search-input">
+            <div className="card-header d-flex align-items-center justify-content-between flex-wrap gap-3">
+              {/* Single clean search bar (no duplicate Datatable overlay) */}
+              <div className="d-flex align-items-center gap-2 flex-grow-1" style={{ maxWidth: "360px" }}>
+                <div className="input-group input-group-sm">
+                  <span className="input-group-text bg-white border-end-0 text-muted">
+                    <i className="ti ti-search" />
+                  </span>
                   <input
                     type="text"
-                    placeholder="Search by SKU or product name..."
-                    className="form-control form-control-sm formsearch"
+                    placeholder="Search by Name, SKU, Barcode, or Article..."
+                    className="form-control border-start-0"
                     value={searchTerm}
                     onChange={(e) => setSearchTerm(e.target.value)}
                   />
+                  {searchTerm && (
+                    <button
+                      type="button"
+                      className="btn btn-outline-secondary"
+                      onClick={() => setSearchTerm("")}
+                      title="Clear search"
+                    >
+                      ×
+                    </button>
+                  )}
                 </div>
               </div>
-              <div className="d-flex table-dropdown my-xl-auto right-content align-items-center flex-wrap row-gap-3">
+
+              <div className="d-flex table-dropdown my-xl-auto right-content align-items-center flex-wrap gap-2">
                 <select
-                  className="form-select form-select-sm w-auto me-2"
+                  className="form-select form-select-sm w-auto"
+                  style={{ minWidth: "160px" }}
                   value={selectedCategory}
                   onChange={(e) => setSelectedCategory(e.target.value)}
+                  aria-label="Filter by Category"
                 >
                   <option value="ALL">All Categories</option>
                   {categories.map((cat) => (
-                    <option key={cat} value={cat}>{cat}</option>
+                    <option key={cat.id} value={cat.id}>
+                      {cat.name}
+                    </option>
                   ))}
                 </select>
                 <select
                   className="form-select form-select-sm w-auto"
+                  style={{ minWidth: "150px" }}
                   value={selectedBrand}
                   onChange={(e) => setSelectedBrand(e.target.value)}
+                  aria-label="Filter by Brand"
                 >
                   <option value="ALL">All Brands</option>
                   {brands.map((brand) => (
-                    <option key={brand} value={brand}>{brand}</option>
+                    <option key={brand.id} value={brand.id}>
+                      {brand.name}
+                    </option>
                   ))}
                 </select>
+                {hasActiveFilters && (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-outline-secondary"
+                    onClick={() => {
+                      setSearchTerm("");
+                      setSelectedCategory("ALL");
+                      setSelectedBrand("ALL");
+                    }}
+                  >
+                    Reset
+                  </button>
+                )}
               </div>
             </div>
+
             <div className="card-body">
-
-              {/* <div className="table-top">
-              <div className="search-set">
-                <div className="search-input">
-                  <input
-                    type="text"
-                    placeholder="Search"
-                    className="form-control form-control-sm formsearch"
-                  />
-                  <Link to className="btn btn-searchset">
-                    <i data-feather="search" className="feather-search" />
-                  </Link>
-                </div>
-              </div>
-              <div className="search-path">
-                <Link
-                  className={`btn btn-filter ${
-                    isFilterVisible ? "setclose" : ""
-                  }`}
-                  id="filter_search"
-                >
-                  <Filter
-                    className="filter-icon"
-                    onClick={toggleFilterVisibility}
-                  />
-                  <span onClick={toggleFilterVisibility}>
-                    <ImageWithBasePath
-                      src="assets/img/icons/closes.svg"
-                      alt="img"
-                    />
-                  </span>
-                </Link>
-              </div>
-              <div className="form-sort">
-                <Sliders className="info-img" />
-                <Select
-                  className="img-select"
-                  classNamePrefix="react-select"
-                  options={options}
-                  placeholder="14 09 23"
-                />
-              </div>
-            </div> */}
-              {/* /Filter */}
-              {/* <div
-              className={`card${isFilterVisible ? " visible" : ""}`}
-              id="filter_inputs"
-              style={{ display: isFilterVisible ? "block" : "none" }}
-            >
-              <div className="card-body pb-0">
-                <div className="row">
-                  <div className="col-lg-12 col-sm-12">
-                    <div className="row">
-                      <div className="col-lg-2 col-sm-6 col-12">
-                        <div className="input-blocks">
-                          <Box className="info-img" />
-                          <Select
-                            className="img-select"
-                            classNamePrefix="react-select"
-                            options={productlist}
-                            placeholder="Choose Product"
-                          />
-                        </div>
-                      </div>
-                      <div className="col-lg-2 col-sm-6 col-12">
-                        <div className="input-blocks">
-                          <StopCircle className="info-img" />
-                          <Select
-                            className="img-select"
-                            classNamePrefix="react-select"
-                            options={categorylist}
-                            placeholder="Choose Category"
-                          />
-                        </div>
-                      </div>
-                      <div className="col-lg-2 col-sm-6 col-12">
-                        <div className="input-blocks">
-                          <GitMerge className="info-img" />
-                          <Select
-                            className="img-select"
-                            classNamePrefix="react-select"
-                            options={subcategorylist}
-                            placeholder="Choose Sub Category"
-                          />
-                        </div>
-                      </div>
-                      <div className="col-lg-2 col-sm-6 col-12">
-                        <div className="input-blocks">
-                          <StopCircle className="info-img" />
-                          <Select
-                            className="img-select"
-                            classNamePrefix="react-select"
-                            options={brandlist}
-                            placeholder="Enter brand name"
-                          />
-                        </div>
-                      </div>
-                      <div className="col-lg-2 col-sm-6 col-12">
-                        <div className="input-blocks">
-                          <i className="fas fa-money-bill info-img" />
-
-                          <Select
-                            className="img-select"
-                            classNamePrefix="react-select"
-                            options={price}
-                            placeholder="Price"
-                          />
-                        </div>
-                      </div>
-                      <div className="col-lg-2 col-sm-6 col-12">
-                        <div className="input-blocks">
-                          <Link className="btn btn-filters ms-auto">
-                            {" "}
-                            <i
-                              data-feather="search"
-                              className="feather-search"
-                            />{" "}
-                            Search{" "}
-                          </Link>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div> */}
-              {/* /Filter */}
               <div className="table-responsive">
-                {loading && (
+                {(loading || refreshing) && dataSource.length === 0 && (
                   <div className="text-center py-5">
                     <div className="spinner-border text-primary" role="status" />
                     <p className="mt-2 text-muted">Loading products...</p>
@@ -430,65 +538,93 @@ const ProductList = () => {
                     <i className="ti ti-alert-triangle fs-40 text-danger mb-2 d-block" />
                     <h5 className="text-danger">Could not load products</h5>
                     <p className="text-muted">{error}</p>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-primary"
+                      onClick={() => fetchProducts()}
+                    >
+                      Retry
+                    </button>
                   </div>
                 )}
-                {!loading && !error && filteredData.length === 0 && (
+                {!loading && !error && dataSource.length === 0 && (
                   <div className="text-center py-5">
                     <i className="ti ti-package-off fs-40 text-muted mb-2 d-block" />
-                    <h5 className="text-muted">No products found</h5>
-                    <p className="text-muted">No items match the current inventory filters.</p>
+                    <h5 className="text-muted">No matching products</h5>
+                    <p className="text-muted mb-0">
+                      {hasActiveFilters
+                        ? "Try adjusting or clearing your search and filter selections."
+                        : "No products have been added yet."}
+                    </p>
                   </div>
                 )}
-                {!loading && !error && filteredData.length > 0 && (
-                  <Table columns={columns} dataSource={filteredData} />
+                {!loading && !error && dataSource.length > 0 && (
+                  <Table columns={columns} dataSource={dataSource} hideSearch />
                 )}
               </div>
             </div>
           </div>
-          {/* /product list */}
-          <Brand />
         </div>
       </div>
-      <>
-        {/* delete modal */}
-        <div className="modal fade" id="delete-modal">
+
+      {/* Real CSV / Excel Product Import Modal */}
+      <ImportProductModal
+        isOpen={showImportModal}
+        onClose={() => setShowImportModal(false)}
+        onImported={() => {
+          loadFilters();
+          fetchProducts({ silent: true });
+        }}
+      />
+
+      {/* Safe Product Delete Confirmation Modal */}
+      {deleteTarget && (
+        <div
+          className="modal fade show d-block"
+          style={{ backgroundColor: "rgba(9, 13, 26, 0.55)" }}
+          tabIndex={-1}
+          role="dialog"
+          aria-modal="true"
+        >
           <div className="modal-dialog modal-dialog-centered">
-            <div className="modal-content">
-              <div className="page-wrapper-new p-0">
-                <div className="content p-5 px-3 text-center">
-                  <span className="rounded-circle d-inline-flex p-2 bg-danger-transparent mb-2">
-                    <i className="ti ti-trash fs-24 text-danger" />
-                  </span>
-                  <h4 className="fs-20 text-gray-9 fw-bold mb-2 mt-1">
-                    Delete Product
-                  </h4>
-                  <p className="text-gray-6 mb-0 fs-16">
-                    Are you sure you want to delete product?
-                  </p>
-                  <div className="modal-footer-btn mt-3 d-flex justify-content-center">
-                    <button
-                      type="button"
-                      className="btn me-2 btn-secondary fs-13 fw-medium p-2 px-3 shadow-none"
-                      data-bs-dismiss="modal"
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-primary fs-13 fw-medium p-2 px-3" data-bs-dismiss="modal"
-                    >
-                      Yes Delete
-                    </button>
-                  </div>
+            <div className="modal-content p-3">
+              <div className="modal-body text-center">
+                <span className="rounded-circle d-inline-flex p-2 bg-danger-transparent mb-2">
+                  <i className="ti ti-trash fs-24 text-danger" />
+                </span>
+                <h4 className="fs-20 text-gray-9 fw-bold mb-2 mt-1">Delete Product</h4>
+                <p className="text-gray-6 mb-2 fs-15">
+                  Are you sure you want to remove{" "}
+                  <strong>{deleteTarget.product}</strong> (SKU: <code>{deleteTarget.sku}</code>)?
+                </p>
+                <p className="text-muted fs-12 mb-3">
+                  Products with existing sales, purchases, or stock movements are safely archived to
+                  preserve transaction history.
+                </p>
+                <div className="d-flex justify-content-center gap-2 mt-3">
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() => setDeleteTarget(null)}
+                    disabled={deleting}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-danger"
+                    onClick={handleConfirmDelete}
+                    disabled={deleting}
+                  >
+                    {deleting ? "Removing..." : "Yes, Remove Product"}
+                  </button>
                 </div>
               </div>
             </div>
           </div>
         </div>
-      </>
-
+      )}
     </>
-
   );
 };
 

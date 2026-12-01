@@ -110,19 +110,22 @@ const PosHeader = () => {
         };
     }, []);
 
+    const isCashier = currentUser?.role === "CASHIER" &&
+        (currentUser?.email || "").trim().toLowerCase() !== "hmsaqibmughal@gmail.com";
+
     return (
         <>
             {/* Header */}
             <div className="header pos-header">
                 {/* Logo */}
                 <div className="header-left active">
-                    <Link to={all_routes.newdashboard} className="logo logo-normal">
+                    <Link to={isCashier ? all_routes.pos : all_routes.newdashboard} className="logo logo-normal">
                         <ImageWithBasePath src="assets/img/logo.png" alt="Img" />
                     </Link>
-                    <Link to={all_routes.newdashboard} className="logo logo-white">
+                    <Link to={isCashier ? all_routes.pos : all_routes.newdashboard} className="logo logo-white">
                         <ImageWithBasePath src="assets/img/logo-white.png" alt="Img" />
                     </Link>
-                    <Link to={all_routes.newdashboard} className="logo-small">
+                    <Link to={isCashier ? all_routes.pos : all_routes.newdashboard} className="logo-small">
                         <ImageWithBasePath src="assets/img/logo-small.png" alt="Img" />
                     </Link>
                 </div>
@@ -148,6 +151,7 @@ const PosHeader = () => {
                         </span>
                     </li>
                     {/* /Search */}
+                    {!isCashier && (
                     <li className="nav-item pos-nav">
                         <Link
                             to={all_routes.newdashboard}
@@ -157,6 +161,7 @@ const PosHeader = () => {
                             Dashboard
                         </Link>
                     </li>
+                    )}
 
                     <li className="nav-item nav-item-box">
                         <Link
@@ -351,11 +356,13 @@ const PosHeader = () => {
                 onClose={() => setShowRegisterModal(false)}
             />
 
-            {/* Thermal Receipt 58mm / 80mm Modal */}
-            <ThermalReceiptModal
-                saleData={lastSale}
-                onClose={() => setShowReceiptModal(false)}
-            />
+            {/* Printable POS Invoice / Receipt Modal */}
+            {showReceiptModal && (
+                <ThermalReceiptModal
+                    saleData={lastSale}
+                    onClose={() => setShowReceiptModal(false)}
+                />
+            )}
 
             {/* Clothing Size / Color Exchange Modal */}
             <ClothingExchangeModal

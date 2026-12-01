@@ -1,22 +1,29 @@
-import React from 'react'
-import { Link } from 'react-router-dom'
+import React from "react";
 
-const CommonFooter = () => {
-    return (
-        <div>
-            <div className="footer d-sm-flex align-items-center justify-content-between border-top bg-white p-3">
-                <p className="mb-0">2014 - 2025 © DreamsPOS. All Right Reserved</p>
-                <p>
-                    Designed &amp; Developed by{" "}
-                    <Link to="#" className="text-primary">
-                        Dreams
-                    </Link>
-                </p>
-            </div>
+const CommonFooter = ({ isGlobalLayout = false }) => {
+  // Rendered once from the shared authenticated HeaderLayouts shell to prevent duplicate footers
+  if (!isGlobalLayout) {
+    return null;
+  }
 
+  return (
+    <footer className="footer d-flex flex-column flex-sm-row align-items-center justify-content-between gap-2 border-top bg-white px-4 py-3">
+      <p className="mb-0">
+        © 2026 Blank Slate Technology Pvt. Ltd. All rights reserved.
+      </p>
+      <p className="mb-0">
+        Designed &amp; Developed by{" "}
+        <a
+          href="https://blankslatetechnology.com/"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="text-primary fw-medium"
+        >
+          Blank Slate Technology
+        </a>
+      </p>
+    </footer>
+  );
+};
 
-        </div>
-    )
-}
-
-export default CommonFooter
+export default CommonFooter;

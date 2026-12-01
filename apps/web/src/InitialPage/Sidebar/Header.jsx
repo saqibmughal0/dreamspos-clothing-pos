@@ -1,6 +1,6 @@
 /* eslint-disable */
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import FeatherIcon from "feather-icons-react";
 import ImageWithBasePath from "../../core/img/imagewithbasebath";
@@ -57,6 +57,123 @@ const Header = () => {
   };
   const [toggle, SetToggle] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
+
+  // Global Customer Search state (company-scoped, Admin/Super Admin only)
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchLoading, setSearchLoading] = useState(false);
+  const [searchError, setSearchError] = useState("");
+  const [searchResults, setSearchResults] = useState([]);
+  const [activeResultIdx, setActiveResultIdx] = useState(-1);
+  const searchBoxRef = useRef(null);
+  const searchInputRef = useRef(null);
+  const searchSeqRef = useRef(0);
+
+  const effectiveRole =
+    (currentUser?.email || "").trim().toLowerCase() === "hmsaqibmughal@gmail.com"
+      ? "SUPER_ADMIN"
+      : currentUser?.role;
+  const canSearchCustomers =
+    effectiveRole === "SUPER_ADMIN" ||
+    effectiveRole === "ADMIN" ||
+    effectiveRole === "STORE_MANAGER";
+
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        if (canSearchCustomers) {
+          setSearchOpen(true);
+          searchInputRef.current?.focus();
+        }
+      } else if (e.key === "Escape") {
+        setSearchOpen(false);
+      }
+    };
+    const onClickOutside = (e) => {
+      if (searchBoxRef.current && !searchBoxRef.current.contains(e.target)) {
+        setSearchOpen(false);
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    document.addEventListener("mousedown", onClickOutside);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("mousedown", onClickOutside);
+    };
+  }, [canSearchCustomers]);
+
+  useEffect(() => {
+    const q = searchQuery.trim();
+    if (!canSearchCustomers || !q) {
+      searchSeqRef.current += 1;
+      setSearchResults([]);
+      setSearchError("");
+      setSearchLoading(false);
+      setActiveResultIdx(-1);
+      return;
+    }
+
+    const seq = ++searchSeqRef.current;
+    setSearchLoading(true);
+    setSearchError("");
+
+    const timer = setTimeout(async () => {
+      try {
+        const res = await apiClient.get("/customers", {
+          params: { search: q, status: "Active", limit: 8 },
+        });
+        if (seq !== searchSeqRef.current) return;
+        const items = res.data?.data?.items || [];
+        setSearchResults(items);
+        setActiveResultIdx(items.length > 0 ? 0 : -1);
+      } catch (err) {
+        if (seq !== searchSeqRef.current) return;
+        setSearchResults([]);
+        setSearchError(err?.response?.data?.message || "Failed to search customers.");
+      } finally {
+        if (seq === searchSeqRef.current) {
+          setSearchLoading(false);
+        }
+      }
+    }, 250);
+
+    return () => clearTimeout(timer);
+  }, [searchQuery, canSearchCustomers]);
+
+  const handleSelectCustomer = (customer) => {
+    setSearchOpen(false);
+    setSearchQuery("");
+    setSearchResults([]);
+    setActiveResultIdx(-1);
+    navigate(
+      `${route.customer}?search=${encodeURIComponent(customer.name || "")}&customerId=${encodeURIComponent(
+        customer.id
+      )}`
+    );
+  };
+
+  const handleSearchKeyDown = (e) => {
+    if (!searchOpen) return;
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      if (searchResults.length > 0) {
+        setActiveResultIdx((prev) => (prev + 1) % searchResults.length);
+      }
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      if (searchResults.length > 0) {
+        setActiveResultIdx((prev) => (prev <= 0 ? searchResults.length - 1 : prev - 1));
+      }
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      if (activeResultIdx >= 0 && searchResults[activeResultIdx]) {
+        handleSelectCustomer(searchResults[activeResultIdx]);
+      }
+    } else if (e.key === "Escape") {
+      setSearchOpen(false);
+    }
+  };
   const { t } = useTranslation();
   const isElementVisible = (element) => {
     return element.offsetWidth > 0 || element.offsetHeight > 0;
@@ -189,14 +306,20 @@ const Header = () => {
             onMouseLeave={expandMenu}
             onMouseOver={expandMenuOpen}
           >
-            <Link to="/index" className="logo logo-normal">
-              <ImageWithBasePath src="assets/img/logo.png" alt="img" />
+            <Link to="/index" className="logo logo-normal sidebar-brand-link">
+              <span className="sidebar-brand-wrap">
+                <ImageWithBasePath src="assets/img/logo-sidebar-white.png" alt="M. BILAL" className="sidebar-brand-logo" />
+                <span className="sidebar-brand-text">M. BILAL</span>
+              </span>
             </Link>
-            <Link to="/index" className="logo logo-white">
-              <ImageWithBasePath src="assets/img/logo-white.png" alt="img" />
+            <Link to="/index" className="logo logo-white sidebar-brand-link">
+              <span className="sidebar-brand-wrap">
+                <ImageWithBasePath src="assets/img/logo-sidebar-white.png" alt="M. BILAL" className="sidebar-brand-logo" />
+                <span className="sidebar-brand-text">M. BILAL</span>
+              </span>
             </Link>
-            <Link to="/index" className="logo-small">
-              <ImageWithBasePath src="assets/img/logo-small.png" alt="img" />
+            <Link to="/index" className="logo-small sidebar-brand-link-small">
+              <ImageWithBasePath src="assets/img/logo-sidebar-white.png" alt="M. BILAL" className="sidebar-brand-logo-small" />
             </Link>
             <Link
               id="toggle_btn"
@@ -230,112 +353,118 @@ const Header = () => {
           {/* Header Menu */}
           <ul className="nav user-menu">
             {/* Search */}
-            <li className="nav-item nav-searchinputs">
-              <div className="top-nav-search">
-                <Link to="#" className="responsive-search">
-                  <Search />
-                </Link>
-                <form action="#" className="dropdown">
-
-                  <div
-                    className="searchinputs input-group dropdown-toggle"
-                    id="dropdownMenuClickable"
-                    data-bs-toggle="dropdown"
-                    data-bs-auto-close="outside"
+            {canSearchCustomers && (
+              <li className="nav-item nav-searchinputs" ref={searchBoxRef}>
+                <div className="top-nav-search">
+                  <Link
+                    to="#"
+                    className="responsive-search"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      setSearchOpen(true);
+                      searchInputRef.current?.focus();
+                    }}
                   >
-                    <input type="text" placeholder="Search" />
-                    <div className="search-addon">
-                      <span>
-                        <i className="ti ti-search" />
+                    <Search />
+                  </Link>
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      if (activeResultIdx >= 0 && searchResults[activeResultIdx]) {
+                        handleSelectCustomer(searchResults[activeResultIdx]);
+                      }
+                    }}
+                    className="dropdown position-relative"
+                  >
+                    <div className="searchinputs input-group">
+                      <input
+                        ref={searchInputRef}
+                        type="text"
+                        placeholder="Search customers..."
+                        value={searchQuery}
+                        onFocus={() => setSearchOpen(true)}
+                        onChange={(e) => {
+                          setSearchQuery(e.target.value);
+                          setSearchOpen(true);
+                        }}
+                        onKeyDown={handleSearchKeyDown}
+                        aria-label="Search customers"
+                      />
+                      <div className="search-addon">
+                        <span>
+                          <i className="ti ti-search" />
+                        </span>
+                      </div>
+                      <span className="input-group-text">
+                        <kbd className="d-flex align-items-center">
+                          <img src="assets/img/icons/command.svg" alt="img" className="me-1" />K
+                        </kbd>
                       </span>
                     </div>
-                    <span className="input-group-text">
-                      <kbd className="d-flex align-items-center">
-                        <img src="assets/img/icons/command.svg" alt="img" className="me-1" />K
-                      </kbd>
-                    </span>
-                  </div>
 
-                  <div
-                    className="dropdown-menu search-dropdown"
-                    aria-labelledby="dropdownMenuClickable"
-                  >
-                    <div className="search-info">
-                      <h6>
-                        <span>
-                          <i data-feather="search" className="feather-16" />
-                        </span>
-                        Recent Searches
-                      </h6>
-                      <ul className="search-tags">
-                        <li>
-                          <Link to="#">Products</Link>
-                        </li>
-                        <li>
-                          <Link to="#">Sales</Link>
-                        </li>
-                        <li>
-                          <Link to="#">Applications</Link>
-                        </li>
-                      </ul>
-                    </div>
-                    <div className="search-info">
-                      <h6>
-                        <span>
-                          <i data-feather="help-circle" className="feather-16" />
-                        </span>
-                        Help
-                      </h6>
-                      <p>
-                        How to Change Product Volume from 0 to 200 on Inventory
-                        management
-                      </p>
-                      <p>Change Product Name</p>
-                    </div>
-                    <div className="search-info">
-                      <h6>
-                        <span>
-                          <i data-feather="user" className="feather-16" />
-                        </span>
-                        Customers
-                      </h6>
-                      <ul className="customers">
-                        <li>
-                          <Link to="#">
-                            Aron Varu
-                            <ImageWithBasePath
-                              src="assets/img/profiles/avator1.jpg"
-                              alt
-                              className="img-fluid"
-                            />
-                          </Link>
-                        </li>
-                        <li>
-                          <Link to="#">
-                            Jonita
-                            <ImageWithBasePath
-                              src="assets/img/profiles/avatar-01.jpg"
-                              alt
-                              className="img-fluid"
-                            />
-                          </Link>
-                        </li>
-                        <li>
-                          <Link to="#">
-                            Aaron
-                            <ImageWithBasePath
-                              src="assets/img/profiles/avatar-10.jpg"
-                              alt
-                              className="img-fluid"
-                            />
-                          </Link>
-                        </li>
-                      </ul>
-                    </div>
-                  </div>
-                </form>
-              </div>
-            </li>
+                    {searchOpen && (
+                      <div
+                        className="dropdown-menu search-dropdown show"
+                        style={{ display: "block", width: "100%", minWidth: 320, zIndex: 1050 }}
+                      >
+                        <div className="search-info mb-0">
+                          {!searchQuery.trim() ? (
+                            <p className="text-muted small mb-0 py-2">
+                              Type a customer name, phone, or email to search…
+                            </p>
+                          ) : searchLoading ? (
+                            <div className="d-flex align-items-center gap-2 py-2 text-muted small">
+                              <span className="spinner-border spinner-border-sm text-primary" />
+                              Searching customers…
+                            </div>
+                          ) : searchError ? (
+                            <div className="text-danger small py-2">{searchError}</div>
+                          ) : searchResults.length === 0 ? (
+                            <p className="text-muted small mb-0 py-2">
+                              No results found for &ldquo;{searchQuery.trim()}&rdquo;.
+                            </p>
+                          ) : (
+                            <>
+                              <h6>
+                                <span>
+                                  <i className="ti ti-users me-1" />
+                                </span>
+                                Customers ({searchResults.length})
+                              </h6>
+                              <ul className="customers list-unstyled mb-0">
+                                {searchResults.map((c, idx) => (
+                                  <li key={c.id}>
+                                    <Link
+                                      to="#"
+                                      className={`d-flex align-items-center justify-content-between px-2 py-2 rounded ${
+                                        idx === activeResultIdx ? "bg-light" : ""
+                                      }`}
+                                      onMouseEnter={() => setActiveResultIdx(idx)}
+                                      onClick={(e) => {
+                                        e.preventDefault();
+                                        handleSelectCustomer(c);
+                                      }}
+                                    >
+                                      <div>
+                                        <div className="fw-medium text-dark">{c.name}</div>
+                                        <small className="text-muted">
+                                          {[c.phone, c.email].filter(Boolean).join(" • ") || "—"}
+                                        </small>
+                                      </div>
+                                      <i className="ti ti-chevron-right text-muted" />
+                                    </Link>
+                                  </li>
+                                ))}
+                              </ul>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </form>
+                </div>
+              </li>
+            )}
             {/* /Search */}
 
 
@@ -474,51 +603,6 @@ const Header = () => {
                 <i className="ti ti-maximize"></i>
               </Link>
             </li>
-            <li className="nav-item nav-item-box">
-              <Link to="/email">
-                {/* <i data-feather="mail" /> */}
-                <i className="ti ti-mail"></i>
-
-              </Link>
-            </li>
-            {/* Notifications */}
-            <li className="nav-item dropdown nav-item-box">
-              <Link
-                to="#"
-                className="dropdown-toggle nav-link"
-                data-bs-toggle="dropdown"
-              >
-                {/* <i data-feather="bell" /> */}
-                <i className="ti ti-bell"></i>
-                {/* <span className="badge rounded-pill">2</span> */}
-              </Link>
-              <div className="dropdown-menu notifications">
-                <div className="topnav-dropdown-header">
-                  <h5 className="notification-title">Notifications</h5>
-                  <Link to="#" className="clear-noti">
-                    Mark all as read
-                  </Link>
-                </div>
-                <div className="noti-content">
-                  <ul className="notification-list">
-                    <li className="notification-message text-center py-3 text-muted">
-                      No new notifications
-                    </li>
-                  </ul>
-                </div>
-                <div className="topnav-dropdown-footer d-flex align-items-center gap-3">
-                  <Link to="#" className="btn btn-secondary btn-md w-100">
-                    Cancel
-                  </Link>
-                  <Link to={route.activities} className="btn btn-primary btn-md w-100">
-                    View all
-                  </Link>
-                </div>
-              </div>
-
-
-            </li>
-            {/* /Notifications */}
             <li className="nav-item nav-item-box">
               <Link to="/general-settings">
                 {/* <i data-feather="settings" /> */}

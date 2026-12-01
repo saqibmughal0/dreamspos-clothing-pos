@@ -1,7 +1,16 @@
 import { prisma } from "@dreamspos/database";
-import { PosCheckoutInput } from "@dreamspos/shared";
+import { PosCheckoutInput, UserRole } from "@dreamspos/shared";
+import Decimal from "decimal.js";
 import { addMoney, subMoney, mulMoney, roundMoney } from "../../utils/decimal";
 import { AppError, BadRequestError, ForbiddenError, NotFoundError } from "../../utils/errors";
+
+export interface PosSummaryScope {
+  companyId: string;
+  userId: string;
+  role: UserRole;
+  userStoreId?: string | null;
+  requestedStoreId?: string | null;
+}
 
 export interface RegisterHistoryFilters {
   startDate?: string;
@@ -112,9 +121,10 @@ function computeSessionReconciliation(session: any, cashRefundsTotal = 0) {
 }
 
 /**
- * Returns start/end UTC timestamps for "today" in the configured business timezone (default Asia/Karachi).
+ * Returns start/end UTC timestamps and YYYY-MM-DD business date for "today"
+ * in the configured business timezone (default Asia/Karachi), independent of host OS timezone.
  */
-function getTodayBoundsForTimezone(timezone = "Asia/Karachi"): { start: Date; end: Date } {
+function getTodayBoundsForTimezone(timezone = "Asia/Karachi"): { start: Date; end: Date; businessDate: string } {
   try {
     const now = new Date();
     const parts = new Intl.DateTimeFormat("en-CA", {
@@ -127,20 +137,38 @@ function getTodayBoundsForTimezone(timezone = "Asia/Karachi"): { start: Date; en
     const year = Number(parts.find((p) => p.type === "year")?.value);
     const month = Number(parts.find((p) => p.type === "month")?.value);
     const day = Number(parts.find((p) => p.type === "day")?.value);
+    const businessDate = `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
 
-    // Compute timezone offset at noon UTC on that date
+    // Compute timezone offset at noon UTC on businessDate independent of host OS timezone
     const utcNoon = new Date(Date.UTC(year, month - 1, day, 12, 0, 0));
-    const tzDate = new Date(utcNoon.toLocaleString("en-US", { timeZone: timezone }));
-    const offsetMs = tzDate.getTime() - utcNoon.getTime();
+    const tzParts = new Intl.DateTimeFormat("en-US", {
+      timeZone: timezone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: false,
+    }).formatToParts(utcNoon);
+    const tzYear = Number(tzParts.find((p) => p.type === "year")?.value);
+    const tzMonth = Number(tzParts.find((p) => p.type === "month")?.value);
+    const tzDay = Number(tzParts.find((p) => p.type === "day")?.value);
+    const tzHour = Number(tzParts.find((p) => p.type === "hour")?.value) % 24;
+    const tzMin = Number(tzParts.find((p) => p.type === "minute")?.value);
+    const tzSec = Number(tzParts.find((p) => p.type === "second")?.value);
+
+    const tzAsUtcMs = Date.UTC(tzYear, tzMonth - 1, tzDay, tzHour, tzMin, tzSec);
+    const offsetMs = tzAsUtcMs - utcNoon.getTime();
 
     const start = new Date(Date.UTC(year, month - 1, day, 0, 0, 0, 0) - offsetMs);
     const end = new Date(Date.UTC(year, month - 1, day, 23, 59, 59, 999) - offsetMs);
-    return { start, end };
+    return { start, end, businessDate };
   } catch {
     const now = new Date();
     const start = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
     const end = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
-    return { start, end };
+    return { start, end, businessDate: now.toISOString().slice(0, 10) };
   }
 }
 
@@ -186,9 +214,27 @@ export class PosService {
           ? activeSession.register.storeId
           : input.storeId;
 
+      // Normalize Walk-in Customer (null) vs registered customer (must exist in authenticated company)
+      const normalizedCustomerId = input.customerId || null;
+      if (normalizedCustomerId) {
+        const existingCustomer = await tx.customer.findFirst({
+          where: { id: normalizedCustomerId, companyId },
+          select: { id: true },
+        });
+        if (!existingCustomer) {
+          throw new BadRequestError("Selected customer was not found for your company.");
+        }
+      }
+
       // 1. Calculate line totals, subtotal and tax with consistent decimal rounding
       let subtotal = 0;
       let totalTax = 0;
+
+      // Resolve primary warehouse once per checkout (company-scoped)
+      const warehouse = await tx.warehouse.findFirst({
+        where: { companyId },
+        orderBy: { createdAt: "asc" },
+      });
 
       for (const item of input.items as any[]) {
         const itemLineTotal = mulMoney(item.quantity, item.unitPrice);
@@ -199,59 +245,93 @@ export class PosService {
         const cleanTax = rawTax > 0 ? roundMoney(rawTax) : 0;
         totalTax = addMoney(totalTax, cleanTax);
 
-        // Check stock availability in store warehouse
-        const warehouse = await tx.warehouse.findFirst({ where: { companyId } });
-
-        // If variant specified (clothing size/color), deduct variant stock
-        if (item.variantId) {
-          const variant = await tx.productVariant.findUnique({
-            where: { id: item.variantId },
-          });
-
-          if (!variant || Number(variant.stockQty) < item.quantity) {
-            throw new BadRequestError(
-              `Insufficient stock for variant "${item.color || ""} - ${item.size || ""}". Available: ${variant ? Number(variant.stockQty) : 0}, Requested: ${item.quantity}`
-            );
-          }
-
-          await tx.productVariant.update({
-            where: { id: item.variantId },
-            data: { stockQty: { decrement: item.quantity } },
-          });
+        // Verify product belongs to the authenticated company
+        const product = await tx.product.findFirst({
+          where: { id: item.productId, companyId, isActive: true },
+          select: { id: true, name: true },
+        });
+        if (!product) {
+          throw new BadRequestError("One or more products in the cart are unavailable for your company.");
         }
 
-        if (warehouse) {
-          const balance = await tx.stockBalance.findUnique({
+        if (item.variantId) {
+          // Variant products: ProductVariant.stockQty is the authoritative per-variant sellable stock.
+          // Atomic conditional decrement prevents concurrent overselling and negative inventory.
+          const decremented = await tx.productVariant.updateMany({
             where: {
-              productId_warehouseId: {
-                productId: item.productId,
-                warehouseId: warehouse.id,
-              },
+              id: item.variantId,
+              productId: item.productId,
+              product: { companyId },
+              isActive: true,
+              stockQty: { gte: item.quantity },
             },
+            data: { stockQty: { decrement: item.quantity } },
           });
 
-          const currentQty = balance ? Number(balance.quantity) : 0;
-          if (currentQty < item.quantity) {
-            const product = await tx.product.findUnique({ where: { id: item.productId } });
+          if (decremented.count === 0) {
+            const variant = await tx.productVariant.findFirst({
+              where: { id: item.variantId, productId: item.productId, product: { companyId } },
+              select: { stockQty: true, color: true, size: true },
+            });
             throw new BadRequestError(
-              `Insufficient stock for product "${product?.name || item.productId}". Available: ${currentQty}, Requested: ${item.quantity}`
+              `Insufficient stock for variant "${item.color || variant?.color || ""} - ${item.size || variant?.size || ""}". Available: ${variant ? Number(variant.stockQty) : 0}, Requested: ${item.quantity}`
             );
           }
 
-          // Deduct main warehouse stock
-          await tx.stockBalance.update({
-            where: {
-              productId_warehouseId: {
+          // Keep warehouse StockBalance synchronized when a matching balance row exists (without going negative)
+          if (warehouse) {
+            await tx.stockBalance.updateMany({
+              where: {
                 productId: item.productId,
                 warehouseId: warehouse.id,
+                quantity: { gte: item.quantity },
               },
+              data: { quantity: { decrement: item.quantity } },
+            });
+
+            await tx.stockMovement.create({
+              data: {
+                productId: item.productId,
+                warehouseId: warehouse.id,
+                type: "SALE",
+                quantity: item.quantity,
+                referenceType: "POS_SALE",
+              },
+            });
+          }
+        } else {
+          // Non-variant products: warehouse StockBalance is the authoritative sellable stock.
+          if (!warehouse) {
+            throw new BadRequestError(
+              `Insufficient stock for product "${product.name}". Available: 0, Requested: ${item.quantity}`
+            );
+          }
+
+          const decrementedBalance = await tx.stockBalance.updateMany({
+            where: {
+              productId: item.productId,
+              warehouseId: warehouse.id,
+              quantity: { gte: item.quantity },
             },
-            data: {
-              quantity: { decrement: item.quantity },
-            },
+            data: { quantity: { decrement: item.quantity } },
           });
 
-          // Record stock movement
+          if (decrementedBalance.count === 0) {
+            const balance = await tx.stockBalance.findUnique({
+              where: {
+                productId_warehouseId: {
+                  productId: item.productId,
+                  warehouseId: warehouse.id,
+                },
+              },
+              select: { quantity: true },
+            });
+            const currentQty = balance ? Number(balance.quantity) : 0;
+            throw new BadRequestError(
+              `Insufficient stock for product "${product.name}". Available: ${currentQty}, Requested: ${item.quantity}`
+            );
+          }
+
           await tx.stockMovement.create({
             data: {
               productId: item.productId,
@@ -271,6 +351,18 @@ export class PosService {
 
       // Calculate total paid across split or single tenders
       const totalPaid = input.payments.reduce((sum, p) => addMoney(sum, p.amount), 0);
+      const hasOnlyCashPayment =
+        input.payments.length > 0 && input.payments.every((p) => p.method === "CASH");
+      if (hasOnlyCashPayment && totalPaid < finalTotal) {
+        throw new BadRequestError(
+          "Insufficient cash tendered. Cash payment must cover the total payable amount."
+        );
+      }
+      if (!normalizedCustomerId && totalPaid < finalTotal) {
+        throw new BadRequestError(
+          "Walk-in customer payment is insufficient to cover the total payable amount."
+        );
+      }
       const dueAmount = roundMoney(Math.max(0, subMoney(finalTotal, totalPaid)));
 
       // Generate invoice number using company configured prefix (defaults to "INV-")
@@ -303,7 +395,7 @@ export class PosService {
           companyId,
           storeId: resolvedStoreId,
           registerSessionId: activeSession.id,
-          customerId: input.customerId,
+          customerId: normalizedCustomerId,
           cashierId,
           invoiceNumber,
           channel: input.channel,
@@ -342,6 +434,7 @@ export class PosService {
           items: { include: { product: true, variant: true } },
           payments: true,
           customer: true,
+          cashier: { select: { id: true, name: true, email: true } },
         },
       });
 
@@ -349,9 +442,15 @@ export class PosService {
         saleId: sale.id,
         invoiceNumber: sale.invoiceNumber,
         registerSessionId: activeSession.id,
+        cashierName: sale.cashier?.name || sale.cashier?.email || "",
+        customerName: sale.customer?.name || "Walk-in Customer",
+        customerPhone: sale.customer?.phone || "",
+        customerAddress: sale.customer?.address || "",
+        notes: sale.notes || "",
         subtotal: Number(sale.subtotal),
         discountAmount: Number(sale.discountAmount),
         taxAmount: Number(sale.taxAmount),
+        shippingFee: Number(sale.shippingFee),
         totalAmount: Number(sale.totalAmount),
         paidAmount: Number(sale.paidAmount),
         dueAmount: Number(sale.dueAmount),
@@ -801,10 +900,18 @@ export class PosService {
       invoiceNumber: sale.invoiceNumber,
       date: sale.createdAt.toLocaleDateString(),
       time: sale.createdAt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+      createdAt: sale.createdAt.toISOString(),
       cashier: sale.cashier.name,
+      cashierName: sale.cashier.name,
       customer: sale.customer?.name || "Walk-in Customer",
+      customerName: sale.customer?.name || "Walk-in Customer",
+      customerPhone: sale.customer?.phone || "",
+      customerAddress: sale.customer?.address || "",
+      notes: sale.notes || "",
       items: sale.items.map((i) => ({
-        name: i.variant ? `${i.product.name} (${i.color} / ${i.size})` : i.product.name,
+        name: i.product.name,
+        size: i.size || i.variant?.size || null,
+        color: i.color || i.variant?.color || null,
         sku: i.variant ? i.variant.sku : i.product.sku,
         quantity: Number(i.quantity),
         unitPrice: Number(i.unitPrice),
@@ -813,6 +920,7 @@ export class PosService {
       subtotal: Number(sale.subtotal),
       discountAmount: Number(sale.discountAmount),
       taxAmount: Number(sale.taxAmount),
+      shippingFee: Number(sale.shippingFee),
       totalAmount: Number(sale.totalAmount),
       paidAmount: Number(sale.paidAmount),
       dueAmount: Number(sale.dueAmount),
@@ -820,6 +928,532 @@ export class PosService {
         method: p.method,
         amount: Number(p.amount),
       })),
+    };
+  }
+
+  /**
+   * Resolves business timezone, currency settings, and authorized store filter for POS summary endpoints.
+   * Store Managers and Cashiers with an assigned store are strictly restricted to their own store.
+   */
+  private async resolveSummaryContext(scope: PosSummaryScope) {
+    const isAdmin = scope.role === UserRole.SUPER_ADMIN || scope.role === UserRole.ADMIN;
+
+    let effectiveStoreId: string | null = null;
+    if (isAdmin) {
+      if (scope.requestedStoreId) {
+        const store = await prisma.store.findFirst({
+          where: { id: scope.requestedStoreId, companyId: scope.companyId },
+          select: { id: true, name: true },
+        });
+        if (!store) {
+          throw new ForbiddenError("Requested store does not belong to your company.");
+        }
+        effectiveStoreId = store.id;
+      }
+    } else if (scope.userStoreId) {
+      if (scope.requestedStoreId && scope.requestedStoreId !== scope.userStoreId) {
+        throw new ForbiddenError("You are not authorized to view financial summaries for another store.");
+      }
+      effectiveStoreId = scope.userStoreId;
+    }
+
+    let timezone = "Asia/Karachi";
+    let currency = { code: "PKR", symbol: "Rs", position: "PREFIX" };
+
+    const settings = await prisma.setting.findMany({
+      where: { companyId: scope.companyId, group: "BUSINESS", key: { in: ["localization", "currency"] } },
+    });
+    for (const rec of settings) {
+      try {
+        const parsed = JSON.parse(rec.value);
+        if (rec.key === "localization" && parsed?.timezone) {
+          timezone = String(parsed.timezone);
+        }
+        if (rec.key === "currency" && parsed?.symbol) {
+          currency = {
+            code: String(parsed.code || "PKR"),
+            symbol: String(parsed.symbol || "Rs"),
+            position: String(parsed.position || "PREFIX"),
+          };
+        }
+      } catch {
+        // fallback to defaults
+      }
+    }
+
+    const { start, end, businessDate } = getTodayBoundsForTimezone(timezone);
+    return { timezone, currency, start, end, businessDate, effectiveStoreId };
+  }
+
+  /**
+   * GET /api/pos/today-sales-summary
+   * Accurate, company & store-scoped real-time summary of today's POS sales, payment tenders,
+   * returns/refunds, expenses, and net daily cash movement (excluding opening register cash).
+   */
+  async getTodaySalesSummary(scope: PosSummaryScope) {
+    const { timezone, currency, start, end, businessDate, effectiveStoreId } =
+      await this.resolveSummaryContext(scope);
+
+    const saleWhere: any = {
+      companyId: scope.companyId,
+      status: "COMPLETED",
+      createdAt: { gte: start, lte: end },
+      ...(effectiveStoreId ? { storeId: effectiveStoreId } : {}),
+    };
+
+    const returnWhere: any = {
+      companyId: scope.companyId,
+      status: "COMPLETED",
+      createdAt: { gte: start, lte: end },
+      ...(effectiveStoreId ? { storeId: effectiveStoreId } : {}),
+    };
+
+    const expenseWhere: any = {
+      companyId: scope.companyId,
+      date: { gte: start, lte: end },
+    };
+
+    const [sales, salesReturns, expenses] = await Promise.all([
+      prisma.sale.findMany({
+        where: saleWhere,
+        select: {
+          id: true,
+          totalAmount: true,
+          dueAmount: true,
+          payments: {
+            select: {
+              method: true,
+              amount: true,
+            },
+          },
+        },
+      }),
+      prisma.salesReturn.findMany({
+        where: returnWhere,
+        select: {
+          refundAmount: true,
+          refundMethod: true,
+        },
+      }),
+      prisma.expense.findMany({
+        where: expenseWhere,
+        select: {
+          amount: true,
+          taxAmount: true,
+          paymentMethod: true,
+        },
+      }),
+    ]);
+
+    let totalSaleAmount = new Decimal(0);
+    let cashPayments = new Decimal(0);
+    let cardPayments = new Decimal(0);
+    let bankTransferPayments = new Decimal(0);
+    let giftCardPayments = new Decimal(0);
+    let pointsPayments = new Decimal(0);
+    let otherPayments = new Decimal(0);
+    let payLaterAmount = new Decimal(0);
+
+    for (const sale of sales) {
+      const saleTotal = new Decimal(sale.totalAmount.toString());
+      const due = new Decimal(sale.dueAmount.toString());
+      totalSaleAmount = totalSaleAmount.plus(saleTotal);
+      payLaterAmount = payLaterAmount.plus(due);
+
+      let saleCashTendered = new Decimal(0);
+      let saleTotalTendered = new Decimal(0);
+
+      for (const p of sale.payments) {
+        const amt = new Decimal(p.amount.toString());
+        saleTotalTendered = saleTotalTendered.plus(amt);
+        const method = String(p.method || "").toUpperCase();
+        if (method === "CASH") {
+          saleCashTendered = saleCashTendered.plus(amt);
+        } else if (method === "CARD") {
+          cardPayments = cardPayments.plus(amt);
+        } else if (method === "BANK_TRANSFER") {
+          bankTransferPayments = bankTransferPayments.plus(amt);
+        } else if (method === "GIFT_CARD") {
+          giftCardPayments = giftCardPayments.plus(amt);
+        } else if (method === "POINTS") {
+          pointsPayments = pointsPayments.plus(amt);
+        } else if (method !== "SPLIT") {
+          otherPayments = otherPayments.plus(amt);
+        }
+      }
+
+      // Subtract change given back to customer so cash payments reflect net cash retained (no double-counting)
+      const changeGiven = Decimal.max(0, saleTotalTendered.minus(saleTotal));
+      const netCashForSale = Decimal.max(0, saleCashTendered.minus(changeGiven));
+      cashPayments = cashPayments.plus(netCashForSale);
+    }
+
+    const totalPaymentsReceived = cashPayments
+      .plus(cardPayments)
+      .plus(bankTransferPayments)
+      .plus(giftCardPayments)
+      .plus(pointsPayments)
+      .plus(otherPayments);
+
+    let totalSalesReturns = new Decimal(0);
+    let cashRefunds = new Decimal(0);
+    let nonCashRefunds = new Decimal(0);
+
+    for (const ret of salesReturns) {
+      const amt = new Decimal(ret.refundAmount.toString());
+      totalSalesReturns = totalSalesReturns.plus(amt);
+      if (String(ret.refundMethod || "").toUpperCase() === "CASH") {
+        cashRefunds = cashRefunds.plus(amt);
+      } else {
+        nonCashRefunds = nonCashRefunds.plus(amt);
+      }
+    }
+
+    let totalExpenses = new Decimal(0);
+    let cashExpenses = new Decimal(0);
+
+    for (const exp of expenses) {
+      const expTotal = new Decimal(exp.amount.toString()).plus(new Decimal(exp.taxAmount.toString()));
+      totalExpenses = totalExpenses.plus(expTotal);
+      if (String(exp.paymentMethod || "").toUpperCase() === "CASH") {
+        cashExpenses = cashExpenses.plus(expTotal);
+      }
+    }
+
+    const netSalesAmount = totalSaleAmount.minus(totalSalesReturns);
+    // Net daily cash movement from operations (strictly excludes opening register float)
+    const totalCash = cashPayments.minus(cashRefunds).minus(cashExpenses);
+
+    const toNum = (d: Decimal) => d.toDecimalPlaces(2).toNumber();
+
+    return {
+      businessDate,
+      timezone,
+      rangeStart: start.toISOString(),
+      rangeEnd: end.toISOString(),
+      storeId: effectiveStoreId,
+      currency,
+      counts: {
+        sales: sales.length,
+        returns: salesReturns.length,
+        expenses: expenses.length,
+      },
+      hasTransactions: sales.length > 0 || salesReturns.length > 0 || expenses.length > 0,
+      metrics: {
+        totalSaleAmount: toNum(totalSaleAmount),
+        netSalesAmount: toNum(netSalesAmount),
+        cashPayments: toNum(cashPayments),
+        cardPayments: toNum(cardPayments),
+        bankTransferPayments: toNum(bankTransferPayments),
+        chequePayments: null,
+        depositPayments: null,
+        pointsPayments: toNum(pointsPayments),
+        giftCardPayments: toNum(giftCardPayments),
+        scanAndPayPayments: null,
+        otherPayments: toNum(otherPayments),
+        payLaterAmount: toNum(payLaterAmount),
+        totalPaymentsReceived: toNum(totalPaymentsReceived),
+        totalSalesReturns: toNum(totalSalesReturns),
+        cashRefunds: toNum(cashRefunds),
+        nonCashRefunds: toNum(nonCashRefunds),
+        totalExpenses: toNum(totalExpenses),
+        cashExpenses: toNum(cashExpenses),
+        totalCash: toNum(totalCash),
+      },
+      supported: {
+        chequePayments: false,
+        depositPayments: false,
+        scanAndPayPayments: false,
+      },
+      notes: {
+        totalCashDefinition:
+          "Net daily cash movement (Cash Payments − Cash Refunds − Cash Expenses). Opening register float is excluded from revenue and cash movement.",
+      },
+    };
+  }
+
+  /**
+   * GET /api/pos/today-profit-summary
+   * Accurate, company & store-scoped real-time summary of today's revenue, COGS, gross profit,
+   * operating expenses, stock adjustments, and net profit using exact decimal arithmetic.
+   */
+  async getTodayProfitSummary(scope: PosSummaryScope) {
+    const { timezone, currency, start, end, businessDate, effectiveStoreId } =
+      await this.resolveSummaryContext(scope);
+
+    const saleWhere: any = {
+      companyId: scope.companyId,
+      status: "COMPLETED",
+      createdAt: { gte: start, lte: end },
+      ...(effectiveStoreId ? { storeId: effectiveStoreId } : {}),
+    };
+
+    const returnWhere: any = {
+      companyId: scope.companyId,
+      status: "COMPLETED",
+      createdAt: { gte: start, lte: end },
+      ...(effectiveStoreId ? { storeId: effectiveStoreId } : {}),
+    };
+
+    const expenseWhere: any = {
+      companyId: scope.companyId,
+      date: { gte: start, lte: end },
+    };
+
+    const adjustmentWhere: any = {
+      companyId: scope.companyId,
+      status: "COMPLETED",
+      createdAt: { gte: start, lte: end },
+    };
+
+    const [sales, salesReturns, expenses, stockAdjustments, activeProducts] = await Promise.all([
+      prisma.sale.findMany({
+        where: saleWhere,
+        select: {
+          id: true,
+          subtotal: true,
+          discountAmount: true,
+          taxAmount: true,
+          shippingFee: true,
+          totalAmount: true,
+          payments: {
+            select: { method: true, amount: true },
+          },
+          items: {
+            select: {
+              quantity: true,
+              discountAmount: true,
+              product: { select: { id: true, name: true, costPrice: true } },
+              variant: { select: { id: true, costPrice: true } },
+            },
+          },
+        },
+      }),
+      prisma.salesReturn.findMany({
+        where: returnWhere,
+        select: {
+          refundAmount: true,
+          refundMethod: true,
+          items: {
+            select: {
+              quantity: true,
+              isRestocked: true,
+              product: { select: { costPrice: true } },
+              saleItem: {
+                select: {
+                  variant: { select: { costPrice: true } },
+                },
+              },
+            },
+          },
+        },
+      }),
+      prisma.expense.findMany({
+        where: expenseWhere,
+        select: {
+          amount: true,
+          taxAmount: true,
+          paymentMethod: true,
+        },
+      }),
+      prisma.stockAdjustment.findMany({
+        where: adjustmentWhere,
+        select: {
+          items: {
+            select: {
+              type: true,
+              subtotal: true,
+            },
+          },
+        },
+      }),
+      prisma.product.findMany({
+        where: { companyId: scope.companyId, isActive: true },
+        select: {
+          costPrice: true,
+          variants: { where: { isActive: true }, select: { stockQty: true, costPrice: true } },
+          stockBalances: { select: { quantity: true } },
+        },
+      }),
+    ]);
+
+    let totalSales = new Decimal(0);
+    let grossProductSales = new Decimal(0);
+    let totalDiscounts = new Decimal(0);
+    let grossCogs = new Decimal(0);
+    let cashPayments = new Decimal(0);
+    let missingCostItemsCount = 0;
+
+    for (const sale of sales) {
+      const saleTotal = new Decimal(sale.totalAmount.toString());
+      const saleSubtotal = new Decimal(sale.subtotal.toString());
+      const orderDiscount = new Decimal(sale.discountAmount.toString());
+
+      totalSales = totalSales.plus(saleTotal);
+      // subtotal already reflects line-level discounts; subtract order-level discount once (never double-deduct)
+      grossProductSales = grossProductSales.plus(saleSubtotal.minus(orderDiscount));
+      totalDiscounts = totalDiscounts.plus(orderDiscount);
+
+      let saleCashTendered = new Decimal(0);
+      let saleTotalTendered = new Decimal(0);
+      for (const p of sale.payments) {
+        const amt = new Decimal(p.amount.toString());
+        saleTotalTendered = saleTotalTendered.plus(amt);
+        if (String(p.method || "").toUpperCase() === "CASH") {
+          saleCashTendered = saleCashTendered.plus(amt);
+        }
+      }
+      const changeGiven = Decimal.max(0, saleTotalTendered.minus(saleTotal));
+      cashPayments = cashPayments.plus(Decimal.max(0, saleCashTendered.minus(changeGiven)));
+
+      for (const item of sale.items) {
+        const qty = new Decimal(item.quantity.toString());
+        totalDiscounts = totalDiscounts.plus(new Decimal(item.discountAmount.toString()));
+
+        const variantCost = item.variant ? new Decimal(item.variant.costPrice.toString()) : new Decimal(0);
+        const productCost = new Decimal(item.product.costPrice.toString());
+        const effectiveUnitCost = variantCost.gt(0) ? variantCost : productCost;
+
+        if (effectiveUnitCost.lte(0)) {
+          missingCostItemsCount += 1;
+        } else {
+          grossCogs = grossCogs.plus(qty.times(effectiveUnitCost));
+        }
+      }
+    }
+
+    let salesReturnsTotal = new Decimal(0);
+    let cashRefunds = new Decimal(0);
+    let returnedCogs = new Decimal(0);
+
+    for (const ret of salesReturns) {
+      const amt = new Decimal(ret.refundAmount.toString());
+      salesReturnsTotal = salesReturnsTotal.plus(amt);
+      if (String(ret.refundMethod || "").toUpperCase() === "CASH") {
+        cashRefunds = cashRefunds.plus(amt);
+      }
+
+      for (const item of ret.items) {
+        if (!item.isRestocked) continue;
+        const qty = new Decimal(item.quantity.toString());
+        const variantCost = item.saleItem?.variant
+          ? new Decimal(item.saleItem.variant.costPrice.toString())
+          : new Decimal(0);
+        const productCost = new Decimal(item.product.costPrice.toString());
+        const effectiveUnitCost = variantCost.gt(0) ? variantCost : productCost;
+        if (effectiveUnitCost.gt(0)) {
+          returnedCogs = returnedCogs.plus(qty.times(effectiveUnitCost));
+        }
+      }
+    }
+
+    // Net Sales Revenue = Gross Product Sales (after discounts once) - Sales Returns (deducted once)
+    const productRevenue = grossProductSales.minus(salesReturnsTotal);
+    const costOfGoodsSold = Decimal.max(0, grossCogs.minus(returnedCogs));
+
+    let operatingExpenses = new Decimal(0);
+    let cashExpenses = new Decimal(0);
+    for (const exp of expenses) {
+      const expTotal = new Decimal(exp.amount.toString()).plus(new Decimal(exp.taxAmount.toString()));
+      operatingExpenses = operatingExpenses.plus(expTotal);
+      if (String(exp.paymentMethod || "").toUpperCase() === "CASH") {
+        cashExpenses = cashExpenses.plus(expTotal);
+      }
+    }
+
+    // Stock Adjustments financial impact (SUB/DAMAGE/LOSS reduces profit; ADD increases)
+    let stockAdjustmentImpact = new Decimal(0);
+    for (const adj of stockAdjustments) {
+      for (const item of adj.items) {
+        const sub = new Decimal(item.subtotal.toString());
+        const t = String(item.type || "").toUpperCase();
+        if (t === "ADD") {
+          stockAdjustmentImpact = stockAdjustmentImpact.plus(sub);
+        } else {
+          stockAdjustmentImpact = stockAdjustmentImpact.minus(sub);
+        }
+      }
+    }
+
+    // Closing Stock Value (informational balance sheet asset — NEVER added to profit/expense)
+    let closingStockValue = new Decimal(0);
+    for (const p of activeProducts) {
+      const prodCost = new Decimal(p.costPrice.toString());
+      if (p.variants.length > 0) {
+        for (const v of p.variants) {
+          const vQty = new Decimal(v.stockQty.toString());
+          const vCost = new Decimal(v.costPrice.toString());
+          const unitCost = vCost.gt(0) ? vCost : prodCost;
+          if (vQty.gt(0) && unitCost.gt(0)) {
+            closingStockValue = closingStockValue.plus(vQty.times(unitCost));
+          }
+        }
+      } else {
+        const wQty = p.stockBalances.reduce(
+          (acc, b) => acc.plus(new Decimal(b.quantity.toString())),
+          new Decimal(0)
+        );
+        if (wQty.gt(0) && prodCost.gt(0)) {
+          closingStockValue = closingStockValue.plus(wQty.times(prodCost));
+        }
+      }
+    }
+
+    const hasMissingProductCost = sales.length > 0 && missingCostItemsCount > 0;
+    const rawGrossProfit = productRevenue.minus(costOfGoodsSold);
+    const rawNetProfit = rawGrossProfit.minus(operatingExpenses).plus(stockAdjustmentImpact);
+    const totalCash = cashPayments.minus(cashRefunds).minus(cashExpenses);
+
+    const toNum = (d: Decimal) => d.toDecimalPlaces(2).toNumber();
+
+    return {
+      businessDate,
+      timezone,
+      rangeStart: start.toISOString(),
+      rangeEnd: end.toISOString(),
+      storeId: effectiveStoreId,
+      currency,
+      counts: {
+        sales: sales.length,
+        returns: salesReturns.length,
+        expenses: expenses.length,
+        stockAdjustments: stockAdjustments.length,
+      },
+      hasTransactions:
+        sales.length > 0 ||
+        salesReturns.length > 0 ||
+        expenses.length > 0 ||
+        stockAdjustments.length > 0,
+      isProfitComplete: !hasMissingProductCost,
+      missingCostItemsCount,
+      profitLimitationWarning: hasMissingProductCost
+        ? `${missingCostItemsCount} sold item(s) today have no product cost price configured (costPrice = 0). Gross Profit and Net Profit cannot be accurately finalized until product costs are set.`
+        : null,
+      metrics: {
+        totalSales: toNum(totalSales),
+        productRevenue: toNum(productRevenue),
+        costOfGoodsSold: hasMissingProductCost ? null : toNum(costOfGoodsSold),
+        grossProfit: hasMissingProductCost ? null : toNum(rawGrossProfit),
+        operatingExpenses: toNum(operatingExpenses),
+        salesReturns: toNum(salesReturnsTotal),
+        discounts: toNum(totalDiscounts),
+        stockAdjustments: toNum(stockAdjustmentImpact),
+        purchaseShippingCost: null,
+        depositPayments: null,
+        closingStockValue: toNum(closingStockValue),
+        netProfit: hasMissingProductCost ? null : toNum(rawNetProfit),
+        totalCash: toNum(totalCash),
+      },
+      supported: {
+        purchaseShippingCost: false,
+        depositPayments: false,
+        closingStockValue: true,
+        stockAdjustments: true,
+      },
+      formulas: {
+        grossProfit: "Net Sales Revenue (Product Revenue) − Cost of Goods Sold",
+        netProfit: "Gross Profit − Operating Expenses + Stock Adjustments",
+      },
     };
   }
 }

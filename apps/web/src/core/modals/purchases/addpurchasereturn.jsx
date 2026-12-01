@@ -1,232 +1,333 @@
-import { DatePicker } from "antd";
-import React, { useState } from "react";
-import { PlusCircle } from "react-feather";
-import { Link } from "react-router-dom";
+/* eslint-disable react/prop-types */
+import React, { useState, useEffect, useMemo } from "react";
 import Select from "react-select";
-import ImageWithBasePath from "../../img/imagewithbasebath";
-import { Calendar } from "feather-icons-react/build/IconComponents";
-import TextEditor from "../../../feature-module/inventory/texteditor";
+import { apiClient } from "../../apiClient";
 
-const AddPurchaseReturn = () => {
-  const suppliers = [
-    { value: "choose", label: "Choose" },
-    { value: "apexComputers", label: "Apex Computers" },
-    { value: "modernAutomobile", label: "Modern Automobile" },
-    { value: "aimInfotech", label: "AIM Infotech" },
-  ];
+const AddPurchaseReturn = ({ onSuccess }) => {
+  const [eligiblePurchases, setEligiblePurchases] = useState([]);
+  const [loadingPurchases, setLoadingPurchases] = useState(false);
 
-  const [selectedDate, setSelectedDate] = useState(new Date());
-  const handleDateChange = (date) => {
-    setSelectedDate(date);
+  const [selectedPurchaseId, setSelectedPurchaseId] = useState("");
+  const [returnQtys, setReturnQtys] = useState({});
+  const [reason, setReason] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState(null);
+
+  const loadEligible = () => {
+    setLoadingPurchases(true);
+    apiClient
+      .get("/purchases/returns/eligible-purchases")
+      .then((res) => {
+        setEligiblePurchases(res.data?.data?.items || []);
+      })
+      .catch(() => {
+        setEligiblePurchases([]);
+      })
+      .finally(() => setLoadingPurchases(false));
   };
-  const status = [
-    { value: "choose", label: "Choose" },
-    { value: "pending", label: "Pending" },
-    { value: "received", label: "Received" },
-  ];
+
+  useEffect(() => {
+    loadEligible();
+  }, []);
+
+  const purchaseOptions = useMemo(
+    () =>
+      eligiblePurchases.map((p) => ({
+        value: p.id,
+        label: `${p.purchaseNumber} — ${p.supplierName} (${p.warehouseName}) [${new Date(
+          p.createdAt
+        ).toLocaleDateString("en-PK")}]`,
+      })),
+    [eligiblePurchases]
+  );
+
+  const selectedPurchase = useMemo(
+    () => eligiblePurchases.find((p) => p.id === selectedPurchaseId) || null,
+    [eligiblePurchases, selectedPurchaseId]
+  );
+
+  const handleSelectPurchase = (opt) => {
+    const id = opt?.value || "";
+    setSelectedPurchaseId(id);
+    setReturnQtys({});
+    setError(null);
+  };
+
+  const handleQtyChange = (purchaseItemId, val, maxQty) => {
+    const num = Number(val);
+    if (val === "") {
+      setReturnQtys((prev) => ({ ...prev, [purchaseItemId]: "" }));
+      return;
+    }
+    if (!Number.isFinite(num) || num < 0) return;
+    setReturnQtys((prev) => ({
+      ...prev,
+      [purchaseItemId]: num > maxQty ? maxQty : num,
+    }));
+  };
+
+  const selectedLines = useMemo(() => {
+    if (!selectedPurchase) return [];
+    return selectedPurchase.items
+      .map((item) => {
+        const qty = Number(returnQtys[item.purchaseItemId] || 0);
+        return { ...item, returnQty: qty, lineTotal: qty * Number(item.unitCost) };
+      })
+      .filter((item) => item.returnQty > 0);
+  }, [selectedPurchase, returnQtys]);
+
+  const totalReturnAmount = selectedLines.reduce((sum, l) => sum + l.lineTotal, 0);
+
+  const resetForm = () => {
+    setSelectedPurchaseId("");
+    setReturnQtys({});
+    setReason("");
+    setError(null);
+  };
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    if (submitting) return;
+    setError(null);
+
+    if (!selectedPurchase) {
+      setError("Please select an eligible original purchase.");
+      return;
+    }
+    if (selectedLines.length === 0) {
+      setError("Enter a return quantity greater than 0 for at least one item.");
+      return;
+    }
+
+    for (const line of selectedLines) {
+      if (line.returnQty > line.remainingReturnableQty) {
+        setError(
+          `Return quantity for "${line.productName}" exceeds remaining returnable quantity (${line.remainingReturnableQty}).`
+        );
+        return;
+      }
+    }
+
+    setSubmitting(true);
+    try {
+      await apiClient.post("/purchases/returns", {
+        warehouseId: selectedPurchase.warehouseId,
+        supplierId: selectedPurchase.supplierId,
+        purchaseId: selectedPurchase.id,
+        reason: reason.trim() || "Returned to supplier",
+        items: selectedLines.map((l) => ({
+          purchaseItemId: l.purchaseItemId,
+          productId: l.productId,
+          variantId: l.variantId || null,
+          quantity: l.returnQty,
+          unitCost: Number(l.unitCost),
+        })),
+      });
+      resetForm();
+      loadEligible();
+      document.querySelector("#add-sales-new .btn-close, #add-sales-new .close")?.click();
+      if (onSuccess) onSuccess("Purchase return recorded successfully.");
+    } catch (err) {
+      setError(err?.response?.data?.message || err?.message || "Failed to create purchase return");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   return (
-    <div>
-      {/*add popup */}
-      <div className="modal fade" id="add-sales-new">
-        <div className="modal-dialog add-centered">
-          <div className="modal-content">
-            <div className="page-wrapper p-0 m-0">
-              <div className="content p-0">
-                <div className="modal-header border-0 custom-modal-header">
-                  <div className="page-title">
-                    <h4> Add Purchase Return</h4>
-                  </div>
-                  <button
-                    type="button"
-                    className="close"
-                    data-bs-dismiss="modal"
-                    aria-label="Close"
-                  >
-                    <span aria-hidden="true">×</span>
-                  </button>
+    <div className="modal fade" id="add-sales-new" tabIndex={-1} aria-modal="true" role="dialog">
+      <div
+        className="modal-dialog modal-dialog-centered"
+        style={{ width: "92vw", maxWidth: "1050px", margin: "1rem auto" }}
+      >
+        <div
+          className="modal-content"
+          style={{ maxHeight: "90vh", display: "flex", flexDirection: "column" }}
+        >
+          <div className="modal-header border-0 custom-modal-header" style={{ flexShrink: 0 }}>
+            <div className="page-title">
+              <h4>Add Purchase Return</h4>
+            </div>
+            <button
+              type="button"
+              className="close btn-close"
+              data-bs-dismiss="modal"
+              aria-label="Close"
+            >
+              <span aria-hidden="true">×</span>
+            </button>
+          </div>
+
+          <form
+            onSubmit={handleSubmit}
+            style={{ display: "flex", flexDirection: "column", flex: "1 1 auto", minHeight: 0 }}
+          >
+            <div
+              className="modal-body custom-modal-body"
+              style={{ overflowY: "auto", flex: "1 1 auto", padding: "1.25rem 1.5rem" }}
+            >
+              {error && <div className="alert alert-danger py-2">{error}</div>}
+              {!loadingPurchases && eligiblePurchases.length === 0 && (
+                <div className="alert alert-warning py-2">
+                  No eligible purchases with received stock found for return.
                 </div>
-                <div className="card">
-                  <div className="card-body">
-                    <form>
-                      <div className="row">
-                        <div className="col-lg-4 col-sm-6 col-12">
-                          <div className="input-blocks">
-                            <label className="form-label">Supplier</label>
-                            <div className="row">
-                              <div className="col-lg-10 col-sm-10 col-10">
-                                <Select
-                                  classNamePrefix="react-select"
-                                  options={suppliers}
-                                />
-                              </div>
-                              <div className="col-lg-2 col-sm-2 col-2 ps-0">
-                                <div className="add-icon">
-                                  <Link to="#" className="choose-add">
-                                    <PlusCircle className="plus" />
-                                  </Link>
-                                </div>
-                              </div>
-                            </div>
-                          </div>
-                        </div>
-                        <div className="col-lg-4 col-sm-6 col-12">
-                          <div className="input-blocks">
-                            <label>Date</label>
-                            <div className="input-groupicon calender-input">
-                              <Calendar className="info-img" />
-                              <DatePicker
-                                selected={selectedDate}
-                                onChange={handleDateChange}
-                                type="date"
-                                className="filterdatepicker"
-                                dateFormat="dd-MM-yyyy"
-                                placeholder="Choose Date"
-                              />
-                            </div>
-                          </div>
-                        </div>
+              )}
 
-                        <div className="col-lg-4 col-sm-6 col-12">
-                          <div className="mb-3">
-                            <label className="form-label">
-                              Reference<span className="text-danger ms-1">*</span>
-                            </label>
-                            <input type="text" className="form-control" />
-                          </div>
-                        </div>
-                        <div className="col-lg-12 col-sm-6 col-12">
-                          <div className="mb-3">
-                            <label className="form-label">
-                              Product<span className="text-danger ms-1">*</span>
-                            </label>
-                            <div className="input-groupicon select-code">
-                              <input
-                                type="text"
-                                placeholder="Search Product"
-                                className="form-control p-2"
-                              />
-                              <div className="addonset">
-                                <ImageWithBasePath src="assets/img/icons/qrcode-scan.svg" alt="img" />
-                              </div>
-                            </div>
-                          </div>
-                        </div>
-
-
-                      </div>
-                      <div className="table-responsive no-pagination">
-                        <table className="table  datanew">
-                          <thead>
-                            <tr>
-                              <th>Image</th>
-                              <th>Date</th>
-                              <th>Supplier</th>
-                              <th>Reference</th>
-                              <th>Status</th>
-                              <th>Grand Total (Rs)</th>
-                              <th>Paid (Rs)</th>
-                              <th>Due (Rs)</th>
-                              <th>Payment Status</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            <tr>
-                              <td />
-                              <td />
-                              <td />
-                              <td />
-                              <td />
-                              <td />
-                              <td />
-                              <td />
-                              <td />
-                            </tr>
-                          </tbody>
-                        </table>
-                      </div>
-                      <>
-                        <div className="modal-body-table mt-3">
-                          <div className="table-responsive no-pagination">
-                            <table className="table datanew bg-light-9 p-3">
-                              <thead>
-                                <tr>
-                                  <th className="bg-secondary-transparent p-3">Image</th>
-                                  <th>Date</th>
-                                  <th>Supplier</th>
-                                  <th>Reference</th>
-                                  <th>Status</th>
-                                  <th>Total (Rs)</th>
-                                  <th>Paid (Rs)</th>
-                                  <th>Due (Rs)</th>
-                                  <th>Payment Status</th>
-                                </tr>
-                              </thead>
-                              <tbody></tbody>
-                            </table>
-                          </div>
-                        </div>
-                        <div className="row">
-                          <div className="col-lg-3 col-sm-6 col-12">
-                            <div className="mb-3">
-                              <label className="form-label">
-                                Order Tax<span className="text-danger ms-1">*</span>
-                              </label>
-                              <div className="input-groupicon select-code">
-                                <input type="text" defaultValue={0} className="form-control p-2" />
-                              </div>
-                            </div>
-                          </div>
-                          <div className="col-lg-3 col-sm-6 col-12">
-                            <div className="mb-3">
-                              <label className="form-label">
-                                Discount<span className="text-danger ms-1">*</span>
-                              </label>
-                              <div className="input-groupicon select-code">
-                                <input type="text" defaultValue={0} className="form-control p-2" />
-                              </div>
-                            </div>
-                          </div>
-                          <div className="col-lg-3 col-sm-6 col-12">
-                            <div className="mb-3">
-                              <label className="form-label">
-                                Shipping<span className="text-danger ms-1">*</span>
-                              </label>
-                              <div className="input-groupicon select-code">
-                                <input type="text" defaultValue={0} className="form-control p-2" />
-                              </div>
-                            </div>
-                          </div>
-                          <div className="col-lg-3 col-sm-6 col-12">
-                            <div className="mb-3">
-                              <label className="form-label">
-                                Status<span className="text-danger ms-1">*</span>
-                              </label>
-                              <Select
-                                classNamePrefix="react-select"
-                                options={status}
-                                placeholder="Choose"
-                              />
-                            </div>
-                          </div>
-                          <div className="col-lg-12">
-                            <div className="mb-3 summer-description-box">
-                              <label className="form-label">Description</label>
-                              <div id="summernote"> <TextEditor/></div>
-                              <p className="mt-1">Maximum 60 Words</p>
-                            </div>
-                          </div>
-                        </div>
-                      </>
-
-                    </form>
-                  </div>
+              <div className="row g-3">
+                <div className="col-12">
+                  <label className="form-label fw-medium">
+                    Original Purchase (Received Stock) <span className="text-danger">*</span>
+                  </label>
+                  <Select
+                    options={purchaseOptions}
+                    value={purchaseOptions.find((o) => o.value === selectedPurchaseId) || null}
+                    onChange={handleSelectPurchase}
+                    classNamePrefix="react-select"
+                    styles={{ menu: (base) => ({ ...base, zIndex: 1060 }) }}
+                    placeholder={
+                      loadingPurchases
+                        ? "Loading eligible purchases..."
+                        : "Search by PO Reference or Supplier..."
+                    }
+                    isClearable
+                  />
                 </div>
               </div>
+
+              {selectedPurchase && (
+                <>
+                  <div className="row g-3 mt-2 p-2 bg-light rounded border small">
+                    <div className="col-md-4">
+                      <strong>Supplier:</strong> {selectedPurchase.supplierName}
+                    </div>
+                    <div className="col-md-4">
+                      <strong>Warehouse:</strong> {selectedPurchase.warehouseName}
+                    </div>
+                    <div className="col-md-4">
+                      <strong>Purchase Date:</strong>{" "}
+                      {new Date(selectedPurchase.createdAt).toLocaleDateString("en-PK")}
+                    </div>
+                  </div>
+
+                  <div className="table-responsive mt-3">
+                    <table className="table table-bordered align-middle mb-0">
+                      <thead className="table-light">
+                        <tr>
+                          <th>Product</th>
+                          <th>Variant / SKU</th>
+                          <th className="text-end">Purchased</th>
+                          <th className="text-end">Received</th>
+                          <th className="text-end">Prev. Returned</th>
+                          <th className="text-end">Eligible</th>
+                          <th className="text-end">Unit Cost</th>
+                          <th style={{ width: 110 }}>Return Qty</th>
+                          <th className="text-end">Line Total</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {selectedPurchase.items.map((item) => {
+                          const qty = Number(returnQtys[item.purchaseItemId] || 0);
+                          const lineTotal = qty * Number(item.unitCost);
+                          return (
+                            <tr key={item.purchaseItemId}>
+                              <td className="fw-medium">{item.productName}</td>
+                              <td>
+                                <small className="text-muted">
+                                  {[item.size, item.color, item.variantSku || item.productSku]
+                                    .filter(Boolean)
+                                    .join(" / ")}
+                                </small>
+                              </td>
+                              <td className="text-end">{item.purchasedQty}</td>
+                              <td className="text-end">{item.receivedQty}</td>
+                              <td className="text-end">{item.alreadyReturnedQty}</td>
+                              <td className="text-end fw-semibold text-primary">
+                                {item.remainingReturnableQty}
+                              </td>
+                              <td className="text-end">
+                                Rs {Number(item.unitCost).toLocaleString("en-PK", { minimumFractionDigits: 2 })}
+                              </td>
+                              <td>
+                                <input
+                                  type="number"
+                                  min="0"
+                                  max={item.remainingReturnableQty}
+                                  step="0.01"
+                                  className="form-control form-control-sm"
+                                  value={returnQtys[item.purchaseItemId] ?? ""}
+                                  placeholder="0"
+                                  onChange={(e) =>
+                                    handleQtyChange(
+                                      item.purchaseItemId,
+                                      e.target.value,
+                                      item.remainingReturnableQty
+                                    )
+                                  }
+                                />
+                              </td>
+                              <td className="text-end fw-semibold text-nowrap">
+                                Rs {lineTotal.toLocaleString("en-PK", { minimumFractionDigits: 2 })}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  <div className="row g-3 mt-3 align-items-center">
+                    <div className="col-md-7">
+                      <label className="form-label fw-medium">Return Reason / Notes</label>
+                      <input
+                        type="text"
+                        className="form-control"
+                        placeholder="e.g. Defective stitching, wrong size received..."
+                        value={reason}
+                        onChange={(e) => setReason(e.target.value)}
+                      />
+                    </div>
+                    <div className="col-md-5 text-end">
+                      <div className="p-3 bg-light rounded border">
+                        <div className="text-muted small">
+                          Total Return Credit (Reduces Supplier Payable)
+                        </div>
+                        <div className="fs-5 fw-bold text-primary">
+                          Rs {totalReturnAmount.toLocaleString("en-PK", { minimumFractionDigits: 2 })}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </>
+              )}
             </div>
-          </div>
+
+            <div className="modal-footer justify-content-end" style={{ flexShrink: 0 }}>
+              <button
+                type="button"
+                className="btn btn-secondary me-2"
+                data-bs-dismiss="modal"
+                onClick={resetForm}
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="btn btn-primary"
+                disabled={submitting || selectedLines.length === 0}
+              >
+                {submitting ? (
+                  <>
+                    <span className="spinner-border spinner-border-sm me-1" />
+                    Processing…
+                  </>
+                ) : (
+                  "Submit Return"
+                )}
+              </button>
+            </div>
+          </form>
         </div>
       </div>
-      {/* /add popup */}
     </div>
   );
 };

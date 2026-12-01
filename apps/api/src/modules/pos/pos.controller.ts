@@ -127,6 +127,44 @@ export class PosController {
       next(err);
     }
   }
+
+  async getTodaySalesSummary(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const requestedStoreId = typeof req.query.storeId === "string" && req.query.storeId.trim()
+        ? req.query.storeId.trim()
+        : null;
+
+      const data = await posService.getTodaySalesSummary({
+        companyId: req.user!.companyId,
+        userId: req.user!.id,
+        role: req.user!.role,
+        userStoreId: req.user!.storeId || null,
+        requestedStoreId,
+      });
+      res.status(200).json({ success: true, data });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async getTodayProfitSummary(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const requestedStoreId = typeof req.query.storeId === "string" && req.query.storeId.trim()
+        ? req.query.storeId.trim()
+        : null;
+
+      const data = await posService.getTodayProfitSummary({
+        companyId: req.user!.companyId,
+        userId: req.user!.id,
+        role: req.user!.role,
+        userStoreId: req.user!.storeId || null,
+        requestedStoreId,
+      });
+      res.status(200).json({ success: true, data });
+    } catch (err) {
+      next(err);
+    }
+  }
 }
 
 export const posController = new PosController();

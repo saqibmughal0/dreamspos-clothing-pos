@@ -1,15 +1,26 @@
 import { Router } from "express";
 import { posController } from "./pos.controller";
-import { authenticate } from "../../middleware/auth";
+import { authenticate, requireRoles } from "../../middleware/auth";
 import { validateBody } from "../../middleware/validate";
-import { PosCheckoutSchema } from "@dreamspos/shared";
+import { PosCheckoutSchema, UserRole } from "@dreamspos/shared";
 
 export const posRouter = Router();
 
 posRouter.use(authenticate);
 
+const POS_SUMMARY_ROLES = [
+  UserRole.SUPER_ADMIN,
+  UserRole.ADMIN,
+  UserRole.STORE_MANAGER,
+  UserRole.CASHIER,
+];
+
 posRouter.post("/checkout", validateBody(PosCheckoutSchema), posController.checkout);
 posRouter.get("/receipt/:saleId", posController.getReceiptData);
+
+// Real-time Daily POS Summaries (company & store scoped, timezone-aware)
+posRouter.get("/today-sales-summary", requireRoles(POS_SUMMARY_ROLES), posController.getTodaySalesSummary);
+posRouter.get("/today-profit-summary", requireRoles(POS_SUMMARY_ROLES), posController.getTodayProfitSummary);
 
 // Cash Register Shift endpoints
 posRouter.post("/register/open", posController.openRegister);

@@ -4,9 +4,34 @@ import { inventoryService } from "./inventory.service";
 export class InventoryController {
   async createAdjustment(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
-      const companyId = req.user?.companyId || "default-company-id";
-      const adjustment = await inventoryService.createAdjustment(companyId, req.body);
+      const companyId = req.user!.companyId;
+      const userId = req.user?.id;
+      const adjustment = await inventoryService.createAdjustment(companyId, req.body, userId);
       res.status(201).json({ success: true, data: adjustment });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async reverseAdjustment(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const companyId = req.user!.companyId;
+      const userId = req.user?.id;
+      const adjustmentId = String(req.params.id);
+      const reason = typeof req.body?.reason === "string" ? req.body.reason.trim() : "";
+      if (!reason || reason.length < 3) {
+        res.status(400).json({
+          success: false,
+          message: "A clear reversal reason (at least 3 characters) is required."
+        });
+        return;
+      }
+      const reversal = await inventoryService.reverseAdjustment(companyId, adjustmentId, reason, userId);
+      res.status(201).json({
+        success: true,
+        message: "Stock adjustment reversed safely with compensating stock movement.",
+        data: reversal
+      });
     } catch (err) {
       next(err);
     }
@@ -14,14 +39,15 @@ export class InventoryController {
 
   async listAdjustments(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
-      const companyId = req.user?.companyId || "default-company-id";
-      const { warehouseId, type, page, limit } = req.query;
+      const companyId = req.user!.companyId;
+      const { warehouseId, type, search, page, limit } = req.query;
 
       const result = await inventoryService.listAdjustments(companyId, {
         warehouseId: warehouseId as string,
         type: type as string,
+        search: search as string,
         page: page ? parseInt(page as string, 10) : 1,
-        limit: limit ? parseInt(limit as string, 10) : 20
+        limit: limit ? parseInt(limit as string, 10) : 50
       });
 
       res.status(200).json({ success: true, data: result });
@@ -32,9 +58,50 @@ export class InventoryController {
 
   async createTransfer(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
-      const companyId = req.user?.companyId || "default-company-id";
-      const transfer = await inventoryService.createTransfer(companyId, req.body);
+      const companyId = req.user!.companyId;
+      const userId = req.user?.id;
+      const transfer = await inventoryService.createTransfer(companyId, req.body, userId);
       res.status(201).json({ success: true, data: transfer });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async reverseTransfer(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const companyId = req.user!.companyId;
+      const userId = req.user?.id;
+      const transferId = String(req.params.id);
+      const reason = typeof req.body?.reason === "string" ? req.body.reason.trim() : "";
+      if (!reason || reason.length < 3) {
+        res.status(400).json({
+          success: false,
+          message: "A clear cancellation/reversal reason (at least 3 characters) is required."
+        });
+        return;
+      }
+      const result = await inventoryService.reverseTransfer(companyId, transferId, reason, userId);
+      res.status(201).json({
+        success: true,
+        message: result.message,
+        data: result.record
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async importTransfers(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const companyId = req.user!.companyId;
+      const userId = req.user?.id;
+      const rows = Array.isArray(req.body?.rows) ? req.body.rows : [];
+      if (rows.length === 0) {
+        res.status(400).json({ success: false, message: "At least one transfer row is required for import." });
+        return;
+      }
+      const summary = await inventoryService.importTransfers(companyId, rows, userId);
+      res.status(200).json({ success: true, data: summary });
     } catch (err) {
       next(err);
     }
@@ -42,12 +109,15 @@ export class InventoryController {
 
   async listTransfers(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
-      const companyId = req.user?.companyId || "default-company-id";
-      const { page, limit } = req.query;
+      const companyId = req.user!.companyId;
+      const { fromWarehouseId, toWarehouseId, search, page, limit } = req.query;
 
       const result = await inventoryService.listTransfers(companyId, {
+        fromWarehouseId: fromWarehouseId as string,
+        toWarehouseId: toWarehouseId as string,
+        search: search as string,
         page: page ? parseInt(page as string, 10) : 1,
-        limit: limit ? parseInt(limit as string, 10) : 20
+        limit: limit ? parseInt(limit as string, 10) : 50
       });
 
       res.status(200).json({ success: true, data: result });

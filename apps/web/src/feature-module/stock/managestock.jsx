@@ -1,144 +1,374 @@
-import React, { useState, useEffect } from "react";
-import ImageWithBasePath from "../../core/img/imagewithbasebath";
-import Select from "react-select";
+import React, { useState, useEffect, useCallback } from "react";
 import { Link } from "react-router-dom";
-// import DatePicker from "react-datepicker";
-// import "react-datepicker/dist/react-datepicker.css";
-import { Edit, Trash2 } from "react-feather";
 import Table from "../../core/pagination/datatable";
 import { apiClient } from "../../core/apiClient";
 import CommonFooter from "../../core/common/footer/commonFooter";
 import TooltipIcons from "../../core/common/tooltip-content/tooltipIcons";
 import RefreshIcon from "../../core/common/tooltip-content/refresh";
 import CollapesIcon from "../../core/common/tooltip-content/collapes";
-import { MinusCircle, PlusCircle, Search } from "feather-icons-react/build/IconComponents";
-import CommonDeleteModal from "../../core/common/modal/commonDeleteModal";
-import { ResponsiblePerson, Shop, WareHouse } from "../../core/common/selectOption/selectOption";
+import { extractApiError } from "../../core/utils/businessSettings";
+import {
+  exportManageStockToExcel,
+  exportManageStockToPdf,
+} from "../../core/utils/productExport";
 
 const Managestock = () => {
   const [dataSource, setDataSource] = useState([]);
+  const [warehouses, setWarehouses] = useState([]);
+  const [stores, setStores] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState(null);
+  const [notice, setNotice] = useState(null);
 
-  useEffect(() => {
-    apiClient.get("/inventory/valuation")
-      .then((res) => {
-        if (res.data?.success && res.data.data?.items) {
-          const today = new Date().toLocaleDateString("en-PK");
-          setDataSource(res.data.data.items.map((item, idx) => ({
-            key: item.id || idx,
-            Warehouse: "Main Warehouse",
-            Shop: "MR Bilal POS",
-            Product: { Name: item.name, Image: item.image || "/assets/img/products/no-product-image.svg" },
-            Date: today,
-            Person: { Name: "Inventory Manager", Image: "assets/img/users/user-08.jpg" },
-            Quantity: `${item.quantity} Pcs`,
-            articleCode: item.articleCode || "",
+  const [searchTerm, setSearchTerm] = useState("");
+  const [selectedWarehouse, setSelectedWarehouse] = useState("ALL");
+  const [selectedStatus, setSelectedStatus] = useState("ALL");
+
+  // Controlled Add / Adjust Stock Modal
+  const [adjustModalOpen, setAdjustModalOpen] = useState(false);
+  const [adjustForm, setAdjustForm] = useState({
+    warehouseId: "",
+    productId: "",
+    variantId: "",
+    actionType: "ADD",
+    quantity: 1,
+    reason: "",
+  });
+  const [adjustSubmitting, setAdjustSubmitting] = useState(false);
+  const [adjustError, setAdjustError] = useState("");
+
+  const showNotice = (type, text) => {
+    setNotice({ type, text });
+    setTimeout(() => {
+      setNotice((curr) => (curr?.text === text ? null : curr));
+    }, 5000);
+  };
+
+  const fetchStockData = useCallback(async ({ silent = false } = {}) => {
+    if (silent) {
+      setRefreshing(true);
+    } else {
+      setLoading(true);
+    }
+    setError(null);
+
+    try {
+      const [valRes, whRes, storeRes] = await Promise.all([
+        apiClient.get("/inventory/valuation"),
+        apiClient.get("/catalog/warehouses").catch(() => ({ data: { data: { items: [] } } })),
+        apiClient.get("/catalog/stores").catch(() => ({ data: { data: { items: [] } } })),
+      ]);
+
+      const whList = whRes.data?.data?.items || [];
+      const storeList = storeRes.data?.data?.items || [];
+      setWarehouses(whList);
+      setStores(storeList);
+
+      const items = valRes.data?.data?.items || [];
+      const defaultStoreName = storeList[0]?.name || "—";
+
+      setDataSource(
+        items.map((item, idx) => {
+          const itemWarehouses = Array.isArray(item.warehouses) ? item.warehouses : [];
+          const itemVariants = Array.isArray(item.variants) ? item.variants : [];
+          const warehouseDisplay =
+            itemWarehouses.length > 0
+              ? itemWarehouses.map((w) => w.warehouseName).join(", ")
+              : whList[0]?.name || "Unassigned";
+          const variantsSummary =
+            itemVariants.length > 0
+              ? itemVariants
+                  .map((v) => `${v.color || "Std"} / ${v.size || "Std"} (${v.stockQty})`)
+                  .join(", ")
+              : "Standard";
+
+          const qty = Number(item.quantity ?? 0);
+          const alertQty = Number(item.alertQuantity ?? 10);
+          const stockStatus =
+            item.stockStatus ||
+            (qty <= 0 ? "Out of Stock" : qty <= alertQty ? "Low Stock" : "In Stock");
+
+          return {
+            id: item.id || String(idx),
+            key: item.id || String(idx),
+            productName: item.name || "—",
             sku: item.sku || "",
-            costPrice: item.costPrice,
-            sellingPrice: item.sellingPrice,
-          })));
-        } else {
-          setDataSource([]);
-        }
-      })
-      .catch(() => setError("Failed to load inventory data."))
-      .finally(() => setLoading(false));
+            articleCode: item.articleCode || "",
+            image: item.image || "",
+            category: item.category || "—",
+            unit: item.unit || "Pcs",
+            quantity: qty,
+            warehouseStock: Number(item.warehouseStock ?? qty),
+            variantStock: Number(item.variantStock ?? qty),
+            stockMismatch: Boolean(item.stockMismatch),
+            stockStatus,
+            warehouses: itemWarehouses,
+            warehouseDisplay,
+            storeDisplay: defaultStoreName,
+            variants: itemVariants,
+            variantsSummary,
+            costPrice: Number(item.costPrice || 0),
+            sellingPrice: Number(item.sellingPrice || 0),
+          };
+        })
+      );
+    } catch (err) {
+      setError(extractApiError(err, "Failed to load inventory data."));
+      if (!silent) {
+        setDataSource([]);
+      }
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
   }, []);
 
-  const columns = [
-    {
-      title: "Warehouse",
-      dataIndex: "Warehouse",
-      sorter: (a, b) => a.Warehouse.length - b.Warehouse.length,
-    },
-    {
-      title: "Shop",
-      dataIndex: "Shop",
-      sorter: (a, b) => a.Shop.length - b.Shop.length,
-    },
-    {
-      title: "Product",
-      dataIndex: "Product",
-      render: (text, record) => (
-        <span className="userimgname">
-          <Link to="#" className="product-img">
-            <ImageWithBasePath alt="img" src={record.Product.Image} />
-          </Link>
-          <Link to="#">{record.Product.Name}</Link>
-        </span>
-      ),
-      sorter: (a, b) => a.Product.Name.length - b.Product.Name.length,
-    },
+  useEffect(() => {
+    fetchStockData();
+  }, [fetchStockData]);
 
-    {
-      title: "Date",
-      dataIndex: "Date",
-      sorter: (a, b) => a.Email.length - b.Email.length,
-    },
+  const filteredData = dataSource.filter((item) => {
+    const q = searchTerm.trim().toLowerCase();
+    if (q) {
+      const matchesSearch =
+        (item.productName || "").toLowerCase().includes(q) ||
+        (item.sku || "").toLowerCase().includes(q) ||
+        (item.articleCode || "").toLowerCase().includes(q) ||
+        (item.variantsSummary || "").toLowerCase().includes(q) ||
+        (item.warehouseDisplay || "").toLowerCase().includes(q);
+      if (!matchesSearch) return false;
+    }
 
-    {
-      title: "Person",
-      dataIndex: "Person",
-      render: (text, record) => (
-        <span className="userimgname">
-          <Link to="#" className="product-img">
-            <ImageWithBasePath alt="img" src={record.Person.Image} />
-          </Link>
-          <Link to="#">{record.Person.Name}</Link>
-        </span>
-      ),
-      sorter: (a, b) => a.Person.Name.length - b.Person.Name.length,
-    },
+    if (selectedWarehouse !== "ALL") {
+      const matchesWh =
+        item.warehouses.some((w) => w.warehouseId === selectedWarehouse) ||
+        item.warehouseDisplay.toLowerCase().includes(selectedWarehouse.toLowerCase());
+      if (!matchesWh) return false;
+    }
 
-    {
-      title: "Qty",
-      dataIndex: "Quantity",
-      sorter: (a, b) => a.Quantity.length - b.Quantity.length,
-    },
+    if (selectedStatus !== "ALL" && item.stockStatus !== selectedStatus) {
+      return false;
+    }
 
-    {
-      title: "",
-      dataIndex: "action",
-      render: () => (
-        <div className="action-table-data">
-          <div className="edit-delete-action">
-            <div className="input-block add-lists"></div>
+    return true;
+  });
 
-            <Link
-              className="me-2 p-2"
-              to="#"
-              data-bs-toggle="modal"
-              data-bs-target="#edit-units"
-            >
-              <Edit className="feather-edit" />
-            </Link>
+  const handleRefresh = () => {
+    fetchStockData({ silent: true });
+  };
 
-            <Link
-              className="confirm-text p-2" data-bs-toggle="modal" data-bs-target="#delete-modal"
-              to="#"
-            >
-              <Trash2 className="feather-trash-2" />
-            </Link>
-          </div>
-        </div>
-      ),
-      sorter: (a, b) => a.createdby.length - b.createdby.length,
-    },
-  ];
-
-
-  const [quantity, setQuantity] = useState(4);
-
-  const handleDecrement = () => {
-    if (quantity > 1) {
-      setQuantity(quantity - 1);
+  const handleExportPdf = () => {
+    if (filteredData.length === 0) {
+      showNotice("warning", "No matching stock records available to export to PDF.");
+      return;
+    }
+    try {
+      const whLabel =
+        selectedWarehouse === "ALL"
+          ? "ALL"
+          : warehouses.find((w) => w.id === selectedWarehouse)?.name || selectedWarehouse;
+      exportManageStockToPdf(filteredData, {
+        search: searchTerm.trim(),
+        warehouse: whLabel,
+        status: selectedStatus,
+      });
+      showNotice("success", `Exported ${filteredData.length} stock record(s) to PDF.`);
+    } catch (err) {
+      showNotice("danger", err?.message || "Failed to generate PDF export.");
     }
   };
 
-  const handleIncrement = () => {
-    setQuantity(quantity + 1);
+  const handleExportExcel = () => {
+    if (filteredData.length === 0) {
+      showNotice("warning", "No matching stock records available to export to Excel.");
+      return;
+    }
+    try {
+      exportManageStockToExcel(filteredData);
+      showNotice("success", `Exported ${filteredData.length} stock record(s) to Excel (.xlsx).`);
+    } catch (err) {
+      showNotice("danger", err?.message || "Failed to generate Excel export.");
+    }
   };
+
+  const openAdjustModal = (record = null) => {
+    setAdjustError("");
+    const targetProduct = record || dataSource[0] || null;
+    const defaultWhId =
+      targetProduct?.warehouses?.[0]?.warehouseId || warehouses[0]?.id || "";
+    const defaultVariantId = targetProduct?.variants?.[0]?.id || "";
+    setAdjustForm({
+      warehouseId: defaultWhId,
+      productId: targetProduct?.id || "",
+      variantId: defaultVariantId,
+      actionType: "ADD",
+      quantity: 1,
+      reason: "",
+    });
+    setAdjustModalOpen(true);
+  };
+
+  const selectedProductForAdjust = dataSource.find((p) => p.id === adjustForm.productId);
+
+  const handleAdjustSubmit = async (e) => {
+    e.preventDefault();
+    if (!adjustForm.warehouseId || !adjustForm.productId) {
+      setAdjustError("Warehouse and product are required.");
+      return;
+    }
+    const qtyNum = Number(adjustForm.quantity);
+    if (!Number.isFinite(qtyNum) || qtyNum <= 0) {
+      setAdjustError("Quantity must be greater than zero.");
+      return;
+    }
+
+    setAdjustSubmitting(true);
+    setAdjustError("");
+    try {
+      await apiClient.post("/inventory/adjustments", {
+        warehouseId: adjustForm.warehouseId,
+        type: adjustForm.actionType === "ADD" ? "ADDITION" : "SUBTRACTION",
+        reason: adjustForm.reason.trim() || "Manual stock update from Manage Stock",
+        items: [
+          {
+            productId: adjustForm.productId,
+            ...(adjustForm.variantId ? { variantId: adjustForm.variantId } : {}),
+            type: adjustForm.actionType,
+            quantity: qtyNum,
+          },
+        ],
+      });
+      setAdjustModalOpen(false);
+      showNotice("success", "Stock adjustment saved successfully.");
+      await fetchStockData({ silent: true });
+    } catch (err) {
+      setAdjustError(extractApiError(err, "Failed to update stock."));
+    } finally {
+      setAdjustSubmitting(false);
+    }
+  };
+
+  const columns = [
+    {
+      title: "Product",
+      dataIndex: "productName",
+      sorter: (a, b) => a.productName.localeCompare(b.productName),
+      render: (_, record) => (
+        <div className="d-flex align-items-center">
+          <div className="me-2">
+            {record.image ? (
+              <img
+                src={record.image}
+                alt={record.productName}
+                className="rounded"
+                style={{ width: 38, height: 38, objectFit: "cover" }}
+              />
+            ) : (
+              <span
+                className="rounded bg-light border d-inline-flex align-items-center justify-content-center text-muted"
+                style={{ width: 38, height: 38 }}
+              >
+                <i className="ti ti-package" />
+              </span>
+            )}
+          </div>
+          <div>
+            <div className="fw-medium text-dark">{record.productName}</div>
+            <div className="small text-muted">
+              {record.sku || "—"}
+              {record.articleCode ? ` • ${record.articleCode}` : ""}
+            </div>
+          </div>
+        </div>
+      ),
+    },
+    {
+      title: "Variants (Color / Size)",
+      dataIndex: "variantsSummary",
+      render: (_, record) =>
+        record.variants.length > 0 ? (
+          <div className="d-flex flex-wrap gap-1">
+            {record.variants.map((v) => (
+              <span key={v.id} className="badge bg-light text-dark border fw-normal">
+                {v.color} / {v.size}: <strong>{v.stockQty}</strong>
+              </span>
+            ))}
+          </div>
+        ) : (
+          <span className="text-muted">Standard</span>
+        ),
+    },
+    {
+      title: "Warehouse / Store",
+      dataIndex: "warehouseDisplay",
+      sorter: (a, b) => a.warehouseDisplay.localeCompare(b.warehouseDisplay),
+      render: (_, record) => (
+        <div>
+          <div>{record.warehouseDisplay}</div>
+          {record.storeDisplay && record.storeDisplay !== "—" && (
+            <div className="small text-muted">{record.storeDisplay}</div>
+          )}
+        </div>
+      ),
+    },
+    {
+      title: "Current Stock",
+      dataIndex: "quantity",
+      sorter: (a, b) => a.quantity - b.quantity,
+      render: (_, record) => (
+        <div>
+          <span className="fw-semibold">
+            {record.quantity} {record.unit}
+          </span>
+          {record.stockMismatch && (
+            <div
+              className="small text-warning"
+              title={`Warehouse balance: ${record.warehouseStock}, Variant sum: ${record.variantStock}`}
+            >
+              <i className="ti ti-alert-triangle me-1" />
+              WH: {record.warehouseStock} / Var: {record.variantStock}
+            </div>
+          )}
+        </div>
+      ),
+    },
+    {
+      title: "Status",
+      dataIndex: "stockStatus",
+      sorter: (a, b) => a.stockStatus.localeCompare(b.stockStatus),
+      render: (status) => {
+        const cls =
+          status === "In Stock"
+            ? "bg-success"
+            : status === "Low Stock"
+              ? "bg-warning text-dark"
+              : "bg-danger";
+        return <span className={`badge ${cls} fw-medium fs-10`}>{status}</span>;
+      },
+    },
+    {
+      title: "",
+      dataIndex: "action",
+      key: "action",
+      render: (_, record) => (
+        <div className="action-table-data">
+          <div className="edit-delete-action">
+            <button
+              type="button"
+              className="btn btn-sm btn-outline-primary"
+              title="Adjust Stock"
+              onClick={() => openAdjustModal(record)}
+            >
+              <i className="ti ti-adjustments-horizontal me-1" />
+              Adjust
+            </button>
+          </div>
+        </div>
+      ),
+    },
+  ];
+
   return (
     <>
       <div className="page-wrapper">
@@ -146,64 +376,100 @@ const Managestock = () => {
           <div className="page-header">
             <div className="add-item d-flex">
               <div className="page-title">
-                <h4>Manage Stock</h4>
-                <h6>Manage your stock</h6>
+                <h4 className="fw-bold">Manage Stock</h4>
+                <h6>View and adjust real warehouse and variant stock</h6>
               </div>
             </div>
             <ul className="table-top-head">
-              <TooltipIcons />
-              <RefreshIcon />
+              <TooltipIcons onPdf={handleExportPdf} onExcel={handleExportExcel} />
+              <RefreshIcon onClick={handleRefresh} loading={refreshing} />
               <CollapesIcon />
             </ul>
             <div className="page-btn">
-              <Link
-                to="#"
+              <button
+                type="button"
                 className="btn btn-primary"
-                data-bs-toggle="modal"
-                data-bs-target="#add-units"
+                onClick={() => openAdjustModal(null)}
+                disabled={dataSource.length === 0 || warehouses.length === 0}
               >
-                <i className='ti ti-circle-plus me-1'></i>
-                Add New
-              </Link>
+                <i className="ti ti-circle-plus me-1"></i>
+                Adjust Stock
+              </button>
             </div>
           </div>
-          {/* /product list */}
-          <div className="card table-list-card  manage-stock">
+
+          {notice && (
+            <div
+              className={`alert alert-${notice.type} alert-dismissible fade show d-flex align-items-center justify-content-between py-2 mb-3`}
+              role="alert"
+            >
+              <span>{notice.text}</span>
+              <button
+                type="button"
+                className="btn-close position-static p-1"
+                aria-label="Close"
+                onClick={() => setNotice(null)}
+              />
+            </div>
+          )}
+
+          <div className="card table-list-card manage-stock">
             <div className="card-header d-flex align-items-center justify-content-between flex-wrap row-gap-3">
               <div className="search-set">
-                
+                <div className="search-input position-relative">
+                  <input
+                    type="text"
+                    className="form-control form-control-sm pe-4"
+                    placeholder="Search product, SKU, variant, or warehouse..."
+                    value={searchTerm}
+                    onChange={(e) => setSearchTerm(e.target.value)}
+                    aria-label="Search stock"
+                  />
+                  {searchTerm && (
+                    <button
+                      type="button"
+                      className="btn btn-link btn-sm p-0 position-absolute end-0 top-50 translate-middle-y me-2 text-muted"
+                      title="Clear search"
+                      onClick={() => setSearchTerm("")}
+                    >
+                      <i className="ti ti-x" />
+                    </button>
+                  )}
+                </div>
               </div>
-              <div className="d-flex table-dropdown my-xl-auto right-content align-items-center flex-wrap row-gap-3">
-                <div className="dropdown me-2">
-                  <Link
-                    to="#"
-                    className="dropdown-toggle btn btn-white btn-md d-inline-flex align-items-center"
-                    data-bs-toggle="dropdown"
-                  >
-                    Warehouse
-                  </Link>
-                  <ul className="dropdown-menu dropdown-menu-end p-3"></ul>
-                </div>
-                <div className="dropdown me-2">
-                  <Link
-                    to="#"
-                    className="dropdown-toggle btn btn-white btn-md d-inline-flex align-items-center"
-                    data-bs-toggle="dropdown"
-                  >
-                    Store
-                  </Link>
-                  <ul className="dropdown-menu dropdown-menu-end p-3"></ul>
-                </div>
-                <div className="dropdown">
-                  <Link
-                    to="#"
-                    className="dropdown-toggle btn btn-white btn-md d-inline-flex align-items-center"
-                    data-bs-toggle="dropdown"
-                  >
-                    Product
-                  </Link>
-                  <ul className="dropdown-menu dropdown-menu-end p-3"></ul>
-                </div>
+              <div className="d-flex table-dropdown my-xl-auto right-content align-items-center flex-wrap gap-2">
+                {refreshing && (
+                  <span className="text-muted small me-2">
+                    <span className="spinner-border spinner-border-sm me-1 text-primary" />
+                    Refreshing...
+                  </span>
+                )}
+                <select
+                  className="form-select form-select-sm"
+                  style={{ width: "auto", minWidth: 150 }}
+                  value={selectedWarehouse}
+                  onChange={(e) => setSelectedWarehouse(e.target.value)}
+                  aria-label="Filter by warehouse"
+                >
+                  <option value="ALL">All Warehouses</option>
+                  {warehouses.map((w) => (
+                    <option key={w.id} value={w.id}>
+                      {w.name}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  className="form-select form-select-sm"
+                  style={{ width: "auto", minWidth: 140 }}
+                  value={selectedStatus}
+                  onChange={(e) => setSelectedStatus(e.target.value)}
+                  aria-label="Filter by stock status"
+                >
+                  <option value="ALL">All Statuses</option>
+                  <option value="In Stock">In Stock</option>
+                  <option value="Low Stock">Low Stock</option>
+                  <option value="Out of Stock">Out of Stock</option>
+                </select>
               </div>
             </div>
 
@@ -220,268 +486,188 @@ const Managestock = () => {
                     <i className="ti ti-database-off fs-40 text-danger d-block mb-2" />
                     <h5 className="text-danger">Could not load inventory</h5>
                     <p className="text-muted">{error}</p>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={() => fetchStockData()}
+                    >
+                      Retry
+                    </button>
                   </div>
                 )}
-                {!loading && !error && <Table columns={columns} dataSource={dataSource} />}
+                {!loading && !error && filteredData.length === 0 && (
+                  <div className="text-center py-5">
+                    <i className="ti ti-package-off fs-40 text-muted d-block mb-2" />
+                    <h5 className="text-muted">No inventory records found</h5>
+                    <p className="text-muted">
+                      {searchTerm.trim() || selectedWarehouse !== "ALL" || selectedStatus !== "ALL"
+                        ? "Try clearing your search or filter selections."
+                        : "Add products with opening stock to see inventory here."}
+                    </p>
+                  </div>
+                )}
+                {!loading && !error && filteredData.length > 0 && (
+                  <Table columns={columns} dataSource={filteredData} hideSearch />
+                )}
               </div>
             </div>
           </div>
-          {/* /product list */}
         </div>
         <CommonFooter />
       </div>
-      <CommonDeleteModal />
 
-      {/* Add Stock */}
-      <div className="modal fade" id="add-units">
-        <div className="modal-dialog modal-dialog-centered stock-adjust-modal">
-          <div className="modal-content">
-            <div className="modal-header">
-              <div className="page-title">
-                <h4>Add Stock</h4>
-              </div>
-              <button
-                type="button"
-                className="close"
-                data-bs-dismiss="modal"
-                aria-label="Close"
-              >
-                <span aria-hidden="true">×</span>
-              </button>
-            </div>
-            <form action="manage-stocks.html">
-              <div className="modal-body">
-                <div className="row">
-                  <div className="col-lg-12">
-                    <div className="mb-3">
-                      <label className="form-label">
-                        Warehouse <span className="text-danger ms-1">*</span>
-                      </label>
-                      <Select
-                        classNamePrefix="react-select"
-                        options={WareHouse}
-                        placeholder="Choose"
-                      />
-                    </div>
-                  </div>
-                  <div className="col-lg-12">
-                    <div className="mb-3">
-                      <label className="form-label">
-                        Store <span className="text-danger ms-1">*</span>
-                      </label>
-                      <Select
-                        classNamePrefix="react-select"
-                        options={Store}
-                        placeholder="Choose"
-                      />
-                    </div>
-                  </div>
-                  <div className="col-lg-12">
-                    <div className="mb-3">
-                      <label className="form-label">
-                        Responsible Person{" "}
-                        <span className="text-danger ms-1">*</span>
-                      </label>
-                      <Select
-                        classNamePrefix="react-select"
-                        options={ResponsiblePerson}
-                        placeholder="Choose"
-                      />
-                    </div>
-                  </div>
-                  <div className="col-lg-12">
-                    <div className="search-form mb-0">
-                      <label className="form-label">
-                        Product <span className="text-danger ms-1">*</span>
-                      </label>
-                      <input
-                        type="text"
-                        className="form-control"
-                        placeholder="Select Product"
-                      />
-                      <i data-feather="search" className="feather-search" />
-                    </div>
-                  </div>
+      {/* Controlled Stock Adjustment Modal */}
+      {adjustModalOpen && (
+        <div
+          className="modal fade show d-block"
+          tabIndex={-1}
+          role="dialog"
+          aria-modal="true"
+          style={{ backgroundColor: "rgba(9, 13, 26, 0.55)", zIndex: 1060 }}
+        >
+          <div className="modal-dialog modal-dialog-centered">
+            <div className="modal-content">
+              <div className="modal-header">
+                <div className="page-title">
+                  <h4 className="mb-0">Adjust Stock</h4>
                 </div>
-              </div>
-              <div className="modal-footer">
                 <button
                   type="button"
-                  className="btn btn-secondary me-2"
-                  data-bs-dismiss="modal"
+                  className="close bg-danger text-white fs-16 btn-close"
+                  aria-label="Close"
+                  disabled={adjustSubmitting}
+                  onClick={() => setAdjustModalOpen(false)}
                 >
-                  Cancel
+                  <span aria-hidden="true">×</span>
                 </button>
-                <Link to="#" className="btn btn-primary" data-bs-dismiss="modal">
-                  Add Stock
-                </Link>
               </div>
-            </form>
-          </div>
-        </div>
-      </div>
-      {/* /Add Stock */}
-      {/* Edit Stock */}
-      <div className="modal fade" id="edit-units">
-        <div className="modal-dialog modal-dialog-centered stock-adjust-modal">
-          <div className="modal-content">
-            <div className="modal-header">
-              <div className="page-title">
-                <h4>Edit Stock</h4>
-              </div>
-              <button
-                type="button"
-                className="close"
-                data-bs-dismiss="modal"
-                aria-label="Close"
-              >
-                <span aria-hidden="true">×</span>
-              </button>
-            </div>
-            <form>
-              <div className="modal-body">
-                <div className="row">
-                  <div className="col-lg-12">
-                    <div className="mb-3">
-                      <label className="form-label">
-                        Warehouse<span className="text-danger ms-1">*</span>
-                      </label>
-                      <Select
-                        classNamePrefix="react-select"
-                        options={WareHouse}
-                        placeholder="Choose"
-                      />
-                    </div>
+              <form onSubmit={handleAdjustSubmit}>
+                <div className="modal-body">
+                  {adjustError && <div className="alert alert-danger py-2">{adjustError}</div>}
+                  <div className="mb-3">
+                    <label className="form-label">
+                      Warehouse <span className="text-danger">*</span>
+                    </label>
+                    <select
+                      className="form-select"
+                      value={adjustForm.warehouseId}
+                      onChange={(e) =>
+                        setAdjustForm({ ...adjustForm, warehouseId: e.target.value })
+                      }
+                      required
+                    >
+                      <option value="">Select Warehouse</option>
+                      {warehouses.map((w) => (
+                        <option key={w.id} value={w.id}>
+                          {w.name}
+                        </option>
+                      ))}
+                    </select>
                   </div>
-                  <div className="col-lg-12">
-                    <div className="mb-3">
-                      <label className="form-label">
-                        Shop<span className="text-danger ms-1">*</span>
-                      </label>
-                      <Select
-                        classNamePrefix="react-select"
-                        options={Shop}
-                        placeholder="Choose"
-                      />
-                    </div>
+                  <div className="mb-3">
+                    <label className="form-label">
+                      Product <span className="text-danger">*</span>
+                    </label>
+                    <select
+                      className="form-select"
+                      value={adjustForm.productId}
+                      onChange={(e) => {
+                        const nextProd = dataSource.find((p) => p.id === e.target.value);
+                        setAdjustForm({
+                          ...adjustForm,
+                          productId: e.target.value,
+                          variantId: nextProd?.variants?.[0]?.id || "",
+                        });
+                      }}
+                      required
+                    >
+                      <option value="">Select Product</option>
+                      {dataSource.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.productName} ({p.sku}) — Stock: {p.quantity}
+                        </option>
+                      ))}
+                    </select>
                   </div>
-                  <div className="col-lg-12">
+                  {selectedProductForAdjust?.variants?.length > 0 && (
                     <div className="mb-3">
-                      <label className="form-label">
-                        Responsible Person
-                        <span className="text-danger ms-1">*</span>
-                      </label>
-                      <Select
-                        classNamePrefix="react-select"
-                        options={ResponsiblePerson}
-                        placeholder="Choose"
-                      />
+                      <label className="form-label">Variant (Color / Size)</label>
+                      <select
+                        className="form-select"
+                        value={adjustForm.variantId}
+                        onChange={(e) =>
+                          setAdjustForm({ ...adjustForm, variantId: e.target.value })
+                        }
+                      >
+                        {selectedProductForAdjust.variants.map((v) => (
+                          <option key={v.id} value={v.id}>
+                            {v.color} / {v.size} ({v.sku}) — Qty: {v.stockQty}
+                          </option>
+                        ))}
+                      </select>
                     </div>
-                  </div>
-                  <div className="col-lg-12">
-                    <div className="search-form mb-3">
+                  )}
+                  <div className="row g-3 mb-3">
+                    <div className="col-6">
+                      <label className="form-label">Action</label>
+                      <select
+                        className="form-select"
+                        value={adjustForm.actionType}
+                        onChange={(e) =>
+                          setAdjustForm({ ...adjustForm, actionType: e.target.value })
+                        }
+                      >
+                        <option value="ADD">Add Stock (+)</option>
+                        <option value="SUBTRACT">Subtract Stock (-)</option>
+                      </select>
+                    </div>
+                    <div className="col-6">
                       <label className="form-label">
-                        Product<span className="text-danger ms-1">*</span>
+                        Quantity <span className="text-danger">*</span>
                       </label>
                       <input
-                        type="text"
+                        type="number"
+                        min="1"
+                        step="1"
                         className="form-control"
-                        placeholder="Select Product"
-                        defaultValue=""
+                        value={adjustForm.quantity}
+                        onChange={(e) =>
+                          setAdjustForm({ ...adjustForm, quantity: e.target.value })
+                        }
+                        required
                       />
-                      <Search className="feather-search" />
                     </div>
                   </div>
-                  <div className="col-lg-12">
-                    <div className="modal-body-table">
-                      <div className="table-responsive">
-                        <table className="table  datanew">
-                          <thead>
-                            <tr>
-                              <th>Product</th>
-                              <th>SKU</th>
-                              <th>Category</th>
-                              <th>Qty</th>
-                              <th className="no-sort" />
-                            </tr>
-                          </thead>
-                          <tbody>
-                            <tr>
-                              <td>
-                                <div className="d-flex align-items-center">
-                                  <Link
-                                    to="#"
-                                    className="avatar avatar-md"
-                                  >
-                                    <ImageWithBasePath
-                                      src="assets/img/products/stock-img-02.png"
-                                      alt="product"
-                                    />
-                                  </Link>
-                                  <Link to="#">—</Link>
-                                </div>
-                              </td>
-                              <td>—</td>
-                              <td>—</td>
-                              <td>
-                                <div className="product-quantity bg-gray-transparent border-0">
-                                  <span className="quantity-btn">
-                                    <MinusCircle />
-                                    onClick={handleDecrement}
-                                  </span>
-                                  <input
-                                    type="text"
-                                    className="quntity-input bg-transparent"
-                                    defaultValue={2}
-                                  />
-                                  <span className="quantity-btn">
-                                    +
-                                    <PlusCircle className="plus-circle" />
-                                    onClick={handleIncrement}
-                                  </span>
-                                </div>
-                              </td>
-                              <td>
-                                <div className="d-flex align-items-center justify-content-between edit-delete-action">
-                                  <Link
-                                    className="d-flex align-items-center border rounded p-2"
-                                    to="#"
-                                  >
-                                    <i
-                                      data-feather="trash-2"
-                                      className="feather-trash-2"
-                                    />
-                                  </Link>
-                                </div>
-                              </td>
-                            </tr>
-                          </tbody>
-                        </table>
-                      </div>
-                    </div>
+                  <div className="mb-0">
+                    <label className="form-label">Reason / Notes</label>
+                    <input
+                      type="text"
+                      className="form-control"
+                      placeholder="e.g., Restock shipment or physical count adjustment"
+                      value={adjustForm.reason}
+                      onChange={(e) => setAdjustForm({ ...adjustForm, reason: e.target.value })}
+                    />
                   </div>
                 </div>
-              </div>
-              <div className="modal-footer">
-                <button
-                  type="button"
-                  className="btn btn-secondary me-2"
-                  data-bs-dismiss="modal"
-                >
-                  Cancel
-                </button>
-                <Link to="#" className="btn btn-primary" data-bs-dismiss="modal">
-                  Save Changes
-                </Link>
-              </div>
-            </form>
+                <div className="modal-footer">
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    disabled={adjustSubmitting}
+                    onClick={() => setAdjustModalOpen(false)}
+                  >
+                    Cancel
+                  </button>
+                  <button type="submit" className="btn btn-primary" disabled={adjustSubmitting}>
+                    {adjustSubmitting ? "Saving..." : "Save Adjustment"}
+                  </button>
+                </div>
+              </form>
+            </div>
           </div>
         </div>
-      </div>
-      {/* /Edit Stock */}
-
+      )}
     </>
-
   );
 };
 

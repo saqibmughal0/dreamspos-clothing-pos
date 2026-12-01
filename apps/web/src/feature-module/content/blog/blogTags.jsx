@@ -203,17 +203,6 @@ const BlogTags = () => {
       </div>
       {/* /product list */}
     </div>
-    <div className="footer d-sm-flex align-items-center justify-content-between border-top bg-white p-3">
-      <p className="mb-0 text-gray-9">
-        2014-2025 © DreamsPOS. All Right Reserved
-      </p>
-      <p>
-        Designed &amp; Developed By{" "}
-        <Link to="#" className="text-primary">
-          Dreams
-        </Link>
-      </p>
-    </div>
   </div>
   {/* Add Tag */}
   <div className="modal fade" id="add_blog-tags">

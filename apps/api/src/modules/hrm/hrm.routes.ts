@@ -5,8 +5,17 @@ import { UserRole } from "@dreamspos/shared";
 
 export const hrmRouter = Router();
 hrmRouter.use(authenticate);
+hrmRouter.use(requireRoles([UserRole.SUPER_ADMIN, UserRole.ADMIN, UserRole.STORE_MANAGER]));
 
 const hrmWriteRoles = [UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.STORE_MANAGER];
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const PHONE_RE = /^[+\d\s()-]{7,20}$/;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const VALID_EMP_STATUSES = new Set(["ACTIVE", "INACTIVE"]);
+
+function canViewSalary(role?: UserRole): boolean {
+  return Boolean(role && hrmWriteRoles.includes(role));
+}
 
 // --- DEPARTMENTS ---
 hrmRouter.get("/departments", async (req: Request, res: Response, next: NextFunction) => {
@@ -21,23 +30,122 @@ hrmRouter.get("/departments", async (req: Request, res: Response, next: NextFunc
   } catch (err) { next(err); }
 });
 
+hrmRouter.get("/departments/:id", async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const id = String(req.params.id);
+    if (!UUID_RE.test(id)) {
+      res.status(400).json({ success: false, message: "Invalid department ID." });
+      return;
+    }
+    const companyId = req.user!.companyId;
+    const department = await prisma.department.findFirst({
+      where: { id, companyId },
+      include: { _count: { select: { employees: true } } },
+    });
+    if (!department) {
+      res.status(404).json({ success: false, message: "Department not found" });
+      return;
+    }
+    res.json({ success: true, data: department });
+  } catch (err) { next(err); }
+});
+
 hrmRouter.post("/departments", requireRoles(hrmWriteRoles), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const companyId = req.user!.companyId;
-    const { name, code, description, isActive } = req.body;
-    if (!name) { res.status(400).json({ success: false, message: "Department name is required" }); return; }
+    const { name, code, description, isActive } = req.body || {};
+    const trimmedName = typeof name === "string" ? name.trim() : "";
+    if (!trimmedName) { res.status(400).json({ success: false, message: "Department name is required" }); return; }
+    const trimmedCode = code !== undefined && code !== null ? String(code).trim() : "";
+    if (trimmedCode) {
+      const dup = await prisma.department.findFirst({
+        where: { companyId, code: trimmedCode },
+      });
+      if (dup) {
+        res.status(409).json({ success: false, message: `Department code "${trimmedCode}" is already in use.` });
+        return;
+      }
+    }
     const created = await prisma.department.create({
-      data: { companyId, name: String(name).trim(), code: code || null, description: description || null, isActive: isActive !== false }
+      data: {
+        companyId,
+        name: trimmedName,
+        code: trimmedCode || null,
+        description: description ? String(description).trim() || null : null,
+        isActive: isActive !== false,
+      },
+      include: { _count: { select: { employees: true } } },
     });
     res.status(201).json({ success: true, data: created });
   } catch (err) { next(err); }
 });
 
+hrmRouter.put("/departments/:id", requireRoles(hrmWriteRoles), async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const id = String(req.params.id);
+    if (!UUID_RE.test(id)) {
+      res.status(400).json({ success: false, message: "Invalid department ID." });
+      return;
+    }
+    const companyId = req.user!.companyId;
+    const existing = await prisma.department.findFirst({ where: { id, companyId } });
+    if (!existing) {
+      res.status(404).json({ success: false, message: "Department not found" });
+      return;
+    }
+
+    const { name, code, description, isActive } = req.body || {};
+    if (name !== undefined && !String(name).trim()) {
+      res.status(400).json({ success: false, message: "Department name cannot be empty." });
+      return;
+    }
+
+    const nextCode = code !== undefined ? (code !== null ? String(code).trim() : "") : undefined;
+    if (nextCode) {
+      const dup = await prisma.department.findFirst({
+        where: { companyId, code: nextCode, id: { not: existing.id } },
+      });
+      if (dup) {
+        res.status(409).json({ success: false, message: `Department code "${nextCode}" is already in use.` });
+        return;
+      }
+    }
+
+    const updated = await prisma.department.update({
+      where: { id: existing.id },
+      data: {
+        ...(name !== undefined ? { name: String(name).trim() } : {}),
+        ...(nextCode !== undefined ? { code: nextCode || null } : {}),
+        ...(description !== undefined ? { description: description ? String(description).trim() || null : null } : {}),
+        ...(isActive !== undefined ? { isActive: Boolean(isActive) } : {}),
+      },
+      include: { _count: { select: { employees: true } } },
+    });
+
+    res.json({ success: true, data: updated });
+  } catch (err) { next(err); }
+});
+
 hrmRouter.delete("/departments/:id", requireRoles(hrmWriteRoles), async (req: Request, res: Response, next: NextFunction) => {
   try {
+    const id = String(req.params.id);
+    if (!UUID_RE.test(id)) {
+      res.status(400).json({ success: false, message: "Invalid department ID." });
+      return;
+    }
     const companyId = req.user!.companyId;
-    const existing = await prisma.department.findFirst({ where: { id: String(req.params.id), companyId } });
+    const existing = await prisma.department.findFirst({
+      where: { id, companyId },
+      include: { _count: { select: { employees: true } } },
+    });
     if (!existing) { res.status(404).json({ success: false, message: "Department not found" }); return; }
+    if ((existing._count?.employees ?? 0) > 0) {
+      res.status(409).json({
+        success: false,
+        message: "Cannot delete department with assigned employees. Set status to Inactive instead.",
+      });
+      return;
+    }
     await prisma.department.delete({ where: { id: existing.id } });
     res.json({ success: true, message: "Department deleted" });
   } catch (err) { next(err); }
@@ -56,54 +164,283 @@ hrmRouter.get("/designations", async (req: Request, res: Response, next: NextFun
   } catch (err) { next(err); }
 });
 
+hrmRouter.get("/designations/:id", async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const id = String(req.params.id);
+    if (!UUID_RE.test(id)) {
+      res.status(400).json({ success: false, message: "Invalid designation ID." });
+      return;
+    }
+    const companyId = req.user!.companyId;
+    const designation = await prisma.designation.findFirst({
+      where: { id, companyId },
+      include: { _count: { select: { employees: true } } },
+    });
+    if (!designation) {
+      res.status(404).json({ success: false, message: "Designation not found" });
+      return;
+    }
+    res.json({ success: true, data: designation });
+  } catch (err) { next(err); }
+});
+
 hrmRouter.post("/designations", requireRoles(hrmWriteRoles), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const companyId = req.user!.companyId;
-    const { name, description, isActive } = req.body;
-    if (!name) { res.status(400).json({ success: false, message: "Designation name is required" }); return; }
+    const { name, description, isActive } = req.body || {};
+    const trimmedName = typeof name === "string" ? name.trim() : "";
+    if (!trimmedName) { res.status(400).json({ success: false, message: "Designation name is required" }); return; }
+    const dup = await prisma.designation.findFirst({
+      where: { companyId, name: trimmedName },
+    });
+    if (dup) {
+      res.status(409).json({ success: false, message: `Designation "${trimmedName}" already exists.` });
+      return;
+    }
     const created = await prisma.designation.create({
-      data: { companyId, name: String(name).trim(), description: description || null, isActive: isActive !== false }
+      data: {
+        companyId,
+        name: trimmedName,
+        description: description ? String(description).trim() || null : null,
+        isActive: isActive !== false,
+      },
+      include: { _count: { select: { employees: true } } },
     });
     res.status(201).json({ success: true, data: created });
   } catch (err) { next(err); }
 });
 
+hrmRouter.put("/designations/:id", requireRoles(hrmWriteRoles), async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const id = String(req.params.id);
+    if (!UUID_RE.test(id)) {
+      res.status(400).json({ success: false, message: "Invalid designation ID." });
+      return;
+    }
+    const companyId = req.user!.companyId;
+    const existing = await prisma.designation.findFirst({ where: { id, companyId } });
+    if (!existing) {
+      res.status(404).json({ success: false, message: "Designation not found" });
+      return;
+    }
+
+    const { name, description, isActive } = req.body || {};
+    const nextName = name !== undefined ? String(name).trim() : undefined;
+    if (nextName !== undefined && !nextName) {
+      res.status(400).json({ success: false, message: "Designation name cannot be empty." });
+      return;
+    }
+    if (nextName && nextName.toLowerCase() !== existing.name.toLowerCase()) {
+      const dup = await prisma.designation.findFirst({
+        where: { companyId, name: nextName, id: { not: existing.id } },
+      });
+      if (dup) {
+        res.status(409).json({ success: false, message: `Designation "${nextName}" already exists.` });
+        return;
+      }
+    }
+
+    const updated = await prisma.designation.update({
+      where: { id: existing.id },
+      data: {
+        ...(nextName !== undefined ? { name: nextName } : {}),
+        ...(description !== undefined ? { description: description ? String(description).trim() || null : null } : {}),
+        ...(isActive !== undefined ? { isActive: Boolean(isActive) } : {}),
+      },
+      include: { _count: { select: { employees: true } } },
+    });
+
+    res.json({ success: true, data: updated });
+  } catch (err) { next(err); }
+});
+
 hrmRouter.delete("/designations/:id", requireRoles(hrmWriteRoles), async (req: Request, res: Response, next: NextFunction) => {
   try {
+    const id = String(req.params.id);
+    if (!UUID_RE.test(id)) {
+      res.status(400).json({ success: false, message: "Invalid designation ID." });
+      return;
+    }
     const companyId = req.user!.companyId;
-    const existing = await prisma.designation.findFirst({ where: { id: String(req.params.id), companyId } });
+    const existing = await prisma.designation.findFirst({
+      where: { id, companyId },
+      include: { _count: { select: { employees: true } } },
+    });
     if (!existing) { res.status(404).json({ success: false, message: "Designation not found" }); return; }
+    if ((existing._count?.employees ?? 0) > 0) {
+      res.status(409).json({
+        success: false,
+        message: "Cannot delete designation with assigned employees. Set status to Inactive instead.",
+      });
+      return;
+    }
     await prisma.designation.delete({ where: { id: existing.id } });
     res.json({ success: true, message: "Designation deleted" });
   } catch (err) { next(err); }
 });
 
 // --- SHIFTS ---
+const TIME_24H_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
+
 hrmRouter.get("/shifts", async (req: Request, res: Response, next: NextFunction) => {
   try {
     const companyId = req.user!.companyId;
-    const items = await prisma.shift.findMany({ where: { companyId }, orderBy: { name: "asc" } });
+    const items = await prisma.shift.findMany({
+      where: { companyId },
+      include: { _count: { select: { employees: true } } },
+      orderBy: { name: "asc" },
+    });
     res.json({ success: true, data: { items } });
+  } catch (err) { next(err); }
+});
+
+hrmRouter.get("/shifts/:id", async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const id = String(req.params.id);
+    if (!UUID_RE.test(id)) {
+      res.status(400).json({ success: false, message: "Invalid shift ID." });
+      return;
+    }
+    const companyId = req.user!.companyId;
+    const shift = await prisma.shift.findFirst({
+      where: { id, companyId },
+      include: { _count: { select: { employees: true } } },
+    });
+    if (!shift) {
+      res.status(404).json({ success: false, message: "Shift not found" });
+      return;
+    }
+    res.json({ success: true, data: shift });
   } catch (err) { next(err); }
 });
 
 hrmRouter.post("/shifts", requireRoles(hrmWriteRoles), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const companyId = req.user!.companyId;
-    const { name, startTime, endTime, breakMinutes } = req.body;
-    if (!name || !startTime || !endTime) { res.status(400).json({ success: false, message: "Shift name, startTime, and endTime are required" }); return; }
+    const { name, startTime, endTime, breakMinutes, isActive } = req.body || {};
+    const trimmedName = typeof name === "string" ? name.trim() : "";
+    if (!trimmedName || !startTime || !endTime) {
+      res.status(400).json({ success: false, message: "Shift name, startTime, and endTime are required" });
+      return;
+    }
+    const sTime = String(startTime).trim();
+    const eTime = String(endTime).trim();
+    if (!TIME_24H_RE.test(sTime) || !TIME_24H_RE.test(eTime)) {
+      res.status(400).json({ success: false, message: "Start time and end time must be in HH:mm format." });
+      return;
+    }
+    if (sTime === eTime) {
+      res.status(400).json({ success: false, message: "Start time and end time cannot be identical." });
+      return;
+    }
+    const brk = breakMinutes !== undefined && breakMinutes !== "" ? Number(breakMinutes) : 0;
+    if (!Number.isFinite(brk) || !Number.isInteger(brk) || brk < 0 || brk > 720) {
+      res.status(400).json({ success: false, message: "Break duration must be a whole number between 0 and 720 minutes." });
+      return;
+    }
+    const dup = await prisma.shift.findFirst({ where: { companyId, name: trimmedName } });
+    if (dup) {
+      res.status(409).json({ success: false, message: `Shift "${trimmedName}" already exists.` });
+      return;
+    }
     const created = await prisma.shift.create({
-      data: { companyId, name: String(name).trim(), startTime: String(startTime), endTime: String(endTime), breakMinutes: Number(breakMinutes || 0) }
+      data: {
+        companyId,
+        name: trimmedName,
+        startTime: sTime,
+        endTime: eTime,
+        breakMinutes: brk,
+        isActive: isActive !== false,
+      },
+      include: { _count: { select: { employees: true } } },
     });
     res.status(201).json({ success: true, data: created });
   } catch (err) { next(err); }
 });
 
+hrmRouter.put("/shifts/:id", requireRoles(hrmWriteRoles), async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const id = String(req.params.id);
+    if (!UUID_RE.test(id)) {
+      res.status(400).json({ success: false, message: "Invalid shift ID." });
+      return;
+    }
+    const companyId = req.user!.companyId;
+    const existing = await prisma.shift.findFirst({ where: { id, companyId } });
+    if (!existing) {
+      res.status(404).json({ success: false, message: "Shift not found" });
+      return;
+    }
+
+    const { name, startTime, endTime, breakMinutes, isActive } = req.body || {};
+    const nextName = name !== undefined ? String(name).trim() : existing.name;
+    if (!nextName) {
+      res.status(400).json({ success: false, message: "Shift name cannot be empty." });
+      return;
+    }
+    if (nextName.toLowerCase() !== existing.name.toLowerCase()) {
+      const dup = await prisma.shift.findFirst({
+        where: { companyId, name: nextName, id: { not: existing.id } },
+      });
+      if (dup) {
+        res.status(409).json({ success: false, message: `Shift "${nextName}" already exists.` });
+        return;
+      }
+    }
+
+    const nextStart = startTime !== undefined ? String(startTime).trim() : existing.startTime;
+    const nextEnd = endTime !== undefined ? String(endTime).trim() : existing.endTime;
+    if (!TIME_24H_RE.test(nextStart) || !TIME_24H_RE.test(nextEnd)) {
+      res.status(400).json({ success: false, message: "Start time and end time must be in HH:mm format." });
+      return;
+    }
+    if (nextStart === nextEnd) {
+      res.status(400).json({ success: false, message: "Start time and end time cannot be identical." });
+      return;
+    }
+
+    const nextBreak = breakMinutes !== undefined && breakMinutes !== "" ? Number(breakMinutes) : existing.breakMinutes;
+    if (!Number.isFinite(nextBreak) || !Number.isInteger(nextBreak) || nextBreak < 0 || nextBreak > 720) {
+      res.status(400).json({ success: false, message: "Break duration must be a whole number between 0 and 720 minutes." });
+      return;
+    }
+
+    const updated = await prisma.shift.update({
+      where: { id: existing.id },
+      data: {
+        name: nextName,
+        startTime: nextStart,
+        endTime: nextEnd,
+        breakMinutes: nextBreak,
+        ...(isActive !== undefined ? { isActive: Boolean(isActive) } : {}),
+      },
+      include: { _count: { select: { employees: true } } },
+    });
+
+    res.json({ success: true, data: updated });
+  } catch (err) { next(err); }
+});
+
 hrmRouter.delete("/shifts/:id", requireRoles(hrmWriteRoles), async (req: Request, res: Response, next: NextFunction) => {
   try {
+    const id = String(req.params.id);
+    if (!UUID_RE.test(id)) {
+      res.status(400).json({ success: false, message: "Invalid shift ID." });
+      return;
+    }
     const companyId = req.user!.companyId;
-    const existing = await prisma.shift.findFirst({ where: { id: String(req.params.id), companyId } });
+    const existing = await prisma.shift.findFirst({
+      where: { id, companyId },
+      include: { _count: { select: { employees: true } } },
+    });
     if (!existing) { res.status(404).json({ success: false, message: "Shift not found" }); return; }
+    if ((existing._count?.employees ?? 0) > 0) {
+      res.status(409).json({
+        success: false,
+        message: "Cannot delete shift assigned to employees. Set status to Inactive instead.",
+      });
+      return;
+    }
     await prisma.shift.delete({ where: { id: existing.id } });
     res.json({ success: true, message: "Shift deleted" });
   } catch (err) { next(err); }
@@ -113,6 +450,7 @@ hrmRouter.delete("/shifts/:id", requireRoles(hrmWriteRoles), async (req: Request
 hrmRouter.get("/employees", async (req: Request, res: Response, next: NextFunction) => {
   try {
     const companyId = req.user!.companyId;
+    const showSalary = canViewSalary(req.user?.role);
     const items = await prisma.employee.findMany({
       where: { companyId },
       include: { department: true, designation: true, shift: true },
@@ -121,8 +459,38 @@ hrmRouter.get("/employees", async (req: Request, res: Response, next: NextFuncti
     res.json({
       success: true,
       data: {
-        items: items.map(e => ({ ...e, basicSalary: Number(e.basicSalary) }))
+        items: items.map((e) => ({
+          ...e,
+          basicSalary: showSalary ? Number(e.basicSalary) : null,
+        })),
       }
+    });
+  } catch (err) { next(err); }
+});
+
+hrmRouter.get("/employees/:id", async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const id = String(req.params.id);
+    if (!UUID_RE.test(id)) {
+      res.status(400).json({ success: false, message: "Invalid employee ID." });
+      return;
+    }
+    const companyId = req.user!.companyId;
+    const showSalary = canViewSalary(req.user?.role);
+    const employee = await prisma.employee.findFirst({
+      where: { id, companyId },
+      include: { department: true, designation: true, shift: true },
+    });
+    if (!employee) {
+      res.status(404).json({ success: false, message: "Employee not found" });
+      return;
+    }
+    res.json({
+      success: true,
+      data: {
+        ...employee,
+        basicSalary: showSalary ? Number(employee.basicSalary) : null,
+      },
     });
   } catch (err) { next(err); }
 });
@@ -130,31 +498,205 @@ hrmRouter.get("/employees", async (req: Request, res: Response, next: NextFuncti
 hrmRouter.post("/employees", requireRoles(hrmWriteRoles), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const companyId = req.user!.companyId;
-    const { firstName, lastName, empCode, email, phone, departmentId, designationId, shiftId, basicSalary } = req.body;
-    if (!firstName || !lastName) { res.status(400).json({ success: false, message: "First name and last name are required" }); return; }
+    const { firstName, lastName, empCode, email, phone, departmentId, designationId, shiftId, basicSalary, status } = req.body || {};
+    const fName = typeof firstName === "string" ? firstName.trim() : "";
+    const lName = typeof lastName === "string" ? lastName.trim() : "";
+    if (!fName || !lName) {
+      res.status(400).json({ success: false, message: "First name and last name are required" });
+      return;
+    }
+    const trimmedEmail = email ? String(email).trim() : "";
+    if (trimmedEmail && !EMAIL_RE.test(trimmedEmail)) {
+      res.status(400).json({ success: false, message: "Please provide a valid email address." });
+      return;
+    }
+    const trimmedPhone = phone ? String(phone).trim() : "";
+    if (trimmedPhone && !PHONE_RE.test(trimmedPhone)) {
+      res.status(400).json({ success: false, message: "Please provide a valid phone number (7-20 digits)." });
+      return;
+    }
+    const salaryNum = basicSalary !== undefined && basicSalary !== "" ? Number(basicSalary) : 0;
+    if (Number.isNaN(salaryNum) || salaryNum < 0) {
+      res.status(400).json({ success: false, message: "Basic salary must be 0 or greater." });
+      return;
+    }
+    const normalizedStatus = status ? String(status).trim().toUpperCase() : "ACTIVE";
+    if (!VALID_EMP_STATUSES.has(normalizedStatus)) {
+      res.status(400).json({ success: false, message: "Status must be ACTIVE or INACTIVE." });
+      return;
+    }
     const created = await prisma.employee.create({
       data: {
         companyId,
-        firstName: String(firstName).trim(),
-        lastName: String(lastName).trim(),
+        firstName: fName,
+        lastName: lName,
         empCode: empCode ? String(empCode).trim().toUpperCase() : "EMP-" + Date.now().toString().slice(-5),
-        email: email || null,
-        phone: phone || null,
+        email: trimmedEmail || null,
+        phone: trimmedPhone || null,
         departmentId: departmentId || null,
         designationId: designationId || null,
         shiftId: shiftId || null,
-        basicSalary: Number(basicSalary || 0)
+        basicSalary: salaryNum,
+        status: normalizedStatus,
       }
     });
-    res.status(201).json({ success: true, data: created });
-  } catch (err) { next(err); }
+    res.status(201).json({ success: true, data: { ...created, basicSalary: Number(created.basicSalary) } });
+  } catch (err: any) {
+    if (err?.code === "P2002") {
+      res.status(409).json({ success: false, message: "An employee with this Employee ID already exists." });
+      return;
+    }
+    next(err);
+  }
+});
+
+hrmRouter.put("/employees/:id", requireRoles(hrmWriteRoles), async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const id = String(req.params.id);
+    if (!UUID_RE.test(id)) {
+      res.status(400).json({ success: false, message: "Invalid employee ID." });
+      return;
+    }
+    const companyId = req.user!.companyId;
+    const existing = await prisma.employee.findFirst({ where: { id, companyId } });
+    if (!existing) {
+      res.status(404).json({ success: false, message: "Employee not found" });
+      return;
+    }
+
+    const { firstName, lastName, empCode, email, phone, departmentId, designationId, shiftId, basicSalary, status } = req.body || {};
+
+    if (firstName !== undefined && !String(firstName).trim()) {
+      res.status(400).json({ success: false, message: "First name cannot be empty." });
+      return;
+    }
+    if (lastName !== undefined && !String(lastName).trim()) {
+      res.status(400).json({ success: false, message: "Last name cannot be empty." });
+      return;
+    }
+    if (email !== undefined && email !== null && String(email).trim() !== "") {
+      if (!EMAIL_RE.test(String(email).trim())) {
+        res.status(400).json({ success: false, message: "Please provide a valid email address." });
+        return;
+      }
+    }
+    if (phone !== undefined && phone !== null && String(phone).trim() !== "") {
+      if (!PHONE_RE.test(String(phone).trim())) {
+        res.status(400).json({ success: false, message: "Please provide a valid phone number (7-20 digits)." });
+        return;
+      }
+    }
+    if (basicSalary !== undefined && basicSalary !== null && basicSalary !== "") {
+      const sal = Number(basicSalary);
+      if (Number.isNaN(sal) || sal < 0) {
+        res.status(400).json({ success: false, message: "Basic salary must be 0 or greater." });
+        return;
+      }
+    }
+    if (status !== undefined) {
+      const normalizedStatus = String(status).trim().toUpperCase();
+      if (!VALID_EMP_STATUSES.has(normalizedStatus)) {
+        res.status(400).json({ success: false, message: "Status must be ACTIVE or INACTIVE." });
+        return;
+      }
+    }
+
+    // Validate company ownership of optional relational IDs
+    if (departmentId) {
+      const dep = await prisma.department.findFirst({ where: { id: String(departmentId), companyId } });
+      if (!dep) {
+        res.status(400).json({ success: false, message: "Invalid department selected." });
+        return;
+      }
+    }
+    if (designationId) {
+      const des = await prisma.designation.findFirst({ where: { id: String(designationId), companyId } });
+      if (!des) {
+        res.status(400).json({ success: false, message: "Invalid designation selected." });
+        return;
+      }
+    }
+    if (shiftId) {
+      const sh = await prisma.shift.findFirst({ where: { id: String(shiftId), companyId } });
+      if (!sh) {
+        res.status(400).json({ success: false, message: "Invalid shift selected." });
+        return;
+      }
+    }
+
+    // Check empCode uniqueness if changed
+    const normalizedCode = empCode !== undefined ? String(empCode).trim().toUpperCase() : undefined;
+    if (normalizedCode !== undefined) {
+      if (!normalizedCode) {
+        res.status(400).json({ success: false, message: "Employee ID cannot be empty." });
+        return;
+      }
+      if (normalizedCode !== existing.empCode) {
+        const dup = await prisma.employee.findFirst({
+          where: { companyId, empCode: normalizedCode, id: { not: existing.id } },
+        });
+        if (dup) {
+          res.status(409).json({ success: false, message: `Employee ID "${normalizedCode}" is already in use.` });
+          return;
+        }
+      }
+    }
+
+    // Only update Employee record; historical Payroll, Attendance & Leave records remain untouched
+    const updated = await prisma.employee.update({
+      where: { id: existing.id },
+      data: {
+        ...(firstName !== undefined ? { firstName: String(firstName).trim() } : {}),
+        ...(lastName !== undefined ? { lastName: String(lastName).trim() } : {}),
+        ...(normalizedCode !== undefined ? { empCode: normalizedCode } : {}),
+        ...(email !== undefined ? { email: email ? String(email).trim() || null : null } : {}),
+        ...(phone !== undefined ? { phone: phone ? String(phone).trim() || null : null } : {}),
+        ...(departmentId !== undefined ? { departmentId: departmentId || null } : {}),
+        ...(designationId !== undefined ? { designationId: designationId || null } : {}),
+        ...(shiftId !== undefined ? { shiftId: shiftId || null } : {}),
+        ...(basicSalary !== undefined && basicSalary !== "" ? { basicSalary: Number(basicSalary) } : {}),
+        ...(status !== undefined ? { status: String(status).trim().toUpperCase() } : {}),
+      },
+      include: { department: true, designation: true, shift: true },
+    });
+
+    res.json({
+      success: true,
+      data: { ...updated, basicSalary: Number(updated.basicSalary) },
+    });
+  } catch (err: any) {
+    if (err?.code === "P2002") {
+      res.status(409).json({ success: false, message: "Employee ID is already in use." });
+      return;
+    }
+    next(err);
+  }
 });
 
 hrmRouter.delete("/employees/:id", requireRoles(hrmWriteRoles), async (req: Request, res: Response, next: NextFunction) => {
   try {
+    const id = String(req.params.id);
+    if (!UUID_RE.test(id)) {
+      res.status(400).json({ success: false, message: "Invalid employee ID." });
+      return;
+    }
     const companyId = req.user!.companyId;
-    const existing = await prisma.employee.findFirst({ where: { id: String(req.params.id), companyId } });
+    const existing = await prisma.employee.findFirst({
+      where: { id, companyId },
+      include: { _count: { select: { payrolls: true, attendances: true, leaves: true } } },
+    });
     if (!existing) { res.status(404).json({ success: false, message: "Employee not found" }); return; }
+    const linked =
+      (existing._count?.payrolls ?? 0) +
+      (existing._count?.attendances ?? 0) +
+      (existing._count?.leaves ?? 0);
+    if (linked > 0) {
+      res.status(409).json({
+        success: false,
+        message: "Cannot delete employee with existing payroll, attendance, or leave history. Set status to INACTIVE instead.",
+      });
+      return;
+    }
     await prisma.employee.delete({ where: { id: existing.id } });
     res.json({ success: true, message: "Employee deleted" });
   } catch (err) { next(err); }

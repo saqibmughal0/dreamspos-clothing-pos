@@ -13,12 +13,19 @@ import { financeExtendedRouter } from "./finance.extended.routes";
 export const financeRouter = Router();
 
 financeRouter.use(authenticate);
+financeRouter.use(requireRoles([UserRole.SUPER_ADMIN, UserRole.ADMIN, UserRole.STORE_MANAGER]));
 
 financeRouter.get("/expense-categories", financeController.listExpenseCategories);
+financeRouter.get("/expense-categories/:id", financeController.getExpenseCategoryById);
 financeRouter.post("/expense-categories", requireRoles([UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.STORE_MANAGER]), validateBody(ExpenseCategoryCreateSchema), financeController.createExpenseCategory);
+financeRouter.put("/expense-categories/:id", requireRoles([UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.STORE_MANAGER]), financeController.updateExpenseCategory);
+financeRouter.delete("/expense-categories/:id", requireRoles([UserRole.ADMIN, UserRole.SUPER_ADMIN]), financeController.deleteExpenseCategory);
 
 financeRouter.get("/expenses", financeController.listExpenses);
+financeRouter.get("/expenses/:id", financeController.getExpenseById);
 financeRouter.post("/expenses", requireRoles([UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.STORE_MANAGER]), validateBody(ExpenseCreateSchema), financeController.createExpense);
+financeRouter.put("/expenses/:id", requireRoles([UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.STORE_MANAGER]), financeController.updateExpense);
+financeRouter.delete("/expenses/:id", requireRoles([UserRole.ADMIN, UserRole.SUPER_ADMIN]), financeController.deleteExpense);
 
 financeRouter.get("/accounts", requireRoles([UserRole.ADMIN, UserRole.SUPER_ADMIN]), financeController.listAccounts);
 

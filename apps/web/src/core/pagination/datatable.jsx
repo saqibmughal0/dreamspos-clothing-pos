@@ -1,24 +1,34 @@
 /* eslint-disable react/prop-types */
 /* eslint-disable no-unused-vars */
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Table } from "antd";
 
-const Datatable = ({ props, columns, dataSource }) => {
+const Datatable = ({ props, columns, dataSource, hideSearch = false }) => {
   const [searchText, setSearchText] = useState("");
   const [selectedRowKeys, setSelectedRowKeys] = useState([]);
   const [filteredDataSource, setFilteredDataSource] = useState(dataSource);
+
+  useEffect(() => {
+    if (!searchText.trim()) {
+      setFilteredDataSource(dataSource);
+    } else {
+      const q = searchText.toLowerCase();
+      setFilteredDataSource(
+        (dataSource || []).filter((record) =>
+          Object.values(record).some((field) =>
+            String(field ?? "").toLowerCase().includes(q)
+          )
+        )
+      );
+    }
+  }, [dataSource, searchText]);
+
   const onSelectChange = (newSelectedRowKeys) => {
     setSelectedRowKeys(newSelectedRowKeys);
   };
 
   const handleSearch = (value) => {
     setSearchText(value);
-    const filteredData = dataSource.filter((record) =>
-      Object.values(record).some((field) =>
-        String(field).toLowerCase().includes(value.toLowerCase())
-      )
-    );
-    setFilteredDataSource(filteredData);
   };
   const rowSelection = {
     selectedRowKeys,
@@ -27,25 +37,28 @@ const Datatable = ({ props, columns, dataSource }) => {
 
   return (
     <>
-      <div className="search-set table-search-set">
-  <div className="search-input">
-    <a href="#" className="btn btn-searchset">
-      <i className="ti ti-search fs-14 feather-search" />
-    </a>
-    <div id="DataTables_Table_0_filter" className="dataTables_filter">
-      <label>
-        {" "}
-        <input
-          type="search"
-          onChange={(e) => handleSearch(e.target.value)}
-          className="form-control form-control-sm"
-          placeholder="Search"
-          aria-controls="DataTables_Table_0"
-        />
-      </label>
-    </div>
-  </div>
-</div>
+      {!hideSearch && (
+        <div className="search-set table-search-set">
+          <div className="search-input">
+            <a href="#" className="btn btn-searchset" onClick={(e) => e.preventDefault()}>
+              <i className="ti ti-search fs-14 feather-search" />
+            </a>
+            <div id="DataTables_Table_0_filter" className="dataTables_filter">
+              <label>
+                {" "}
+                <input
+                  type="search"
+                  value={searchText}
+                  onChange={(e) => handleSearch(e.target.value)}
+                  className="form-control form-control-sm"
+                  placeholder="Search"
+                  aria-controls="DataTables_Table_0"
+                />
+              </label>
+            </div>
+          </div>
+        </div>
+      )}
 
 
     <Table

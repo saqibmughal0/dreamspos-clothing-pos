@@ -15,11 +15,31 @@ const writeRoles = [
 ];
 
 // --- CATEGORIES ---
-catalogRouter.get("/categories", async (_req: Request, res: Response, next: NextFunction) => {
+catalogRouter.get("/categories", async (req: Request, res: Response, next: NextFunction) => {
   try {
+    const companyId = req.user!.companyId;
+    const search = typeof req.query.search === "string" ? req.query.search.trim() : "";
+
+    const where: any = {};
+    if (search) {
+      where.OR = [
+        { name: { contains: search } },
+        { slug: { contains: search } },
+        { code: { contains: search } }
+      ];
+    }
+
     const items = await prisma.category.findMany({
+      where,
       orderBy: { name: "asc" },
-      include: { _count: { select: { products: true } } }
+      include: {
+        _count: {
+          select: {
+            products: { where: { companyId, isActive: true } },
+            subCategories: true
+          }
+        }
+      }
     });
     res.json({ success: true, data: { items } });
   } catch (err) { next(err); }
@@ -60,17 +80,103 @@ catalogRouter.put("/categories/:id", requireRoles(writeRoles), async (req: Reque
 
 catalogRouter.delete("/categories/:id", requireRoles([UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.STORE_MANAGER]), async (req: Request, res: Response, next: NextFunction) => {
   try {
-    await prisma.category.delete({ where: { id: String(req.params.id) } });
-    res.json({ success: true, message: "Category deleted" });
+    const id = String(req.params.id);
+    const companyId = req.user!.companyId;
+
+    const category = await prisma.category.findUnique({
+      where: { id },
+      select: { id: true, name: true }
+    });
+    if (!category) {
+      res.status(404).json({ success: false, message: "Category not found." });
+      return;
+    }
+
+    const [ownProducts, otherCompanyProducts, subCategoriesCount] = await Promise.all([
+      prisma.product.count({ where: { categoryId: id, companyId } }),
+      prisma.product.count({ where: { categoryId: id, companyId: { not: companyId } } }),
+      prisma.subCategory.count({ where: { categoryId: id } })
+    ]);
+
+    if (otherCompanyProducts > 0) {
+      res.status(403).json({
+        success: false,
+        message: "Cannot delete this category because it is referenced by another company's products."
+      });
+      return;
+    }
+
+    if (ownProducts > 0 || subCategoriesCount > 0) {
+      const reasons: string[] = [];
+      if (ownProducts > 0) reasons.push(`${ownProducts} product(s)`);
+      if (subCategoriesCount > 0) reasons.push(`${subCategoriesCount} subcategory(ies)`);
+      res.status(409).json({
+        success: false,
+        message: `Cannot delete "${category.name}" because it is linked to ${reasons.join(" and ")}. Reassign those records first or deactivate the category instead.`,
+        details: {
+          productsCount: ownProducts,
+          subCategoriesCount
+        }
+      });
+      return;
+    }
+
+    await prisma.category.delete({ where: { id } });
+    res.json({
+      success: true,
+      message: `Category "${category.name}" deleted successfully.`
+    });
   } catch (err) { next(err); }
 });
 
 // --- SUBCATEGORIES ---
-catalogRouter.get("/subcategories", async (_req: Request, res: Response, next: NextFunction) => {
+catalogRouter.get("/subcategories", async (req: Request, res: Response, next: NextFunction) => {
   try {
+    const companyId = req.user!.companyId;
+    const search = typeof req.query.search === "string" ? req.query.search.trim() : "";
+    const categoryId = typeof req.query.categoryId === "string" ? req.query.categoryId.trim() : "";
+
+    const where: any = {
+      NOT: {
+        category: {
+          products: {
+            some: { companyId: { not: companyId } },
+            none: { companyId }
+          }
+        }
+      }
+    };
+
+    if (categoryId) {
+      where.categoryId = categoryId;
+    }
+
+    if (search) {
+      where.OR = [
+        { name: { contains: search } },
+        { code: { contains: search } },
+        { description: { contains: search } },
+        { category: { name: { contains: search } } }
+      ];
+    }
+
     const items = await prisma.subCategory.findMany({
+      where,
       orderBy: { name: "asc" },
-      include: { category: { select: { id: true, name: true } } }
+      include: {
+        category: {
+          select: {
+            id: true,
+            name: true,
+            isActive: true,
+            _count: {
+              select: {
+                products: { where: { companyId, isActive: true } }
+              }
+            }
+          }
+        }
+      }
     });
     res.json({ success: true, data: { items } });
   } catch (err) { next(err); }
@@ -78,54 +184,248 @@ catalogRouter.get("/subcategories", async (_req: Request, res: Response, next: N
 
 catalogRouter.post("/subcategories", requireRoles(writeRoles), async (req: Request, res: Response, next: NextFunction) => {
   try {
+    const companyId = req.user!.companyId;
     const { categoryId, name, code, description } = req.body;
-    if (!categoryId || !name) {
-      res.status(400).json({ success: false, message: "Category and name are required" });
+    const cleanCategoryId = categoryId ? String(categoryId).trim() : "";
+    const cleanName = name ? String(name).trim() : "";
+    const cleanCode = code ? String(code).trim().toUpperCase() : "";
+    const cleanDescription =
+      description !== undefined && description !== null && String(description).trim() !== ""
+        ? String(description).trim()
+        : null;
+
+    if (!cleanCategoryId || !cleanName) {
+      res.status(400).json({ success: false, message: "Parent category and sub-category name are required." });
       return;
     }
+    if (cleanName.length > 120) {
+      res.status(400).json({ success: false, message: "Sub-category name must be 120 characters or fewer." });
+      return;
+    }
+    if (cleanCode.length > 50) {
+      res.status(400).json({ success: false, message: "Category code must be 50 characters or fewer." });
+      return;
+    }
+
+    const parentCategory = await prisma.category.findUnique({
+      where: { id: cleanCategoryId },
+      select: { id: true, name: true }
+    });
+    if (!parentCategory) {
+      res.status(404).json({ success: false, message: "Selected parent category was not found." });
+      return;
+    }
+
+    const [ownProducts, otherCompanyProducts] = await Promise.all([
+      prisma.product.count({ where: { categoryId: cleanCategoryId, companyId } }),
+      prisma.product.count({ where: { categoryId: cleanCategoryId, companyId: { not: companyId } } })
+    ]);
+    if (otherCompanyProducts > 0 && ownProducts === 0) {
+      res.status(403).json({
+        success: false,
+        message: "Cannot create a sub-category under a parent category owned by another company."
+      });
+      return;
+    }
+
+    const finalCode =
+      cleanCode ||
+      cleanName.replace(/[^a-zA-Z0-9]/g, "").slice(0, 4).toUpperCase().padEnd(2, "S") +
+        "-" +
+        Date.now().toString().slice(-3);
+
     const created = await prisma.subCategory.create({
       data: {
-        categoryId,
-        name: String(name).trim(),
-        code: code ? String(code).trim().toUpperCase() : String(name).slice(0, 4).toUpperCase() + "-" + Date.now().toString().slice(-3),
-        description: description || null
+        categoryId: cleanCategoryId,
+        name: cleanName,
+        code: finalCode,
+        description: cleanDescription
       },
-      include: { category: { select: { id: true, name: true } } }
+      include: { category: { select: { id: true, name: true, isActive: true } } }
     });
     res.status(201).json({ success: true, data: created });
-  } catch (err) { next(err); }
+  } catch (err: any) {
+    if (err?.code === "P2002") {
+      res.status(409).json({ success: false, message: "A sub-category with this code or name already exists." });
+      return;
+    }
+    if (err?.code === "P2003") {
+      res.status(400).json({ success: false, message: "Invalid parent category reference." });
+      return;
+    }
+    next(err);
+  }
 });
 
 catalogRouter.put("/subcategories/:id", requireRoles(writeRoles), async (req: Request, res: Response, next: NextFunction) => {
   try {
+    const id = String(req.params.id);
+    const companyId = req.user!.companyId;
     const { categoryId, name, code, description } = req.body;
+
+    const existing = await prisma.subCategory.findUnique({
+      where: { id },
+      select: { id: true, categoryId: true, name: true }
+    });
+    if (!existing) {
+      res.status(404).json({ success: false, message: "Sub-category not found." });
+      return;
+    }
+
+    const [existingOwnProducts, existingOtherProducts] = await Promise.all([
+      prisma.product.count({ where: { categoryId: existing.categoryId, companyId } }),
+      prisma.product.count({ where: { categoryId: existing.categoryId, companyId: { not: companyId } } })
+    ]);
+    if (existingOtherProducts > 0 && existingOwnProducts === 0) {
+      res.status(403).json({
+        success: false,
+        message: "Cannot modify a sub-category belonging to another company's category."
+      });
+      return;
+    }
+
+    if (name !== undefined && !String(name).trim()) {
+      res.status(400).json({ success: false, message: "Sub-category name cannot be empty." });
+      return;
+    }
+
+    let nextCategoryId: string | undefined;
+    if (categoryId !== undefined) {
+      const cleanCategoryId = String(categoryId).trim();
+      if (!cleanCategoryId) {
+        res.status(400).json({ success: false, message: "Parent category is required." });
+        return;
+      }
+      const parentCategory = await prisma.category.findUnique({
+        where: { id: cleanCategoryId },
+        select: { id: true }
+      });
+      if (!parentCategory) {
+        res.status(404).json({ success: false, message: "Selected parent category was not found." });
+        return;
+      }
+      const [targetOwnProducts, targetOtherProducts] = await Promise.all([
+        prisma.product.count({ where: { categoryId: cleanCategoryId, companyId } }),
+        prisma.product.count({ where: { categoryId: cleanCategoryId, companyId: { not: companyId } } })
+      ]);
+      if (targetOtherProducts > 0 && targetOwnProducts === 0) {
+        res.status(403).json({
+          success: false,
+          message: "Cannot move sub-category to a parent category owned by another company."
+        });
+        return;
+      }
+      nextCategoryId = cleanCategoryId;
+    }
+
     const updated = await prisma.subCategory.update({
-      where: { id: String(req.params.id) },
+      where: { id },
       data: {
-        ...(categoryId !== undefined ? { categoryId } : {}),
+        ...(nextCategoryId !== undefined ? { categoryId: nextCategoryId } : {}),
         ...(name !== undefined ? { name: String(name).trim() } : {}),
         ...(code !== undefined ? { code: String(code).trim().toUpperCase() } : {}),
-        ...(description !== undefined ? { description } : {})
+        ...(description !== undefined
+          ? { description: description !== null && String(description).trim() !== "" ? String(description).trim() : null }
+          : {})
       },
-      include: { category: { select: { id: true, name: true } } }
+      include: { category: { select: { id: true, name: true, isActive: true } } }
     });
     res.json({ success: true, data: updated });
-  } catch (err) { next(err); }
+  } catch (err: any) {
+    if (err?.code === "P2002") {
+      res.status(409).json({ success: false, message: "A sub-category with this code or name already exists." });
+      return;
+    }
+    if (err?.code === "P2003") {
+      res.status(400).json({ success: false, message: "Invalid parent category reference." });
+      return;
+    }
+    if (err?.code === "P2025") {
+      res.status(404).json({ success: false, message: "Sub-category not found." });
+      return;
+    }
+    next(err);
+  }
 });
 
 catalogRouter.delete("/subcategories/:id", requireRoles([UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.STORE_MANAGER]), async (req: Request, res: Response, next: NextFunction) => {
   try {
-    await prisma.subCategory.delete({ where: { id: String(req.params.id) } });
-    res.json({ success: true, message: "Sub-category deleted" });
-  } catch (err) { next(err); }
+    const id = String(req.params.id);
+    const companyId = req.user!.companyId;
+
+    const subCategory = await prisma.subCategory.findUnique({
+      where: { id },
+      include: { category: { select: { id: true, name: true } } }
+    });
+    if (!subCategory) {
+      res.status(404).json({ success: false, message: "Sub-category not found." });
+      return;
+    }
+
+    const otherCompanyProducts = await prisma.product.count({
+      where: { categoryId: subCategory.categoryId, companyId: { not: companyId } }
+    });
+    if (otherCompanyProducts > 0) {
+      res.status(403).json({
+        success: false,
+        message: "Cannot delete this sub-category because its parent category is referenced by another company's products."
+      });
+      return;
+    }
+
+    await prisma.subCategory.delete({ where: { id } });
+    res.json({
+      success: true,
+      message: `Sub-category "${subCategory.name}" deleted successfully.`
+    });
+  } catch (err: any) {
+    if (err?.code === "P2003") {
+      res.status(409).json({
+        success: false,
+        message: "Cannot delete this sub-category because it is referenced by existing products or business records."
+      });
+      return;
+    }
+    if (err?.code === "P2025") {
+      res.status(404).json({ success: false, message: "Sub-category not found." });
+      return;
+    }
+    next(err);
+  }
 });
 
 // --- BRANDS ---
-catalogRouter.get("/brands", async (_req: Request, res: Response, next: NextFunction) => {
+catalogRouter.get("/brands", async (req: Request, res: Response, next: NextFunction) => {
   try {
+    const companyId = req.user!.companyId;
+    const search = typeof req.query.search === "string" ? req.query.search.trim() : "";
+
+    const where: any = {
+      NOT: {
+        products: {
+          some: { companyId: { not: companyId } },
+          none: { companyId }
+        }
+      }
+    };
+
+    if (search) {
+      where.OR = [
+        { name: { contains: search } },
+        { description: { contains: search } }
+      ];
+    }
+
     const items = await prisma.brand.findMany({
+      where,
       orderBy: { name: "asc" },
-      include: { _count: { select: { products: true } } }
+      include: {
+        _count: {
+          select: {
+            products: { where: { companyId, isActive: true } }
+          }
+        }
+      }
     });
     res.json({ success: true, data: { items } });
   } catch (err) { next(err); }
@@ -134,44 +434,178 @@ catalogRouter.get("/brands", async (_req: Request, res: Response, next: NextFunc
 catalogRouter.post("/brands", requireRoles(writeRoles), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { name, description } = req.body;
-    if (!name || !String(name).trim()) {
-      res.status(400).json({ success: false, message: "Brand name is required" });
+    const cleanName = name ? String(name).trim() : "";
+    const cleanDescription =
+      description !== undefined && description !== null && String(description).trim() !== ""
+        ? String(description).trim()
+        : null;
+
+    if (!cleanName) {
+      res.status(400).json({ success: false, message: "Brand name is required." });
       return;
     }
+    if (cleanName.length > 120) {
+      res.status(400).json({ success: false, message: "Brand name must be 120 characters or fewer." });
+      return;
+    }
+
     const created = await prisma.brand.create({
-      data: { name: String(name).trim(), description: description || null }
+      data: { name: cleanName, description: cleanDescription }
     });
     res.status(201).json({ success: true, data: created });
-  } catch (err) { next(err); }
+  } catch (err: any) {
+    if (err?.code === "P2002") {
+      res.status(409).json({ success: false, message: "A brand with this name already exists." });
+      return;
+    }
+    next(err);
+  }
 });
 
 catalogRouter.put("/brands/:id", requireRoles(writeRoles), async (req: Request, res: Response, next: NextFunction) => {
   try {
+    const id = String(req.params.id);
+    const companyId = req.user!.companyId;
     const { name, description } = req.body;
+
+    const existing = await prisma.brand.findUnique({
+      where: { id },
+      select: { id: true, name: true }
+    });
+    if (!existing) {
+      res.status(404).json({ success: false, message: "Brand not found." });
+      return;
+    }
+
+    const [ownProducts, otherCompanyProducts] = await Promise.all([
+      prisma.product.count({ where: { brandId: id, companyId } }),
+      prisma.product.count({ where: { brandId: id, companyId: { not: companyId } } })
+    ]);
+    if (otherCompanyProducts > 0 && ownProducts === 0) {
+      res.status(403).json({
+        success: false,
+        message: "Cannot modify a brand belonging to another company."
+      });
+      return;
+    }
+
+    if (name !== undefined && !String(name).trim()) {
+      res.status(400).json({ success: false, message: "Brand name cannot be empty." });
+      return;
+    }
+
     const updated = await prisma.brand.update({
-      where: { id: String(req.params.id) },
+      where: { id },
       data: {
         ...(name !== undefined ? { name: String(name).trim() } : {}),
-        ...(description !== undefined ? { description } : {})
+        ...(description !== undefined
+          ? { description: description !== null && String(description).trim() !== "" ? String(description).trim() : null }
+          : {})
       }
     });
     res.json({ success: true, data: updated });
-  } catch (err) { next(err); }
+  } catch (err: any) {
+    if (err?.code === "P2002") {
+      res.status(409).json({ success: false, message: "A brand with this name already exists." });
+      return;
+    }
+    if (err?.code === "P2025") {
+      res.status(404).json({ success: false, message: "Brand not found." });
+      return;
+    }
+    next(err);
+  }
 });
 
 catalogRouter.delete("/brands/:id", requireRoles([UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.STORE_MANAGER]), async (req: Request, res: Response, next: NextFunction) => {
   try {
-    await prisma.brand.delete({ where: { id: String(req.params.id) } });
-    res.json({ success: true, message: "Brand deleted" });
-  } catch (err) { next(err); }
+    const id = String(req.params.id);
+    const companyId = req.user!.companyId;
+
+    const brand = await prisma.brand.findUnique({
+      where: { id },
+      select: { id: true, name: true }
+    });
+    if (!brand) {
+      res.status(404).json({ success: false, message: "Brand not found." });
+      return;
+    }
+
+    const [ownProducts, otherCompanyProducts] = await Promise.all([
+      prisma.product.count({ where: { brandId: id, companyId } }),
+      prisma.product.count({ where: { brandId: id, companyId: { not: companyId } } })
+    ]);
+
+    if (otherCompanyProducts > 0) {
+      res.status(403).json({
+        success: false,
+        message: "Cannot delete this brand because it is referenced by another company's products."
+      });
+      return;
+    }
+
+    if (ownProducts > 0) {
+      res.status(409).json({
+        success: false,
+        message: `Cannot delete "${brand.name}" because it is linked to ${ownProducts} product(s). Reassign or update those products first.`,
+        details: { productsCount: ownProducts }
+      });
+      return;
+    }
+
+    await prisma.brand.delete({ where: { id } });
+    res.json({
+      success: true,
+      message: `Brand "${brand.name}" deleted successfully.`
+    });
+  } catch (err: any) {
+    if (err?.code === "P2003") {
+      res.status(409).json({
+        success: false,
+        message: "Cannot delete this brand because it is referenced by existing products or business records."
+      });
+      return;
+    }
+    if (err?.code === "P2025") {
+      res.status(404).json({ success: false, message: "Brand not found." });
+      return;
+    }
+    next(err);
+  }
 });
 
 // --- UNITS ---
-catalogRouter.get("/units", async (_req: Request, res: Response, next: NextFunction) => {
+catalogRouter.get("/units", async (req: Request, res: Response, next: NextFunction) => {
   try {
+    const companyId = req.user!.companyId;
+    const search = typeof req.query.search === "string" ? req.query.search.trim() : "";
+
+    const where: any = {
+      NOT: {
+        products: {
+          some: { companyId: { not: companyId } },
+          none: { companyId }
+        }
+      }
+    };
+
+    if (search) {
+      where.OR = [
+        { name: { contains: search } },
+        { shortName: { contains: search } }
+      ];
+    }
+
     const items = await prisma.unit.findMany({
+      where,
       orderBy: { name: "asc" },
-      include: { _count: { select: { products: true } } }
+      include: {
+        _count: {
+          select: {
+            products: { where: { companyId, isActive: true } }
+          }
+        }
+      }
     });
     res.json({ success: true, data: { items } });
   } catch (err) { next(err); }
@@ -180,26 +614,77 @@ catalogRouter.get("/units", async (_req: Request, res: Response, next: NextFunct
 catalogRouter.post("/units", requireRoles(writeRoles), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { name, shortName, allowDecimal } = req.body;
-    if (!name || !shortName) {
-      res.status(400).json({ success: false, message: "Unit name and shortName are required" });
+    const cleanName = name ? String(name).trim() : "";
+    const cleanShortName = shortName ? String(shortName).trim() : "";
+
+    if (!cleanName || !cleanShortName) {
+      res.status(400).json({ success: false, message: "Unit name and short name are required." });
       return;
     }
+    if (cleanName.length > 100) {
+      res.status(400).json({ success: false, message: "Unit name must be 100 characters or fewer." });
+      return;
+    }
+    if (cleanShortName.length > 30) {
+      res.status(400).json({ success: false, message: "Short name must be 30 characters or fewer." });
+      return;
+    }
+
     const created = await prisma.unit.create({
       data: {
-        name: String(name).trim(),
-        shortName: String(shortName).trim(),
+        name: cleanName,
+        shortName: cleanShortName,
         allowDecimal: Boolean(allowDecimal)
       }
     });
     res.status(201).json({ success: true, data: created });
-  } catch (err) { next(err); }
+  } catch (err: any) {
+    if (err?.code === "P2002") {
+      res.status(409).json({ success: false, message: "A unit with this name already exists." });
+      return;
+    }
+    next(err);
+  }
 });
 
 catalogRouter.put("/units/:id", requireRoles(writeRoles), async (req: Request, res: Response, next: NextFunction) => {
   try {
+    const id = String(req.params.id);
+    const companyId = req.user!.companyId;
     const { name, shortName, allowDecimal } = req.body;
+
+    const existing = await prisma.unit.findUnique({
+      where: { id },
+      select: { id: true, name: true }
+    });
+    if (!existing) {
+      res.status(404).json({ success: false, message: "Unit not found." });
+      return;
+    }
+
+    const [ownProducts, otherCompanyProducts] = await Promise.all([
+      prisma.product.count({ where: { unitId: id, companyId } }),
+      prisma.product.count({ where: { unitId: id, companyId: { not: companyId } } })
+    ]);
+    if (otherCompanyProducts > 0 && ownProducts === 0) {
+      res.status(403).json({
+        success: false,
+        message: "Cannot modify a unit belonging to another company."
+      });
+      return;
+    }
+
+    if (name !== undefined && !String(name).trim()) {
+      res.status(400).json({ success: false, message: "Unit name cannot be empty." });
+      return;
+    }
+    if (shortName !== undefined && !String(shortName).trim()) {
+      res.status(400).json({ success: false, message: "Short name cannot be empty." });
+      return;
+    }
+
     const updated = await prisma.unit.update({
-      where: { id: String(req.params.id) },
+      where: { id },
       data: {
         ...(name !== undefined ? { name: String(name).trim() } : {}),
         ...(shortName !== undefined ? { shortName: String(shortName).trim() } : {}),
@@ -207,14 +692,74 @@ catalogRouter.put("/units/:id", requireRoles(writeRoles), async (req: Request, r
       }
     });
     res.json({ success: true, data: updated });
-  } catch (err) { next(err); }
+  } catch (err: any) {
+    if (err?.code === "P2002") {
+      res.status(409).json({ success: false, message: "A unit with this name already exists." });
+      return;
+    }
+    if (err?.code === "P2025") {
+      res.status(404).json({ success: false, message: "Unit not found." });
+      return;
+    }
+    next(err);
+  }
 });
 
 catalogRouter.delete("/units/:id", requireRoles([UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.STORE_MANAGER]), async (req: Request, res: Response, next: NextFunction) => {
   try {
-    await prisma.unit.delete({ where: { id: String(req.params.id) } });
-    res.json({ success: true, message: "Unit deleted" });
-  } catch (err) { next(err); }
+    const id = String(req.params.id);
+    const companyId = req.user!.companyId;
+
+    const unit = await prisma.unit.findUnique({
+      where: { id },
+      select: { id: true, name: true, shortName: true }
+    });
+    if (!unit) {
+      res.status(404).json({ success: false, message: "Unit not found." });
+      return;
+    }
+
+    const [ownProducts, otherCompanyProducts] = await Promise.all([
+      prisma.product.count({ where: { unitId: id, companyId } }),
+      prisma.product.count({ where: { unitId: id, companyId: { not: companyId } } })
+    ]);
+
+    if (otherCompanyProducts > 0) {
+      res.status(403).json({
+        success: false,
+        message: "Cannot delete this unit because it is referenced by another company's products."
+      });
+      return;
+    }
+
+    if (ownProducts > 0) {
+      res.status(409).json({
+        success: false,
+        message: `Cannot delete this unit because it is currently used by ${ownProducts} existing product(s). Reassign or update those products first.`,
+        details: { productsCount: ownProducts }
+      });
+      return;
+    }
+
+    await prisma.unit.delete({ where: { id } });
+    res.json({
+      success: true,
+      message: `Unit "${unit.name}" (${unit.shortName}) deleted successfully.`
+    });
+  } catch (err: any) {
+    if (err?.code === "P2003") {
+      res.status(409).json({
+        success: false,
+        message: "Cannot delete this unit because it is currently used by existing products."
+      });
+      return;
+    }
+    if (err?.code === "P2025") {
+      res.status(404).json({ success: false, message: "Unit not found." });
+      return;
+    }
+    next(err);
+  }
 });
 
 // --- STORES (Company Scoped) ---
@@ -352,11 +897,41 @@ catalogRouter.delete("/warehouses/:id", requireRoles([UserRole.ADMIN, UserRole.S
 });
 
 // --- VARIANT ATTRIBUTES (Company Scoped) ---
+function normalizeAttributeValues(raw: unknown): string[] {
+  const list = Array.isArray(raw)
+    ? raw.map((v) => String(v))
+    : typeof raw === "string"
+      ? raw.split(",")
+      : [];
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const item of list) {
+    const trimmed = item.trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      result.push(trimmed);
+    }
+  }
+  return result;
+}
+
 catalogRouter.get("/variant-attributes", async (req: Request, res: Response, next: NextFunction) => {
   try {
     const companyId = req.user!.companyId;
+    const search = typeof req.query.search === "string" ? req.query.search.trim() : "";
+
+    const where: any = { companyId };
+    if (search) {
+      where.OR = [
+        { name: { contains: search } },
+        { values: { contains: search } }
+      ];
+    }
+
     const items = await prisma.variantAttribute.findMany({
-      where: { companyId },
+      where,
       orderBy: { name: "asc" }
     });
     res.json({ success: true, data: { items } });
@@ -367,54 +942,178 @@ catalogRouter.post("/variant-attributes", requireRoles(writeRoles), async (req: 
   try {
     const companyId = req.user!.companyId;
     const { name, values, isActive } = req.body;
-    if (!name || !values) {
-      res.status(400).json({ success: false, message: "Attribute name and values are required" });
+    const cleanName = name ? String(name).trim() : "";
+    const parsedValues = normalizeAttributeValues(values);
+
+    if (!cleanName || parsedValues.length === 0) {
+      res.status(400).json({ success: false, message: "Attribute name and at least one value are required." });
       return;
     }
+    if (cleanName.length > 100) {
+      res.status(400).json({ success: false, message: "Attribute name must be 100 characters or fewer." });
+      return;
+    }
+
+    const duplicate = await prisma.variantAttribute.findFirst({
+      where: { companyId, name: cleanName },
+      select: { id: true }
+    });
+    if (duplicate) {
+      res.status(409).json({ success: false, message: `Variant attribute "${cleanName}" already exists.` });
+      return;
+    }
+
     const created = await prisma.variantAttribute.create({
       data: {
         companyId,
-        name: String(name).trim(),
-        values: Array.isArray(values) ? values.join(", ") : String(values).trim(),
+        name: cleanName,
+        values: parsedValues.join(", "),
         isActive: isActive !== false
       }
     });
     res.status(201).json({ success: true, data: created });
-  } catch (err) { next(err); }
+  } catch (err: any) {
+    if (err?.code === "P2002") {
+      res.status(409).json({ success: false, message: "A variant attribute with this name already exists." });
+      return;
+    }
+    next(err);
+  }
 });
 
 catalogRouter.put("/variant-attributes/:id", requireRoles(writeRoles), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const companyId = req.user!.companyId;
-    const existing = await prisma.variantAttribute.findFirst({ where: { id: String(req.params.id), companyId } });
+    const existing = await prisma.variantAttribute.findFirst({
+      where: { id: String(req.params.id), companyId }
+    });
     if (!existing) {
-      res.status(404).json({ success: false, message: "Variant attribute not found" });
+      res.status(404).json({ success: false, message: "Variant attribute not found." });
       return;
     }
     const { name, values, isActive } = req.body;
+
+    let cleanName: string | undefined;
+    if (name !== undefined) {
+      cleanName = String(name).trim();
+      if (!cleanName) {
+        res.status(400).json({ success: false, message: "Attribute name cannot be empty." });
+        return;
+      }
+      if (cleanName.length > 100) {
+        res.status(400).json({ success: false, message: "Attribute name must be 100 characters or fewer." });
+        return;
+      }
+      if (cleanName.toLowerCase() !== existing.name.toLowerCase()) {
+        const duplicate = await prisma.variantAttribute.findFirst({
+          where: { companyId, name: cleanName, id: { not: existing.id } },
+          select: { id: true }
+        });
+        if (duplicate) {
+          res.status(409).json({ success: false, message: `Variant attribute "${cleanName}" already exists.` });
+          return;
+        }
+      }
+    }
+
+    let formattedValues: string | undefined;
+    if (values !== undefined) {
+      const parsedValues = normalizeAttributeValues(values);
+      if (parsedValues.length === 0) {
+        res.status(400).json({ success: false, message: "At least one attribute value is required." });
+        return;
+      }
+      formattedValues = parsedValues.join(", ");
+    }
+
     const updated = await prisma.variantAttribute.update({
       where: { id: existing.id },
       data: {
-        ...(name !== undefined ? { name: String(name).trim() } : {}),
-        ...(values !== undefined ? { values: Array.isArray(values) ? values.join(", ") : String(values).trim() } : {}),
+        ...(cleanName !== undefined ? { name: cleanName } : {}),
+        ...(formattedValues !== undefined ? { values: formattedValues } : {}),
         ...(isActive !== undefined ? { isActive: Boolean(isActive) } : {})
       }
     });
     res.json({ success: true, data: updated });
-  } catch (err) { next(err); }
+  } catch (err: any) {
+    if (err?.code === "P2025") {
+      res.status(404).json({ success: false, message: "Variant attribute not found." });
+      return;
+    }
+    next(err);
+  }
 });
 
 catalogRouter.delete("/variant-attributes/:id", requireRoles([UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.STORE_MANAGER]), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const companyId = req.user!.companyId;
-    const existing = await prisma.variantAttribute.findFirst({ where: { id: String(req.params.id), companyId } });
+    const id = String(req.params.id);
+
+    const existing = await prisma.variantAttribute.findFirst({
+      where: { id, companyId }
+    });
     if (!existing) {
-      res.status(404).json({ success: false, message: "Variant attribute not found" });
+      res.status(404).json({ success: false, message: "Variant attribute not found." });
       return;
     }
+
+    // Dependency check: ProductVariant stores size/color strings and Product stores fabric/season/gender strings
+    const parsedValues = normalizeAttributeValues(existing.values);
+    if (parsedValues.length > 0) {
+      const [matchingVariants, matchingProducts] = await Promise.all([
+        prisma.productVariant.count({
+          where: {
+            product: { companyId },
+            OR: [
+              { size: { in: parsedValues } },
+              { color: { in: parsedValues } }
+            ]
+          }
+        }),
+        prisma.product.count({
+          where: {
+            companyId,
+            OR: [
+              { fabric: { in: parsedValues } },
+              { season: { in: parsedValues } },
+              { gender: { in: parsedValues } }
+            ]
+          }
+        })
+      ]);
+
+      if (matchingVariants > 0 || matchingProducts > 0) {
+        const reasons: string[] = [];
+        if (matchingVariants > 0) reasons.push(`${matchingVariants} product variant(s)`);
+        if (matchingProducts > 0) reasons.push(`${matchingProducts} product(s)`);
+        res.status(409).json({
+          success: false,
+          message: `Cannot delete variant attribute "${existing.name}" because its value(s) (${existing.values}) are referenced by ${reasons.join(" and ")}. You can deactivate it instead without affecting existing products or variants.`,
+          details: { matchingVariants, matchingProducts }
+        });
+        return;
+      }
+    }
+
     await prisma.variantAttribute.delete({ where: { id: existing.id } });
-    res.json({ success: true, message: "Variant attribute deleted" });
-  } catch (err) { next(err); }
+    res.json({
+      success: true,
+      message: `Variant attribute "${existing.name}" deleted successfully.`
+    });
+  } catch (err: any) {
+    if (err?.code === "P2003") {
+      res.status(409).json({
+        success: false,
+        message: "Cannot delete this variant attribute because it is referenced by existing products or variants."
+      });
+      return;
+    }
+    if (err?.code === "P2025") {
+      res.status(404).json({ success: false, message: "Variant attribute not found." });
+      return;
+    }
+    next(err);
+  }
 });
 
 // --- WARRANTIES (Company Scoped) ---

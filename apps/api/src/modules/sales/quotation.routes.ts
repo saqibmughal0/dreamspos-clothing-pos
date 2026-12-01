@@ -6,6 +6,7 @@ export const quotationRouter = Router();
 quotationRouter.get("/", async (req: Request, res: Response, next: NextFunction) => {
   try {
     const companyId = req.user!.companyId;
+    const searchQuery = String(req.query.search || "").trim().toLowerCase();
     const items = await prisma.quotation.findMany({
       where: { companyId },
       include: { items: true },
@@ -18,34 +19,51 @@ quotationRouter.get("/", async (req: Request, res: Response, next: NextFunction)
     const custMap = new Map(customers.map(c => [c.id, c.name]));
     const prodMap = new Map(products.map(p => [p.id, p]));
 
+    let mapped = items.map(q => {
+      const productSummary = q.items
+        .map(i => prodMap.get(i.productId)?.name)
+        .filter((name): name is string => Boolean(name))
+        .join(", ");
+
+      return {
+        id: q.id,
+        quotationNumber: q.quotationNumber,
+        customerId: q.customerId,
+        customerName: q.customerId ? (custMap.get(q.customerId) || "Walk-in Customer") : "Walk-in Customer",
+        productName: productSummary || q.quotationNumber,
+        subtotal: Number(q.subtotal),
+        discountAmount: Number(q.discountAmount),
+        taxAmount: Number(q.taxAmount),
+        totalAmount: Number(q.totalAmount),
+        status: q.status,
+        validUntil: q.validUntil ? q.validUntil.toISOString() : null,
+        convertedSaleId: q.convertedSaleId,
+        notes: q.notes,
+        createdAt: q.createdAt.toISOString(),
+        items: q.items.map(i => ({
+          id: i.id,
+          productId: i.productId,
+          productName: prodMap.get(i.productId)?.name || "",
+          variantId: i.variantId,
+          quantity: Number(i.quantity),
+          unitPrice: Number(i.unitPrice),
+          totalPrice: Number(i.totalPrice)
+        }))
+      };
+    });
+
+    if (searchQuery) {
+      mapped = mapped.filter(q =>
+        q.quotationNumber.toLowerCase().includes(searchQuery) ||
+        q.productName.toLowerCase().includes(searchQuery) ||
+        q.customerName.toLowerCase().includes(searchQuery)
+      );
+    }
+
     res.json({
       success: true,
       data: {
-        items: items.map(q => ({
-          id: q.id,
-          quotationNumber: q.quotationNumber,
-          customerId: q.customerId,
-          customerName: q.customerId ? (custMap.get(q.customerId) || "Walk-in Customer") : "Walk-in Customer",
-          productName: q.items[0] ? (prodMap.get(q.items[0].productId)?.name || q.quotationNumber) : q.quotationNumber,
-          subtotal: Number(q.subtotal),
-          discountAmount: Number(q.discountAmount),
-          taxAmount: Number(q.taxAmount),
-          totalAmount: Number(q.totalAmount),
-          status: q.status,
-          validUntil: q.validUntil ? q.validUntil.toISOString() : null,
-          convertedSaleId: q.convertedSaleId,
-          notes: q.notes,
-          createdAt: q.createdAt.toISOString(),
-          items: q.items.map(i => ({
-            id: i.id,
-            productId: i.productId,
-            productName: prodMap.get(i.productId)?.name || "",
-            variantId: i.variantId,
-            quantity: Number(i.quantity),
-            unitPrice: Number(i.unitPrice),
-            totalPrice: Number(i.totalPrice)
-          }))
-        }))
+        items: mapped
       }
     });
   } catch (err) { next(err); }

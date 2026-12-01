@@ -1,67 +1,48 @@
-import React from "react";
-import { useSelector } from "react-redux";
-import { Link } from "react-router-dom";
-import { PlusCircle } from "react-feather";
-
-import Table from "../../core/pagination/datatable";
-import AddRole from "../../core/modals/usermanagement/addrole";
-import EditRole from "../../core/modals/usermanagement/editrole";
-import { all_routes } from "../../Router/all_routes";
-import TooltipIcons from "../../core/common/tooltip-content/tooltipIcons";
+import React, { useState, useEffect, useCallback } from "react";
 import RefreshIcon from "../../core/common/tooltip-content/refresh";
 import CollapesIcon from "../../core/common/tooltip-content/collapes";
-// import { all_routes } from "../../Router/all_routes";
+import CommonFooter from "../../core/common/footer/commonFooter";
+import { apiClient } from "../../core/apiClient";
+
+function badgeClassForAccess(val) {
+  const v = String(val || "").toLowerCase();
+  if (v === "full access" || v === "allowed") return "bg-success";
+  if (v === "no access") return "bg-danger";
+  return "bg-info text-dark";
+}
 
 const RolesPermissions = () => {
-  const route = all_routes;
-  const dataSource = useSelector((state) => state.rootReducer.rolesandpermission_data);
-  const columns = [
-    {
-      title: "Role Name",
-      dataIndex: "rolename",
-      sorter: (a, b) => a.rolename.length - b.rolename.length,
-    },
-    {
-      title: "Created On",
-      dataIndex: "createdon",
-      sorter: (a, b) => a.createdon.length - b.createdon.length,
-    },
-    {
-      title: "",
-      dataIndex: "actions",
-      key: "actions",
-      render: () => (
-        <div className="action-table-data">
-          <div className="edit-delete-action">
-            <Link className="me-2 p-2" to={route.permissions}>
-              <i
-                data-feather="sheild"
-                className="feather feather-shield shield"
-              ></i>
-            </Link>
-            <Link
-              className="me-2 p-2"
-              to="#"
-              data-bs-toggle="modal"
-              data-bs-target="#edit_role"
-            >
-              <i data-feather="edit" className="feather-edit"></i>
-            </Link>
+  const [roles, setRoles] = useState([]);
+  const [matrix, setMatrix] = useState([]);
+  const [policyNote, setPolicyNote] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [error, setError] = useState("");
 
-            <Link className="confirm-text p-2" to="#">
-              <i
-                data-feather="trash-2"
-                className="feather-trash-2"
-                data-bs-toggle="modal"
-                data-bs-target="#delete_modal"
-              ></i>
-            </Link>
-          </div>
-        </div>
-      ),
-    },
-  ];
+  const fetchMatrix = useCallback(async (isRefresh = false) => {
+    if (isRefresh) setRefreshing(true);
+    else setLoading(true);
+    setError("");
 
+    try {
+      const res = await apiClient.get("/users/roles/matrix");
+      const data = res.data?.data;
+      if (data) {
+        setRoles(data.roles || []);
+        setMatrix(data.matrix || []);
+        setPolicyNote(data.note || "");
+      }
+    } catch (err) {
+      setError(err?.response?.data?.message || err?.message || "Failed to load roles & permissions.");
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchMatrix(false);
+  }, [fetchMatrix]);
 
   return (
     <div>
@@ -70,107 +51,102 @@ const RolesPermissions = () => {
           <div className="page-header">
             <div className="add-item d-flex">
               <div className="page-title">
-                <h4>Roles & Permission</h4>
-                <h6>Manage your roles</h6>
+                <h4>Roles &amp; Permissions</h4>
+                <h6>Backend-enforced Role-Based Access Control (SUPER_ADMIN, ADMIN, CASHIER)</h6>
               </div>
             </div>
             <ul className="table-top-head">
-              <TooltipIcons />
-              <RefreshIcon />
+              <RefreshIcon onClick={() => fetchMatrix(true)} loading={refreshing} />
               <CollapesIcon />
             </ul>
-            <div className="page-btn">
-              <Link
-                to="#"
-                className="btn btn-primary"
-                data-bs-toggle="modal"
-                data-bs-target="#add-units"
-              >
-                <PlusCircle className=" feather me-2" />
-                Add Role
-              </Link>
-            </div>
           </div>
-          {/* /product list */}
-          <div className="card table-list-card">
-            <div className="card-header d-flex align-items-center justify-content-between flex-wrap row-gap-3">
-              <div className="search-set">
 
+          {error && <div className="alert alert-danger">{error}</div>}
+
+          {!loading && !error && (
+            <>
+              <div className="row mb-3">
+                {roles.map((r) => (
+                  <div className="col-lg-4 col-md-6 d-flex" key={r.code}>
+                    <div className="card flex-fill">
+                      <div className="card-body">
+                        <div className="d-flex justify-content-between align-items-center mb-2">
+                          <h5 className="mb-0">{r.name}</h5>
+                          <span className="badge bg-primary">{r.code}</span>
+                        </div>
+                        <p className="text-muted small mb-3">{r.description}</p>
+                        <div className="d-flex justify-content-between small border-top pt-2">
+                          <span>
+                            Active Users: <strong>{r.usersActive}</strong> / {r.usersTotal}
+                          </span>
+                          <span className={r.assignableInAddUser ? "text-success" : "text-muted"}>
+                            {r.assignableInAddUser ? "Assignable in Add User" : "Protected Owner Role"}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                ))}
               </div>
-              <div className="d-flex table-dropdown my-xl-auto right-content align-items-center flex-wrap row-gap-3">
-                <div className="dropdown me-2">
-                  <Link
-                    to="#"
-                    className="dropdown-toggle btn btn-white btn-md d-inline-flex align-items-center"
-                    data-bs-toggle="dropdown"
-                  >
-                    Status
-                  </Link>
-                  <ul className="dropdown-menu  dropdown-menu-end p-3">
-                    <li>
-                      <Link to="#" className="dropdown-item rounded-1">
-                        Active
-                      </Link>
-                    </li>
-                    <li>
-                      <Link to="#" className="dropdown-item rounded-1">
-                        Inactive
-                      </Link>
-                    </li>
-                  </ul>
+
+              {policyNote && (
+                <div className="alert alert-info py-2 mb-3">
+                  <strong>Security Policy:</strong> {policyNote}
                 </div>
-              
-              </div>
-            </div>
+              )}
 
-            <div className="card-body">
-
-              <div className="table-responsive">
-                <Table columns={columns} dataSource={dataSource} />
+              <div className="card">
+                <div className="card-header">
+                  <h5 className="mb-0">Enforced Role Permissions Matrix</h5>
+                </div>
+                <div className="card-body p-0">
+                  <div className="table-responsive">
+                    <table className="table mb-0">
+                      <thead className="thead-light">
+                        <tr>
+                          <th>Module / Permission</th>
+                          <th className="text-center">SUPER_ADMIN</th>
+                          <th className="text-center">ADMIN</th>
+                          <th className="text-center">CASHIER</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {matrix.map((row) => (
+                          <tr key={row.module}>
+                            <td className="fw-medium">{row.module}</td>
+                            <td className="text-center">
+                              <span className={`badge ${badgeClassForAccess(row.SUPER_ADMIN)}`}>
+                                {row.SUPER_ADMIN}
+                              </span>
+                            </td>
+                            <td className="text-center">
+                              <span className={`badge ${badgeClassForAccess(row.ADMIN)}`}>
+                                {row.ADMIN}
+                              </span>
+                            </td>
+                            <td className="text-center">
+                              <span className={`badge ${badgeClassForAccess(row.CASHIER)}`}>
+                                {row.CASHIER}
+                              </span>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
               </div>
+            </>
+          )}
+
+          {loading && (
+            <div className="text-center py-5">
+              <div className="spinner-border text-primary" />
             </div>
-          </div>
-          {/* /product list */}
+          )}
         </div>
+        <CommonFooter />
       </div>
-      <AddRole />
-      <EditRole />
-      <>
-        {/* Delete Product */}
-        <div className="modal fade modal-default" id="delete_modal">
-          <div className="modal-dialog modal-dialog-centered">
-            <div className="modal-content">
-              <div className="modal-body p-0">
-                <div className="success-wrap text-center">
-                  <form action="roles-permissions.html">
-                    <div className="icon-success bg-danger-transparent text-danger mb-2">
-                      <i className="ti ti-trash" />
-                    </div>
-                    <h3 className="mb-2">Delete Role</h3>
-                    <p className="fs-16 mb-3">
-                      Are you sure you want to delete role?
-                    </p>
-                    <div className="d-flex align-items-center justify-content-center gap-2 flex-wrap">
-                      <button
-                        type="button"
-                        className="btn btn-md btn-secondary"
-                        data-bs-dismiss="modal"
-                      >
-                        No, Cancel
-                      </button>
-                      <button type="button" className="btn btn-md btn-primary">
-                        Yes, Delete
-                      </button>
-                    </div>
-                  </form>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-        {/* /Delete Product */}
-      </>
-
     </div>
   );
 };

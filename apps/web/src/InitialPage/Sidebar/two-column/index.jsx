@@ -208,11 +208,6 @@ const TwoColumnSidebar = () => {
                                             </Link>
                                         </li>
                                         <li>
-                                            <Link to={route.warranty}>
-                                                <span>Warranties</span>
-                                            </Link>
-                                        </li>
-                                        <li>
                                             <Link to={route.barcode}>
                                                 <span>Print Barcode</span>
                                             </Link>

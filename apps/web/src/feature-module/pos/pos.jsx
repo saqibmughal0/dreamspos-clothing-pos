@@ -220,6 +220,16 @@ const Pos = () => {
     const prodRate = Number(prod.taxRate || 0);
     const effectiveTaxRate = prodRate > 0 ? prodRate : defaultTaxRate;
     const selectedVariant = selectedVariants[prod.id] || (prod.variants && prod.variants[0]);
+    const availableStock = selectedVariant
+      ? Number(selectedVariant.stockQty ?? 0)
+      : Number(prod.stockQuantity ?? 0);
+
+    if (availableStock <= 0) {
+      setScanMessage(`Out of stock: ${prod.name}${selectedVariant ? ` (${selectedVariant.color} - ${selectedVariant.size})` : ''}`);
+      setTimeout(() => setScanMessage(''), 3000);
+      return;
+    }
+
     if (selectedVariant) {
       addItem({
         id: prod.id,
@@ -232,7 +242,7 @@ const Pos = () => {
         taxRate: effectiveTaxRate,
         taxType: defaultTaxType,
         image: prod.image,
-        stockQty: selectedVariant.stockQty
+        stockQty: availableStock
       });
     } else {
       addItem({
@@ -243,7 +253,7 @@ const Pos = () => {
         taxRate: effectiveTaxRate,
         taxType: defaultTaxType,
         image: prod.image,
-        stockQty: prod.stockQuantity
+        stockQty: availableStock
       });
     }
   };
@@ -262,6 +272,7 @@ const Pos = () => {
     setShowCheckoutModal(false);
     setShowReceiptModal(true);
     checkActiveRegister(false);
+    loadProducts();
   };
 
   // Compute accurate Sales Tax label matching actual cart tax rates
@@ -418,7 +429,7 @@ const Pos = () => {
                           const isCarted = cart.some(c => c.productId === prod.id);
                           const activeVar = selectedVariants[prod.id] || (prod.variants && prod.variants[0]);
                           const displayPrice = activeVar?.price || prod.sellingPrice;
-                          const displayStock = activeVar?.stockQty ?? prod.stockQuantity ?? 10;
+                          const displayStock = activeVar ? Number(activeVar.stockQty ?? 0) : Number(prod.stockQuantity ?? 0);
 
                           return (
                             <div className="col-sm-6 col-md-6 col-lg-6 col-xl-4 col-xxl-3" key={prod.id}>
@@ -476,8 +487,8 @@ const Pos = () => {
                                       <p className="text-gray-9 mb-0 fw-bold fs-15">
                                         Rs {Number(displayPrice).toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
                                       </p>
-                                      <small className="text-muted" style={{ fontSize: '11px' }}>
-                                        Stock: {displayStock} pcs
+                                      <small className={displayStock <= 0 ? "text-danger fw-medium" : "text-muted"} style={{ fontSize: '11px' }}>
+                                        {displayStock <= 0 ? "Out of stock (0 pcs)" : `Stock: ${displayStock} pcs`}
                                       </small>
                                     </div>
                                     <button
@@ -485,7 +496,8 @@ const Pos = () => {
                                       className="btn btn-sm btn-primary rounded-circle p-1 d-flex align-items-center justify-content-center"
                                       style={{ width: "32px", height: "32px" }}
                                       onClick={() => handleAddProductWithVariant(prod)}
-                                      title="Add Variant to Cart"
+                                      disabled={displayStock <= 0}
+                                      title={displayStock <= 0 ? "Out of stock" : "Add Variant to Cart"}
                                     >
                                       <i className="ti ti-plus" />
                                     </button>
@@ -927,11 +939,13 @@ const Pos = () => {
         onSuccess={handleCheckoutSuccess}
       />
 
-      {/* 58mm / 80mm Printable Thermal Receipt Modal */}
-      <ThermalReceiptModal
-        saleData={lastCompletedSale}
-        onClose={() => setShowReceiptModal(false)}
-      />
+      {/* Printable POS Invoice / Receipt Modal */}
+      {showReceiptModal && (
+        <ThermalReceiptModal
+          saleData={lastCompletedSale}
+          onClose={() => setShowReceiptModal(false)}
+        />
+      )}
 
       {/* Cash Register Shift Reconciliation Modal */}
       <CashRegisterModal

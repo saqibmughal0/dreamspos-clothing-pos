@@ -149,6 +149,140 @@ export class UserController {
       next(err);
     }
   }
+
+  async listUsers(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const companyId = req.user!.companyId;
+      const { search, status, role } = req.query;
+      const result = await userService.listCompanyUsers(companyId, {
+        search: search as string | undefined,
+        status: status as string | undefined,
+        role: role as string | undefined,
+      });
+      res.status(200).json({ success: true, data: result });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async getUserById(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const companyId = req.user!.companyId;
+      const user = await userService.getCompanyUserById(companyId, String(req.params.id));
+      res.status(200).json({ success: true, data: user });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async createUser(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const companyId = req.user!.companyId;
+      const actorId = req.user!.id;
+      const avatarFile = req.file?.buffer
+        ? { buffer: req.file.buffer, originalname: req.file.originalname }
+        : undefined;
+      const created = await userService.createCompanyUser(companyId, actorId, req.body, avatarFile);
+      res.status(201).json({
+        success: true,
+        message: "User created successfully",
+        data: created,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async updateUser(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const companyId = req.user!.companyId;
+      const actorId = req.user!.id;
+      const avatarFile = req.file?.buffer
+        ? { buffer: req.file.buffer, originalname: req.file.originalname }
+        : undefined;
+      const updated = await userService.updateCompanyUser(
+        companyId,
+        actorId,
+        String(req.params.id),
+        req.body,
+        avatarFile
+      );
+      res.status(200).json({
+        success: true,
+        message: "User updated successfully",
+        data: updated,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async deactivateUser(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const companyId = req.user!.companyId;
+      const actorId = req.user!.id;
+      const result = await userService.deactivateCompanyUser(
+        companyId,
+        actorId,
+        String(req.params.id)
+      );
+      res.status(200).json({ success: true, data: result });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async getRolesMatrix(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const companyId = req.user!.companyId;
+      const result = await userService.getRolesPermissionMatrix(companyId);
+      res.status(200).json({ success: true, data: result });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async listDeleteRequests(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const companyId = req.user!.companyId;
+      const result = await userService.listDeleteAccountRequests(companyId);
+      res.status(200).json({ success: true, data: result });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async createDeleteRequest(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const companyId = req.user!.companyId;
+      const userId = req.user!.id;
+      const result = await userService.createDeleteAccountRequest(
+        companyId,
+        userId,
+        req.body?.reason
+      );
+      res.status(201).json({ success: true, data: result });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async reviewDeleteRequest(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const companyId = req.user!.companyId;
+      const actorId = req.user!.id;
+      const result = await userService.reviewDeleteAccountRequest(
+        companyId,
+        actorId,
+        String(req.params.id),
+        req.body?.action,
+        req.body?.reviewNote
+      );
+      res.status(200).json({ success: true, data: result });
+    } catch (err) {
+      next(err);
+    }
+  }
 }
 
 export const userController = new UserController();

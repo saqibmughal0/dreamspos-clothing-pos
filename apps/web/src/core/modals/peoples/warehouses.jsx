@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import { Link } from "react-router-dom";
 import Table from "../../pagination/datatable";
 import CommonFooter from "../../common/footer/commonFooter";
@@ -7,43 +7,127 @@ import RefreshIcon from "../../common/tooltip-content/refresh";
 import CollapesIcon from "../../common/tooltip-content/collapes";
 import { PlusCircle } from "feather-icons-react/build/IconComponents";
 import { apiClient } from "../../apiClient";
+import {
+  exportWarehousesToPdf,
+  exportWarehousesToExcel,
+} from "../../utils/productExport";
+
+function mapWarehouseRow(w) {
+  return {
+    id: w.id,
+    key: w.id,
+    warehouse: w.name,
+    code: w.code || "—",
+    phone: w.phone || "—",
+    email: w.email || "—",
+    address: w.address || "—",
+    createdAt: w.createdAt,
+    createdon: w.createdAt ? new Date(w.createdAt).toLocaleDateString("en-PK") : "—",
+  };
+}
+
+function filterWarehouses(items, searchTerm) {
+  const q = searchTerm.trim().toLowerCase();
+  if (!q) return items;
+  return items.filter(
+    (w) =>
+      (w.warehouse || "").toLowerCase().includes(q) ||
+      (w.code || "").toLowerCase().includes(q) ||
+      (w.phone || "").toLowerCase().includes(q) ||
+      (w.address || "").toLowerCase().includes(q)
+  );
+}
 
 const WareHouses = () => {
   const [dataSource, setDataSource] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [notice, setNotice] = useState({ type: "", msg: "" });
   const [error, setError] = useState(null);
   const [searchTerm, setSearchTerm] = useState("");
   const [form, setForm] = useState({ id: null, name: "", code: "", phone: "", email: "", address: "" });
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState(null);
+  const isFetchingRef = useRef(false);
 
-  const fetchWarehouses = useCallback(() => {
-    setLoading(true);
+  const fetchWarehouses = useCallback(async (opts = {}) => {
+    if (isFetchingRef.current) return;
+    isFetchingRef.current = true;
+    const isRefresh = opts.refresh === true;
+    if (isRefresh) setRefreshing(true);
+    else setLoading(true);
     setError(null);
-    apiClient.get("/catalog/warehouses")
-      .then((res) => {
-        const items = res.data?.data?.items || [];
-        setDataSource(items.map((w) => ({
-          id: w.id,
-          key: w.id,
-          warehouse: w.name,
-          code: w.code,
-          phone: w.phone || "—",
-          email: w.email || "—",
-          address: w.address || "—",
-          createdon: new Date(w.createdAt).toLocaleDateString("en-PK"),
-        })));
-      })
-      .catch((err) => {
-        setError(err?.response?.data?.message || err?.message || "Failed to load warehouses");
+    if (!opts.keepNotice) setNotice({ type: "", msg: "" });
+
+    try {
+      const res = await apiClient.get("/catalog/warehouses");
+      const items = res.data?.data?.items || [];
+      setDataSource(items.map(mapWarehouseRow));
+    } catch (err) {
+      const msg = err?.response?.data?.message || err?.message || "Failed to load warehouses";
+      if (isRefresh) {
+        setNotice({ type: "danger", msg });
+      } else {
+        setError(msg);
         setDataSource([]);
-      })
-      .finally(() => setLoading(false));
+      }
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+      isFetchingRef.current = false;
+    }
   }, []);
 
   useEffect(() => {
     fetchWarehouses();
   }, [fetchWarehouses]);
+
+  const handleRefresh = () => fetchWarehouses({ refresh: true });
+
+  const fetchMatchingWarehousesForExport = async () => {
+    const res = await apiClient.get("/catalog/warehouses");
+    const items = (res.data?.data?.items || []).map(mapWarehouseRow);
+    return filterWarehouses(items, searchTerm);
+  };
+
+  const handlePdfExport = async () => {
+    if (exporting) return;
+    setExporting(true);
+    setNotice({ type: "", msg: "" });
+    try {
+      const rows = await fetchMatchingWarehousesForExport();
+      if (rows.length === 0) {
+        setNotice({ type: "warning", msg: "No warehouses match the current search filter to export." });
+        return;
+      }
+      exportWarehousesToPdf(rows, { search: searchTerm.trim() });
+    } catch (err) {
+      const msg = err?.response?.data?.message || err?.message || "Failed to export PDF";
+      setNotice({ type: "danger", msg: `PDF export failed: ${msg}` });
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const handleExcelExport = async () => {
+    if (exporting) return;
+    setExporting(true);
+    setNotice({ type: "", msg: "" });
+    try {
+      const rows = await fetchMatchingWarehousesForExport();
+      if (rows.length === 0) {
+        setNotice({ type: "warning", msg: "No warehouses match the current search filter to export." });
+        return;
+      }
+      exportWarehousesToExcel(rows);
+    } catch (err) {
+      const msg = err?.response?.data?.message || err?.message || "Failed to export Excel";
+      setNotice({ type: "danger", msg: `Excel export failed: ${msg}` });
+    } finally {
+      setExporting(false);
+    }
+  };
 
   const handleSave = async (e, isEdit = false) => {
     e.preventDefault();
@@ -68,7 +152,7 @@ const WareHouses = () => {
       }
       setForm({ id: null, name: "", code: "", phone: "", email: "", address: "" });
       document.querySelector(isEdit ? "#edit-warehouse .btn-close" : "#add-warehouse .btn-close")?.click();
-      fetchWarehouses();
+      fetchWarehouses({ refresh: true, keepNotice: true });
     } catch (err) {
       setFormError(err?.response?.data?.message || err?.message || "Failed to save warehouse");
     } finally {
@@ -79,17 +163,13 @@ const WareHouses = () => {
   const handleDelete = async (id) => {
     try {
       await apiClient.delete(`/catalog/warehouses/${id}`);
-      fetchWarehouses();
+      fetchWarehouses({ refresh: true, keepNotice: true });
     } catch (err) {
       setError(err?.response?.data?.message || err?.message || "Cannot delete warehouse (may have linked stock).");
     }
   };
 
-  const filtered = dataSource.filter((w) =>
-    !searchTerm.trim() ||
-    w.warehouse.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    (w.code || "").toLowerCase().includes(searchTerm.toLowerCase())
-  );
+  const filtered = filterWarehouses(dataSource, searchTerm);
 
   const columns = [
     { title: "Warehouse", dataIndex: "warehouse", sorter: (a, b) => a.warehouse.localeCompare(b.warehouse) },
@@ -142,8 +222,8 @@ const WareHouses = () => {
             </div>
           </div>
           <ul className="table-top-head">
-            <TooltipIcons />
-            <RefreshIcon onClick={fetchWarehouses} />
+            <TooltipIcons onPdf={handlePdfExport} onExcel={handleExcelExport} />
+            <RefreshIcon onClick={handleRefresh} loading={refreshing} />
             <CollapesIcon />
           </ul>
           <div className="page-btn">
@@ -161,6 +241,25 @@ const WareHouses = () => {
             </Link>
           </div>
         </div>
+
+        {notice.msg && (
+          <div className={`alert alert-${notice.type} alert-dismissible fade show py-2 mb-3`} role="alert">
+            {notice.msg}
+            <button
+              type="button"
+              className="btn-close"
+              onClick={() => setNotice({ type: "", msg: "" })}
+              aria-label="Close"
+            />
+          </div>
+        )}
+
+        {exporting && (
+          <div className="text-center py-2">
+            <span className="spinner-border spinner-border-sm text-primary me-2" />
+            <span className="text-muted">Preparing export…</span>
+          </div>
+        )}
 
         <div className="card table-list-card">
           <div className="card-header d-flex align-items-center justify-content-between">
@@ -183,7 +282,9 @@ const WareHouses = () => {
               {!loading && !error && filtered.length === 0 && (
                 <div className="text-center py-5 text-muted">No warehouses found.</div>
               )}
-              {!loading && !error && filtered.length > 0 && <Table columns={columns} dataSource={filtered} />}
+              <div className={loading || error || filtered.length === 0 ? "d-none" : ""}>
+                <Table columns={columns} dataSource={filtered} />
+              </div>
             </div>
           </div>
         </div>

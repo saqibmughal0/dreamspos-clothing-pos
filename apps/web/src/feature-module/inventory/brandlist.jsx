@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import { Link } from "react-router-dom/dist";
 import Table from "../../core/pagination/datatable";
 import TooltipIcons from "../../core/common/tooltip-content/tooltipIcons";
@@ -7,42 +7,113 @@ import CollapesIcon from "../../core/common/tooltip-content/collapes";
 import CommonFooter from "../../core/common/footer/commonFooter";
 import { PlusCircle } from "feather-icons-react/build/IconComponents";
 import { apiClient } from "../../core/apiClient";
+import { extractApiError } from "../../core/utils/businessSettings";
+import {
+  exportBrandsToExcel,
+  exportBrandsToPdf,
+} from "../../core/utils/productExport";
 
 const BrandList = () => {
   const [dataSource, setDataSource] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState(null);
+  const [notice, setNotice] = useState(null);
   const [searchTerm, setSearchTerm] = useState("");
   const [formState, setFormState] = useState({ id: null, name: "", description: "" });
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState(null);
 
-  const fetchBrands = useCallback(() => {
-    setLoading(true);
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState("");
+  const deletingRef = useRef(false);
+
+  const showNotice = (type, text) => {
+    setNotice({ type, text });
+    setTimeout(() => {
+      setNotice((curr) => (curr?.text === text ? null : curr));
+    }, 5000);
+  };
+
+  const fetchBrands = useCallback(async ({ silent = false } = {}) => {
+    if (silent) {
+      setRefreshing(true);
+    } else {
+      setLoading(true);
+    }
     setError(null);
-    apiClient.get("/catalog/brands")
-      .then((res) => {
-        const items = res.data?.data?.items || [];
-        setDataSource(items.map((b) => ({
+    try {
+      const res = await apiClient.get("/catalog/brands");
+      const items = res.data?.data?.items || [];
+      setDataSource(
+        items.map((b) => ({
           id: b.id,
           key: b.id,
           brand: b.name,
           description: b.description || "",
-          productCount: b._count?.products || 0,
-          createdon: new Date(b.createdAt).toLocaleDateString("en-PK"),
+          productCount: Number(b._count?.products || 0),
+          createdAt: b.createdAt,
+          createdon: b.createdAt
+            ? new Date(b.createdAt).toLocaleDateString("en-PK")
+            : "—",
           status: "Active",
-        })));
-      })
-      .catch((err) => {
-        setError(err?.response?.data?.message || err?.message || "Failed to load brands");
+        }))
+      );
+    } catch (err) {
+      setError(extractApiError(err, "Failed to load brands."));
+      if (!silent) {
         setDataSource([]);
-      })
-      .finally(() => setLoading(false));
+      }
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
   }, []);
 
   useEffect(() => {
     fetchBrands();
   }, [fetchBrands]);
+
+  const filteredData = dataSource.filter((item) => {
+    const q = searchTerm.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      (item.brand || "").toLowerCase().includes(q) ||
+      (item.description || "").toLowerCase().includes(q) ||
+      (item.status || "").toLowerCase().includes(q)
+    );
+  });
+
+  const handleRefresh = () => {
+    fetchBrands({ silent: true });
+  };
+
+  const handleExportPdf = () => {
+    if (filteredData.length === 0) {
+      showNotice("warning", "No matching brands available to export to PDF.");
+      return;
+    }
+    try {
+      exportBrandsToPdf(filteredData, { search: searchTerm.trim() });
+      showNotice("success", `Exported ${filteredData.length} brand(s) to PDF.`);
+    } catch (err) {
+      showNotice("danger", err?.message || "Failed to generate PDF export.");
+    }
+  };
+
+  const handleExportExcel = () => {
+    if (filteredData.length === 0) {
+      showNotice("warning", "No matching brands available to export to Excel.");
+      return;
+    }
+    try {
+      exportBrandsToExcel(filteredData);
+      showNotice("success", `Exported ${filteredData.length} brand(s) to Excel (.xlsx).`);
+    } catch (err) {
+      showNotice("danger", err?.message || "Failed to generate Excel export.");
+    }
+  };
 
   const handleSave = async (e, isEdit = false) => {
     e.preventDefault();
@@ -53,48 +124,77 @@ const BrandList = () => {
     setSubmitting(true);
     setFormError(null);
     try {
+      const payload = {
+        name: formState.name.trim(),
+        description: formState.description ? formState.description.trim() : "",
+      };
       if (isEdit && formState.id) {
-        await apiClient.put(`/catalog/brands/${formState.id}`, {
-          name: formState.name,
-          description: formState.description || undefined,
-        });
+        await apiClient.put(`/catalog/brands/${formState.id}`, payload);
+        showNotice("success", `Brand "${payload.name}" updated successfully.`);
       } else {
-        await apiClient.post("/catalog/brands", {
-          name: formState.name,
-          description: formState.description || undefined,
-        });
+        await apiClient.post("/catalog/brands", payload);
+        showNotice("success", `Brand "${payload.name}" created successfully.`);
       }
       setFormState({ id: null, name: "", description: "" });
-      document.querySelector(isEdit ? "#edit-brand .btn-close" : "#add-brand .btn-close")?.click();
-      fetchBrands();
+      document
+        .querySelector(isEdit ? "#edit-brand .btn-close" : "#add-brand .btn-close")
+        ?.click();
+      await fetchBrands({ silent: true });
     } catch (err) {
-      setFormError(err?.response?.data?.message || err?.message || "Failed to save brand");
+      setFormError(extractApiError(err, "Failed to save brand."));
     } finally {
       setSubmitting(false);
     }
   };
 
-  const handleDelete = async (id) => {
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget || deletingRef.current || deleting) return;
+    deletingRef.current = true;
+    setDeleting(true);
+    setDeleteError("");
     try {
-      await apiClient.delete(`/catalog/brands/${id}`);
-      fetchBrands();
+      const res = await apiClient.delete(`/catalog/brands/${deleteTarget.id}`);
+      const msg =
+        res.data?.message || `Brand "${deleteTarget.brand}" deleted successfully.`;
+      setDeleteTarget(null);
+      showNotice("success", msg);
+      await fetchBrands({ silent: true });
     } catch (err) {
-      setError(err?.response?.data?.message || err?.message || "Cannot delete brand");
+      setDeleteError(
+        extractApiError(
+          err,
+          "Cannot delete this brand because it is referenced by existing products."
+        )
+      );
+    } finally {
+      deletingRef.current = false;
+      setDeleting(false);
     }
   };
 
-  const filteredData = dataSource.filter((item) =>
-    !searchTerm.trim() || item.brand.toLowerCase().includes(searchTerm.toLowerCase())
-  );
-
   const columns = [
-    { title: "Brand", dataIndex: "brand", sorter: (a, b) => a.brand.localeCompare(b.brand) },
-    { title: "Products", dataIndex: "productCount" },
-    { title: "Created Date", dataIndex: "createdon" },
+    {
+      title: "Brand",
+      dataIndex: "brand",
+      sorter: (a, b) => a.brand.localeCompare(b.brand),
+    },
+    {
+      title: "Products",
+      dataIndex: "productCount",
+      sorter: (a, b) => a.productCount - b.productCount,
+    },
+    {
+      title: "Created Date",
+      dataIndex: "createdon",
+      sorter: (a, b) =>
+        new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime(),
+    },
     {
       title: "Status",
       dataIndex: "status",
-      render: (text) => <span className="badge table-badge bg-success fw-medium fs-10">{text}</span>,
+      render: (text) => (
+        <span className="badge table-badge bg-success fw-medium fs-10">{text}</span>
+      ),
     },
     {
       title: "",
@@ -106,23 +206,38 @@ const BrandList = () => {
             <Link
               className="me-2 p-2"
               to="#"
+              title="Edit Brand"
               data-bs-toggle="modal"
               data-bs-target="#edit-brand"
               onClick={() => {
                 setFormError(null);
-                setFormState({ id: record.id, name: record.brand, description: record.description || "" });
+                setFormState({
+                  id: record.id,
+                  name: record.brand,
+                  description: record.description || "",
+                });
               }}
             >
               <i data-feather="edit" className="feather-edit"></i>
             </Link>
-            <Link className="p-2" to="#" onClick={() => handleDelete(record.id)}>
+            <button
+              type="button"
+              className="btn btn-link p-2 text-danger border-0 bg-transparent"
+              title="Delete Brand"
+              onClick={() => {
+                setDeleteError("");
+                setDeleteTarget(record);
+              }}
+            >
               <i data-feather="trash-2" className="feather-trash-2"></i>
-            </Link>
+            </button>
           </div>
         </div>
       ),
     },
   ];
+
+  const hasLinkedProducts = deleteTarget && deleteTarget.productCount > 0;
 
   return (
     <div>
@@ -136,8 +251,8 @@ const BrandList = () => {
               </div>
             </div>
             <ul className="table-top-head">
-              <TooltipIcons />
-              <RefreshIcon onClick={fetchBrands} />
+              <TooltipIcons onPdf={handleExportPdf} onExcel={handleExportExcel} />
+              <RefreshIcon onClick={handleRefresh} loading={refreshing} />
               <CollapesIcon />
             </ul>
             <div className="page-btn">
@@ -157,19 +272,51 @@ const BrandList = () => {
             </div>
           </div>
 
+          {notice && (
+            <div
+              className={`alert alert-${notice.type} alert-dismissible fade show d-flex align-items-center justify-content-between py-2 mb-3`}
+              role="alert"
+            >
+              <span>{notice.text}</span>
+              <button
+                type="button"
+                className="btn-close position-static p-1"
+                aria-label="Close"
+                onClick={() => setNotice(null)}
+              />
+            </div>
+          )}
+
           <div className="card table-list-card">
             <div className="card-header d-flex align-items-center justify-content-between flex-wrap row-gap-3">
               <div className="search-set">
-                <div className="search-input">
+                <div className="search-input position-relative">
                   <input
                     type="text"
-                    className="form-control form-control-sm"
+                    className="form-control form-control-sm pe-4"
                     placeholder="Search brands..."
                     value={searchTerm}
                     onChange={(e) => setSearchTerm(e.target.value)}
+                    aria-label="Search brands"
                   />
+                  {searchTerm && (
+                    <button
+                      type="button"
+                      className="btn btn-link btn-sm p-0 position-absolute end-0 top-50 translate-middle-y me-2 text-muted"
+                      title="Clear search"
+                      onClick={() => setSearchTerm("")}
+                    >
+                      <i className="ti ti-x" />
+                    </button>
+                  )}
                 </div>
               </div>
+              {refreshing && (
+                <div className="d-flex align-items-center text-muted small">
+                  <span className="spinner-border spinner-border-sm me-2 text-primary" />
+                  Refreshing brands...
+                </div>
+              )}
             </div>
             <div className="card-body">
               <div className="table-responsive">
@@ -184,18 +331,24 @@ const BrandList = () => {
                     <i className="ti ti-alert-triangle fs-40 text-danger mb-2 d-block" />
                     <h5 className="text-danger">Could not load brands</h5>
                     <p className="text-muted">{error}</p>
-                    <button className="btn btn-primary btn-sm" onClick={fetchBrands}>Retry</button>
+                    <button className="btn btn-primary btn-sm" onClick={() => fetchBrands()}>
+                      Retry
+                    </button>
                   </div>
                 )}
                 {!loading && !error && filteredData.length === 0 && (
                   <div className="text-center py-5">
                     <i className="ti ti-tag-off fs-40 text-muted mb-2 d-block" />
                     <h5 className="text-muted">No brands found</h5>
-                    <p className="text-muted">Click "Add Brand" to add a clothing brand.</p>
+                    <p className="text-muted">
+                      {searchTerm.trim()
+                        ? `No brands match "${searchTerm.trim()}".`
+                        : 'Click "Add Brand" to add a clothing brand.'}
+                    </p>
                   </div>
                 )}
                 {!loading && !error && filteredData.length > 0 && (
-                  <Table columns={columns} dataSource={filteredData} />
+                  <Table columns={columns} dataSource={filteredData} hideSearch />
                 )}
               </div>
             </div>
@@ -209,8 +362,15 @@ const BrandList = () => {
         <div className="modal-dialog modal-dialog-centered">
           <div className="modal-content">
             <div className="modal-header">
-              <div className="page-title"><h4>Add Brand</h4></div>
-              <button type="button" className="close bg-danger text-white fs-16 btn-close" data-bs-dismiss="modal" aria-label="Close">
+              <div className="page-title">
+                <h4>Add Brand</h4>
+              </div>
+              <button
+                type="button"
+                className="close bg-danger text-white fs-16 btn-close"
+                data-bs-dismiss="modal"
+                aria-label="Close"
+              >
                 <span aria-hidden="true">×</span>
               </button>
             </div>
@@ -218,7 +378,9 @@ const BrandList = () => {
               <div className="modal-body">
                 {formError && <div className="alert alert-danger py-2">{formError}</div>}
                 <div className="mb-3">
-                  <label className="form-label">Brand Name<span className="text-danger ms-1">*</span></label>
+                  <label className="form-label">
+                    Brand Name<span className="text-danger ms-1">*</span>
+                  </label>
                   <input
                     type="text"
                     className="form-control"
@@ -239,7 +401,9 @@ const BrandList = () => {
                 </div>
               </div>
               <div className="modal-footer">
-                <button type="button" className="btn me-2 btn-secondary" data-bs-dismiss="modal">Cancel</button>
+                <button type="button" className="btn me-2 btn-secondary" data-bs-dismiss="modal">
+                  Cancel
+                </button>
                 <button type="submit" className="btn btn-primary" disabled={submitting}>
                   {submitting ? "Saving..." : "Add Brand"}
                 </button>
@@ -254,8 +418,15 @@ const BrandList = () => {
         <div className="modal-dialog modal-dialog-centered">
           <div className="modal-content">
             <div className="modal-header">
-              <div className="page-title"><h4>Edit Brand</h4></div>
-              <button type="button" className="close bg-danger text-white fs-16 btn-close" data-bs-dismiss="modal" aria-label="Close">
+              <div className="page-title">
+                <h4>Edit Brand</h4>
+              </div>
+              <button
+                type="button"
+                className="close bg-danger text-white fs-16 btn-close"
+                data-bs-dismiss="modal"
+                aria-label="Close"
+              >
                 <span aria-hidden="true">×</span>
               </button>
             </div>
@@ -263,7 +434,9 @@ const BrandList = () => {
               <div className="modal-body">
                 {formError && <div className="alert alert-danger py-2">{formError}</div>}
                 <div className="mb-3">
-                  <label className="form-label">Brand Name<span className="text-danger ms-1">*</span></label>
+                  <label className="form-label">
+                    Brand Name<span className="text-danger ms-1">*</span>
+                  </label>
                   <input
                     type="text"
                     className="form-control"
@@ -283,7 +456,9 @@ const BrandList = () => {
                 </div>
               </div>
               <div className="modal-footer">
-                <button type="button" className="btn me-2 btn-secondary" data-bs-dismiss="modal">Cancel</button>
+                <button type="button" className="btn me-2 btn-secondary" data-bs-dismiss="modal">
+                  Cancel
+                </button>
                 <button type="submit" className="btn btn-primary" disabled={submitting}>
                   {submitting ? "Saving..." : "Save Changes"}
                 </button>
@@ -292,6 +467,101 @@ const BrandList = () => {
           </div>
         </div>
       </div>
+
+      {/* Safe Delete Brand Confirmation Modal */}
+      {deleteTarget && (
+        <div
+          className="modal fade show d-block"
+          tabIndex={-1}
+          role="dialog"
+          aria-modal="true"
+          style={{ backgroundColor: "rgba(9, 13, 26, 0.55)", zIndex: 1060 }}
+        >
+          <div className="modal-dialog modal-dialog-centered">
+            <div className="modal-content">
+              <div className="modal-header">
+                <div className="page-title">
+                  <h4 className="mb-0">Delete Brand</h4>
+                </div>
+                <button
+                  type="button"
+                  className="close bg-danger text-white fs-16 btn-close"
+                  aria-label="Close"
+                  disabled={deleting}
+                  onClick={() => {
+                    setDeleteTarget(null);
+                    setDeleteError("");
+                  }}
+                >
+                  <span aria-hidden="true">×</span>
+                </button>
+              </div>
+              <div className="modal-body">
+                {deleteError && (
+                  <div className="alert alert-danger py-2 mb-3">{deleteError}</div>
+                )}
+                {hasLinkedProducts ? (
+                  <>
+                    <div className="alert alert-warning mb-3">
+                      <strong>Permanent deletion is blocked</strong>
+                      <p className="mb-0 mt-1 small">
+                        Brand <strong>{deleteTarget.brand}</strong> is currently linked to{" "}
+                        <strong>{deleteTarget.productCount}</strong> active product(s).
+                        Associated products, variants, stock balances, and sales/purchase history
+                        will not be automatically deleted or reassigned.
+                      </p>
+                    </div>
+                    <p className="text-muted small mb-0">
+                      To delete this brand, first update or reassign its linked products.
+                    </p>
+                  </>
+                ) : (
+                  <div className="d-flex align-items-start gap-3">
+                    <span
+                      className="rounded-circle d-inline-flex align-items-center justify-content-center flex-shrink-0 bg-danger-subtle text-danger"
+                      style={{ width: 42, height: 42 }}
+                    >
+                      <i className="ti ti-trash fs-20" />
+                    </span>
+                    <div>
+                      <p className="mb-1">
+                        Are you sure you want to permanently delete brand{" "}
+                        <strong>{deleteTarget.brand}</strong>?
+                      </p>
+                      <p className="small text-muted mb-0">
+                        This brand has no linked products. This action cannot be undone.
+                      </p>
+                    </div>
+                  </div>
+                )}
+              </div>
+              <div className="modal-footer">
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  disabled={deleting}
+                  onClick={() => {
+                    setDeleteTarget(null);
+                    setDeleteError("");
+                  }}
+                >
+                  Cancel
+                </button>
+                {!hasLinkedProducts && (
+                  <button
+                    type="button"
+                    className="btn btn-danger"
+                    disabled={deleting}
+                    onClick={handleConfirmDelete}
+                  >
+                    {deleting ? "Deleting..." : "Delete Permanently"}
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

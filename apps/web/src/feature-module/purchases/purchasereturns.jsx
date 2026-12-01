@@ -1,49 +1,254 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import { Link } from "react-router-dom";
 import Table from "../../core/pagination/datatable";
 import CommonFooter from "../../core/common/footer/commonFooter";
 import TooltipIcons from "../../core/common/tooltip-content/tooltipIcons";
 import RefreshIcon from "../../core/common/tooltip-content/refresh";
 import CollapesIcon from "../../core/common/tooltip-content/collapes";
-
 import AddPurchaseReturn from "../../core/modals/purchases/addpurchasereturn";
-import EditPurchaseReturns from "../../core/modals/purchases/editpurchasereturns";
 import { apiClient } from "../../core/apiClient";
+import {
+  exportPurchaseReturnsToPdf,
+  exportPurchaseReturnsToExcel,
+} from "../../core/utils/productExport";
+
+const STATUS_OPTIONS = [
+  { key: "ALL", label: "All Statuses" },
+  { key: "COMPLETED", label: "Completed" },
+  { key: "CANCELLED", label: "Cancelled" },
+];
+
+const SORT_OPTIONS = [
+  { key: "last7days", label: "Last 7 Days", dateFilter: "last7days", sortBy: "newest" },
+  { key: "lastMonth", label: "Last Month", dateFilter: "lastMonth", sortBy: "newest" },
+  { key: "recentlyAdded", label: "Recently Added", dateFilter: "all", sortBy: "newest" },
+  { key: "asc", label: "Oldest First", dateFilter: "all", sortBy: "asc" },
+  { key: "desc", label: "Newest First", dateFilter: "all", sortBy: "desc" },
+];
+
+function formatPkr(val) {
+  return `Rs ${Number(val || 0).toLocaleString("en-PK", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+function mapReturnRow(r, idx) {
+  const refundNum = Number(r.refundAmount ?? 0);
+  const creditedNum = r.status === "CANCELLED" ? 0 : refundNum;
+  return {
+    id: r.id,
+    key: r.id || idx,
+    img: r.image || "/assets/img/products/no-product-image.svg",
+    date: r.createdAt ? new Date(r.createdAt).toLocaleDateString("en-PK") : "",
+    createdAt: r.createdAt,
+    supplier: r.supplierName || "",
+    supplierName: r.supplierName || "",
+    warehouseName: r.warehouseName || "",
+    reference: r.returnNumber,
+    returnNumber: r.returnNumber,
+    purchaseNumber: r.purchaseNumber || "—",
+    status: r.status || "COMPLETED",
+    refundAmountNum: refundNum,
+    creditedAmountNum: creditedNum,
+    grandTotal: formatPkr(refundNum),
+    paid: formatPkr(creditedNum),
+    due: formatPkr(0),
+    paymentStatus: r.paymentStatus || (r.status === "CANCELLED" ? "Cancelled" : "Credited"),
+    totalQty: Number(r.totalQty ?? 0),
+    productSummary: r.productSummary || "—",
+    reason: r.reason || "",
+    items: r.items || [],
+  };
+}
 
 const PurchaseReturns = () => {
   const [dataSource, setDataSource] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [notice, setNotice] = useState(null);
+
+  const [searchQuery, setSearchQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState("ALL");
+  const [selectedSort, setSelectedSort] = useState(SORT_OPTIONS[0]); // Last 7 Days
+
+  const [viewTarget, setViewTarget] = useState(null);
+  const [cancelTarget, setCancelTarget] = useState(null);
+  const [cancelReason, setCancelReason] = useState("");
+  const [cancelling, setCancelling] = useState(false);
+
+  const isFetchingRef = useRef(false);
+
+  const fetchReturns = useCallback(
+    async ({
+      isRefresh = false,
+      search = searchQuery,
+      status = statusFilter,
+      sortOpt = selectedSort,
+    } = {}) => {
+      if (isFetchingRef.current) return;
+      isFetchingRef.current = true;
+      if (isRefresh) setRefreshing(true);
+      else setLoading(true);
+      setNotice(null);
+
+      try {
+        const params = {
+          dateFilter: sortOpt.dateFilter,
+          sortBy: sortOpt.sortBy,
+          limit: 200,
+        };
+        if (status && status !== "ALL") params.status = status;
+        if (search && search.trim()) params.search = search.trim();
+
+        const res = await apiClient.get("/purchases/returns", { params });
+        const items = res.data?.data?.items || [];
+        setDataSource(items.map(mapReturnRow));
+      } catch (err) {
+        setNotice({
+          type: "danger",
+          text: err?.response?.data?.message || err?.message || "Failed to load purchase returns",
+        });
+        setDataSource([]);
+      } finally {
+        setLoading(false);
+        setRefreshing(false);
+        isFetchingRef.current = false;
+      }
+    },
+    [searchQuery, statusFilter, selectedSort]
+  );
 
   useEffect(() => {
-    apiClient.get("/purchases/returns")
-      .then((res) => {
-        if (res.data?.success && res.data.data?.items) {
-          const mapped = res.data.data.items.map((r, idx) => ({
-            id: r.id,
-            key: r.id || idx,
-            img: r.image || "/assets/img/products/no-product-image.svg",
-            date: new Date(r.createdAt).toLocaleDateString(),
-            supplier: r.supplierName,
-            reference: r.returnNumber,
-            status: r.status,
-            grandTotal: `Rs ${Number(r.refundAmount).toFixed(2)}`,
-            paid: `Rs ${Number(r.refundAmount).toFixed(2)}`,
-            due: "Rs 0.00",
-            paymentStatus: "Refunded"
-          }));
-          setDataSource(mapped);
-        }
-      })
-      .catch((err) => {
-        console.warn("Using default purchase returns:", err);
+    const timer = setTimeout(() => {
+      fetchReturns({ search: searchQuery, status: statusFilter, sortOpt: selectedSort });
+    }, 200);
+    return () => clearTimeout(timer);
+  }, [searchQuery, statusFilter, selectedSort, fetchReturns]);
+
+  const handleRefresh = useCallback(() => {
+    fetchReturns({
+      isRefresh: true,
+      search: searchQuery,
+      status: statusFilter,
+      sortOpt: selectedSort,
+    });
+  }, [fetchReturns, searchQuery, statusFilter, selectedSort]);
+
+  const fetchAllMatchingForExport = async () => {
+    const params = {
+      dateFilter: selectedSort.dateFilter,
+      sortBy: selectedSort.sortBy,
+      limit: 500,
+    };
+    if (statusFilter && statusFilter !== "ALL") params.status = statusFilter;
+    if (searchQuery && searchQuery.trim()) params.search = searchQuery.trim();
+    const res = await apiClient.get("/purchases/returns", { params });
+    return (res.data?.data?.items || []).map(mapReturnRow);
+  };
+
+  const handlePdfExport = useCallback(async () => {
+    if (exporting) return;
+    setExporting(true);
+    setNotice(null);
+    try {
+      const rows = await fetchAllMatchingForExport();
+      if (rows.length === 0) {
+        setNotice({
+          type: "warning",
+          text: "No purchase return records match the current filters to export.",
+        });
+        return;
+      }
+      exportPurchaseReturnsToPdf(rows, {
+        status: statusFilter,
+        dateLabel: selectedSort.label,
+        search: searchQuery,
       });
-  }, []);
+    } catch (err) {
+      setNotice({
+        type: "danger",
+        text: err?.response?.data?.message || err?.message || "PDF export failed",
+      });
+    } finally {
+      setExporting(false);
+    }
+  }, [exporting, statusFilter, selectedSort, searchQuery]);
+
+  const handleExcelExport = useCallback(async () => {
+    if (exporting) return;
+    setExporting(true);
+    setNotice(null);
+    try {
+      const rows = await fetchAllMatchingForExport();
+      if (rows.length === 0) {
+        setNotice({
+          type: "warning",
+          text: "No purchase return records match the current filters to export.",
+        });
+        return;
+      }
+      exportPurchaseReturnsToExcel(rows);
+    } catch (err) {
+      setNotice({
+        type: "danger",
+        text: err?.response?.data?.message || err?.message || "Excel export failed",
+      });
+    } finally {
+      setExporting(false);
+    }
+  }, [exporting, statusFilter, selectedSort, searchQuery]);
+
+  const openViewModal = async (record) => {
+    setViewTarget(record);
+    try {
+      const res = await apiClient.get(`/purchases/returns/${record.id}`);
+      if (res.data?.data) {
+        setViewTarget({ ...record, ...res.data.data });
+      }
+    } catch {
+      // Keep summary record
+    }
+  };
+
+  const confirmCancelReturn = async () => {
+    if (!cancelTarget || cancelling) return;
+    setCancelling(true);
+    try {
+      const res = await apiClient.delete(`/purchases/returns/${cancelTarget.id}`, {
+        data: { reason: cancelReason || "Cancelled from Purchase Returns list" },
+      });
+      const data = res.data?.data;
+      const ref = cancelTarget.reference;
+      setCancelTarget(null);
+      setCancelReason("");
+      await fetchReturns({ isRefresh: true });
+      if (data?.cancelled) {
+        setNotice({
+          type: "warning",
+          text: `Purchase return ${ref} was safely marked CANCELLED (audit & stock history preserved).`,
+        });
+      } else {
+        setNotice({ type: "success", text: `Unused draft purchase return ${ref} deleted.` });
+      }
+    } catch (err) {
+      setNotice({
+        type: "danger",
+        text: err?.response?.data?.message || err?.message || "Failed to cancel purchase return",
+      });
+      setCancelTarget(null);
+    } finally {
+      setCancelling(false);
+    }
+  };
 
   const columns = [
     {
       title: "Product Image",
       dataIndex: "img",
       render: (text) => (
-        <Link to='#' className="avatar avatar-md me-2">
+        <Link to="#" className="avatar avatar-md me-2" onClick={(e) => e.preventDefault()}>
           <img src={text} alt="product" />
         </Link>
       ),
@@ -51,85 +256,99 @@ const PurchaseReturns = () => {
     {
       title: "Date",
       dataIndex: "date",
-      sorter: (a, b) => a.date.length - b.date.length,
+      sorter: (a, b) => new Date(a.createdAt || 0) - new Date(b.createdAt || 0),
     },
-
     {
       title: "Supplier Name",
       dataIndex: "supplier",
-      sorter: (a, b) => a.supplier.length - b.supplier.length,
+      sorter: (a, b) => (a.supplier || "").localeCompare(b.supplier || ""),
     },
     {
       title: "Reference",
       dataIndex: "reference",
-      sorter: (a, b) => a.reference.length - b.reference.length,
+      sorter: (a, b) => (a.reference || "").localeCompare(b.reference || ""),
     },
-
     {
       title: "Status",
       dataIndex: "status",
       render: (text) => (
         <span
-          className={`badges status-badge fs-10 p-1 px-2 rounded-1 ${text === "Pending" ? "badge-pending" : text === "Pending" ? "bg-warning" : ""
-            }`}
+          className={`badge badge-xs ${
+            text === "COMPLETED" ? "bg-success" : "bg-secondary"
+          }`}
         >
           {text}
         </span>
       ),
-      sorter: (a, b) => a.status.length - b.status.length,
+      sorter: (a, b) => (a.status || "").localeCompare(b.status || ""),
     },
     {
       title: "Total",
       dataIndex: "grandTotal",
-      sorter: (a, b) => a.grandTotal.length - b.grandTotal.length,
+      sorter: (a, b) => (a.refundAmountNum || 0) - (b.refundAmountNum || 0),
     },
     {
-      title: "Paid",
+      title: "Credited",
       dataIndex: "paid",
-      sorter: (a, b) => a.paid.length - b.paid.length,
+      sorter: (a, b) => (a.creditedAmountNum || 0) - (b.creditedAmountNum || 0),
     },
     {
       title: "Due",
       dataIndex: "due",
-      sorter: (a, b) => a.due.length - b.due.length,
+      sorter: () => 0,
     },
     {
       title: "Payment Status",
       dataIndex: "paymentStatus",
       render: (text) => (
         <span
-          className={`p-1 pe-2 rounded-1  fs-10 ${text === "Paid" ? "text-success bg-success-transparent" : text === "Overdue" ? "text-warning bg-warning-transparent " : "text-danger bg-danger-transparent "
-            }`}
+          className={`p-1 pe-2 rounded-1 fs-10 ${
+            text === "Credited"
+              ? "text-success bg-success-transparent"
+              : "text-secondary bg-secondary-transparent"
+          }`}
         >
-          <i className="ti ti-point-filled me-1 fs-11"> </i> {text}
+          <i className="ti ti-point-filled me-1 fs-11" /> {text}
         </span>
       ),
-      sorter: (a, b) => a.createdBy.length - b.createdBy.length,
+      sorter: (a, b) => (a.paymentStatus || "").localeCompare(b.paymentStatus || ""),
     },
-
     {
       title: "Actions",
-      dataIndex: "actions",
       key: "actions",
-      render: () => (
+      render: (_, record) => (
         <div className="action-table-data">
           <div className="edit-delete-action">
-
-            <Link className="me-2 p-2" data-bs-toggle="modal" data-bs-target="#edit-sales-new">
-              <i data-feather="edit" className="feather-edit"></i>
+            <Link
+              className="me-2 p-2"
+              to="#"
+              title="View Return"
+              onClick={(e) => {
+                e.preventDefault();
+                openViewModal(record);
+              }}
+            >
+              <i className="ti ti-eye" />
             </Link>
-            <Link data-bs-toggle="modal" data-bs-target="#delete-modal" className="p-2" to="#" >
-              <i data-feather="trash-2" className="feather-trash-2"></i>
-            </Link>
+            {record.status !== "CANCELLED" && (
+              <Link
+                className="p-2 text-danger"
+                to="#"
+                title="Cancel Return"
+                onClick={(e) => {
+                  e.preventDefault();
+                  setCancelTarget(record);
+                  setCancelReason("");
+                }}
+              >
+                <i className="ti ti-trash" />
+              </Link>
+            )}
           </div>
         </div>
       ),
     },
   ];
-
-
-
-
 
   return (
     <div>
@@ -143,8 +362,8 @@ const PurchaseReturns = () => {
               </div>
             </div>
             <ul className="table-top-head">
-              <TooltipIcons />
-              <RefreshIcon />
+              <TooltipIcons onPdf={handlePdfExport} onExcel={handleExcelExport} />
+              <RefreshIcon onClick={handleRefresh} loading={refreshing} />
               <CollapesIcon />
             </ul>
             <div className="page-btn">
@@ -154,17 +373,46 @@ const PurchaseReturns = () => {
                 data-bs-toggle="modal"
                 data-bs-target="#add-sales-new"
               >
-              <i className='ti ti-circle-plus me-1'></i>
+                <i className="ti ti-circle-plus me-1" />
                 Add Purchase Return
               </Link>
             </div>
-
           </div>
-          {/* /product list */}
+
+          {notice && (
+            <div className={`alert alert-${notice.type} alert-dismissible fade show`} role="alert">
+              {notice.text}
+              <button
+                type="button"
+                className="btn-close"
+                onClick={() => setNotice(null)}
+                aria-label="Close"
+              />
+            </div>
+          )}
+
+          {exporting && (
+            <div className="text-center py-2">
+              <span className="spinner-border spinner-border-sm text-primary me-2" />
+              <span className="text-muted">Preparing export…</span>
+            </div>
+          )}
+
           <div className="card table-list-card">
             <div className="card-header d-flex align-items-center justify-content-between flex-wrap row-gap-3">
               <div className="search-set">
-
+                <div className="search-input">
+                  <a href="#" className="btn btn-searchset" onClick={(e) => e.preventDefault()}>
+                    <i className="ti ti-search fs-14 feather-search" />
+                  </a>
+                  <input
+                    type="search"
+                    className="form-control form-control-sm"
+                    placeholder="Search return ref, purchase ref, supplier, or SKU..."
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                  />
+                </div>
               </div>
               <div className="d-flex table-dropdown my-xl-auto right-content align-items-center flex-wrap row-gap-3">
                 <div className="dropdown me-2">
@@ -173,19 +421,23 @@ const PurchaseReturns = () => {
                     className="dropdown-toggle btn btn-white btn-md d-inline-flex align-items-center"
                     data-bs-toggle="dropdown"
                   >
-                    Status
+                    {STATUS_OPTIONS.find((s) => s.key === statusFilter)?.label || "Status"}
                   </Link>
-                  <ul className="dropdown-menu  dropdown-menu-end p-3">
-                    <li>
-                      <Link to="#" className="dropdown-item rounded-1">
-                        Paid
-                      </Link>
-                    </li>
-                    <li>
-                      <Link to="#" className="dropdown-item rounded-1">
-                        Unpaid
-                      </Link>
-                    </li>
+                  <ul className="dropdown-menu dropdown-menu-end p-3">
+                    {STATUS_OPTIONS.map((opt) => (
+                      <li key={opt.key}>
+                        <Link
+                          to="#"
+                          className={`dropdown-item rounded-1 ${statusFilter === opt.key ? "active" : ""}`}
+                          onClick={(e) => {
+                            e.preventDefault();
+                            setStatusFilter(opt.key);
+                          }}
+                        >
+                          {opt.label}
+                        </Link>
+                      </li>
+                    ))}
                   </ul>
                 </div>
                 <div className="dropdown">
@@ -194,89 +446,166 @@ const PurchaseReturns = () => {
                     className="dropdown-toggle btn btn-white btn-md d-inline-flex align-items-center"
                     data-bs-toggle="dropdown"
                   >
-                    Sort By : Last 7 Days
+                    Sort By : {selectedSort.label}
                   </Link>
-                  <ul className="dropdown-menu  dropdown-menu-end p-3">
-                    <li>
-                      <Link to="#" className="dropdown-item rounded-1">
-                        Recently Added
-                      </Link>
-                    </li>
-                    <li>
-                      <Link to="#" className="dropdown-item rounded-1">
-                        Ascending
-                      </Link>
-                    </li>
-                    <li>
-                      <Link to="#" className="dropdown-item rounded-1">
-                        Desending
-                      </Link>
-                    </li>
-                    <li>
-                      <Link to="#" className="dropdown-item rounded-1">
-                        Last Month
-                      </Link>
-                    </li>
-                    <li>
-                      <Link to="#" className="dropdown-item rounded-1">
-                        Last 7 Days
-                      </Link>
-                    </li>
+                  <ul className="dropdown-menu dropdown-menu-end p-3">
+                    {SORT_OPTIONS.map((opt) => (
+                      <li key={opt.key}>
+                        <Link
+                          to="#"
+                          className={`dropdown-item rounded-1 ${selectedSort.key === opt.key ? "active" : ""}`}
+                          onClick={(e) => {
+                            e.preventDefault();
+                            setSelectedSort(opt);
+                          }}
+                        >
+                          {opt.label}
+                        </Link>
+                      </li>
+                    ))}
                   </ul>
                 </div>
               </div>
             </div>
 
-
             <div className="card-body">
-
               <div className="table-responsive">
-                <Table columns={columns} dataSource={dataSource} />
+                {loading ? (
+                  <div className="text-center py-5">
+                    <div className="spinner-border text-primary" />
+                  </div>
+                ) : (
+                  <Table columns={columns} dataSource={dataSource} hideSearch />
+                )}
               </div>
             </div>
           </div>
-          {/* /product list */}
         </div>
         <CommonFooter />
       </div>
-      <AddPurchaseReturn />
-      <EditPurchaseReturns />
-      <div className="modal fade" id="delete-modal">
-        <div className="modal-dialog modal-dialog-centered">
-          <div className="modal-content">
-            <div className="page-wrapper-new p-0">
-              <div className="content p-5 px-3 text-center">
-                <span className="rounded-circle d-inline-flex p-2 bg-danger-transparent mb-2">
-                  <i className="ti ti-trash fs-24 text-danger" />
-                </span>
-                <h4 className="fs-20 text-gray-9 fw-bold mb-2 mt-1">
-                  Delete Product
-                </h4>
-                <p className="text-gray-6 mb-0 fs-16">
-                  Are you sure you want to delete product?
-                </p>
-                <div className="modal-footer-btn mt-3 d-flex justify-content-center">
-                  <button
-                    type="button"
-                    className="btn me-2 btn-secondary fs-13 fw-medium p-2 px-3 shadow-none"
-                    data-bs-dismiss="modal"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="button"
-                    data-bs-dismiss="modal"
-                    className="btn btn-primary fs-13 fw-medium p-2 px-3"
-                  >
-                    Yes Delete
-                  </button>
+
+      <AddPurchaseReturn
+        onSuccess={(msg) => {
+          fetchReturns({ isRefresh: true });
+          if (msg) setNotice({ type: "success", text: msg });
+        }}
+      />
+
+      {/* ── View Purchase Return Modal ── */}
+      {viewTarget && (
+        <div
+          className="modal fade show d-block"
+          style={{ background: "rgba(0,0,0,0.5)" }}
+          tabIndex={-1}
+          role="dialog"
+        >
+          <div className="modal-dialog modal-lg modal-dialog-centered">
+            <div className="modal-content">
+              <div className="modal-header">
+                <h5 className="modal-title">
+                  Purchase Return — {viewTarget.reference || viewTarget.returnNumber}
+                </h5>
+                <button type="button" className="btn-close" onClick={() => setViewTarget(null)} />
+              </div>
+              <div className="modal-body">
+                <div className="row mb-3 small">
+                  <div className="col-md-4"><strong>Original Purchase:</strong> {viewTarget.purchaseNumber || "—"}</div>
+                  <div className="col-md-4"><strong>Supplier:</strong> {viewTarget.supplierName || viewTarget.supplier}</div>
+                  <div className="col-md-4"><strong>Warehouse:</strong> {viewTarget.warehouseName}</div>
+                  <div className="col-md-4 mt-2"><strong>Date:</strong> {viewTarget.date}</div>
+                  <div className="col-md-4 mt-2"><strong>Return Status:</strong> {viewTarget.status}</div>
+                  <div className="col-md-4 mt-2"><strong>Accounting:</strong> {viewTarget.paymentStatus}</div>
                 </div>
+                <table className="table table-sm table-bordered">
+                  <thead className="table-light">
+                    <tr>
+                      <th>Product</th>
+                      <th>Variant / SKU</th>
+                      <th className="text-end">Qty</th>
+                      <th className="text-end">Unit Cost</th>
+                      <th className="text-end">Total</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(viewTarget.items || []).map((it, idx) => (
+                      <tr key={it.id || idx}>
+                        <td>{it.productName}</td>
+                        <td>{[it.size, it.color, it.variantSku || it.productSku].filter(Boolean).join(" / ") || "Standard"}</td>
+                        <td className="text-end">{it.quantity}</td>
+                        <td className="text-end">{formatPkr(it.unitCost)}</td>
+                        <td className="text-end">{formatPkr(it.totalAmount)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                {viewTarget.reason && (
+                  <p className="small text-muted mb-2">
+                    <strong>Reason:</strong> {viewTarget.reason}
+                  </p>
+                )}
+                <div className="text-end">
+                  <span className="me-3">Total Return: <strong>{formatPkr(viewTarget.refundAmountNum ?? viewTarget.refundAmount)}</strong></span>
+                  <span className="text-success">Supplier Credit: <strong>{formatPkr(viewTarget.creditedAmountNum ?? 0)}</strong></span>
+                </div>
+              </div>
+              <div className="modal-footer">
+                <button type="button" className="btn btn-outline-primary btn-sm me-2" onClick={() => window.print()}>
+                  <i className="ti ti-printer me-1" /> Print
+                </button>
+                <button type="button" className="btn btn-secondary btn-sm" onClick={() => setViewTarget(null)}>
+                  Close
+                </button>
               </div>
             </div>
           </div>
         </div>
-      </div>
+      )}
 
+      {/* ── Safe Cancel Return Modal ── */}
+      {cancelTarget && (
+        <div
+          className="modal fade show d-block"
+          style={{ background: "rgba(0,0,0,0.5)" }}
+          tabIndex={-1}
+          role="dialog"
+        >
+          <div className="modal-dialog modal-dialog-centered">
+            <div className="modal-content">
+              <div className="modal-header">
+                <h5 className="modal-title text-danger">
+                  <i className="ti ti-alert-triangle me-1" />
+                  Cancel Purchase Return
+                </h5>
+                <button type="button" className="btn-close" onClick={() => setCancelTarget(null)} />
+              </div>
+              <div className="modal-body">
+                <p>
+                  Confirm cancellation for purchase return <strong>{cancelTarget.reference}</strong> ({cancelTarget.grandTotal}):
+                </p>
+                <p className="text-muted small">
+                  Completed purchase returns are financial &amp; inventory audit records and will be safely marked <strong>CANCELLED</strong> without silently altering stock or closed cash registers.
+                </p>
+                <label className="form-label small">Cancellation Reason</label>
+                <input
+                  type="text"
+                  className="form-control form-control-sm"
+                  placeholder="Optional reason"
+                  value={cancelReason}
+                  onChange={(e) => setCancelReason(e.target.value)}
+                />
+              </div>
+              <div className="modal-footer">
+                <button type="button" className="btn btn-secondary btn-sm" onClick={() => setCancelTarget(null)} disabled={cancelling}>
+                  Close
+                </button>
+                <button type="button" className="btn btn-danger btn-sm" onClick={confirmCancelReturn} disabled={cancelling}>
+                  {cancelling ? "Processing…" : "Confirm Cancel"}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

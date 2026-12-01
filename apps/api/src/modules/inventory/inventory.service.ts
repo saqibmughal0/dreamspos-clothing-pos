@@ -1,14 +1,23 @@
 import { prisma } from "@dreamspos/database";
 import { StockAdjustmentCreateInput, StockTransferCreateInput } from "@dreamspos/shared";
+import { AppError } from "../../utils/errors";
 
 export class InventoryService {
   /**
    * Create Stock Adjustment (Addition, Subtraction, Physical Count variance, Damaged)
    * Enforces strict transactional integrity and prevents negative stock.
    */
-  async createAdjustment(companyId: string, input: StockAdjustmentCreateInput) {
+  async createAdjustment(companyId: string, input: StockAdjustmentCreateInput, userId?: string) {
     return await prisma.$transaction(async tx => {
-      const adjustmentNumber = `ADJ-${Date.now().toString().slice(-6)}`;
+      // Verify warehouse belongs to this company
+      const warehouse = await tx.warehouse.findFirst({
+        where: { id: input.warehouseId, companyId }
+      });
+      if (!warehouse) {
+        throw new AppError(404, "Selected warehouse not found for your company.");
+      }
+
+      const adjustmentNumber = `ADJ-${Date.now().toString().slice(-6)}-${Math.floor(Math.random() * 90 + 10)}`;
       let totalAmount = 0;
 
       // 1. Create StockAdjustment header
@@ -17,9 +26,9 @@ export class InventoryService {
           companyId,
           warehouseId: input.warehouseId,
           adjustmentNumber,
-          referenceNo: input.referenceNo,
+          referenceNo: input.referenceNo || null,
           type: input.type,
-          reason: input.reason,
+          reason: input.reason || null,
           totalAmount: 0,
           status: "COMPLETED"
         }
@@ -31,7 +40,7 @@ export class InventoryService {
           where: { id: item.productId, companyId }
         });
         if (!product) {
-          throw new Error(`Product not found: ${item.productId}`);
+          throw new AppError(404, `Product not found for your company: ${item.productId}`);
         }
 
         const unitCost = item.unitCost !== undefined ? item.unitCost : Number(product.costPrice);
@@ -53,18 +62,20 @@ export class InventoryService {
         // If subtracting, strictly prevent negative stock
         if (item.type === "SUBTRACT") {
           if (currentBalanceQty < item.quantity) {
-            throw new Error(
+            throw new AppError(
+              400,
               `Insufficient stock for "${product.name}". Available warehouse stock is ${currentBalanceQty}, requested adjustment is -${item.quantity}. Negative stock is disallowed.`
             );
           }
 
           if (item.variantId) {
-            const variant = await tx.productVariant.findUnique({
-              where: { id: item.variantId }
+            const variant = await tx.productVariant.findFirst({
+              where: { id: item.variantId, productId: item.productId }
             });
-            if (!variant) throw new Error(`Variant not found: ${item.variantId}`);
+            if (!variant) throw new AppError(404, `Variant not found for product "${product.name}".`);
             if (Number(variant.stockQty) < item.quantity) {
-              throw new Error(
+              throw new AppError(
+                400,
                 `Insufficient stock for variant "${variant.sku}" (${variant.color} - ${variant.size}). Available stock is ${Number(variant.stockQty)}, requested adjustment is -${item.quantity}.`
               );
             }
@@ -102,6 +113,11 @@ export class InventoryService {
         } else {
           // ADDITION
           if (item.variantId) {
+            const variant = await tx.productVariant.findFirst({
+              where: { id: item.variantId, productId: item.productId }
+            });
+            if (!variant) throw new AppError(404, `Variant not found for product "${product.name}".`);
+
             await tx.productVariant.update({
               where: { id: item.variantId },
               data: { stockQty: { increment: item.quantity } }
@@ -144,7 +160,7 @@ export class InventoryService {
           data: {
             adjustmentId: adjustment.id,
             productId: item.productId,
-            variantId: item.variantId,
+            variantId: item.variantId || null,
             type: item.type,
             quantity: item.quantity,
             unitCost,
@@ -153,7 +169,26 @@ export class InventoryService {
         });
       }
 
-      // 3. Update adjustment total
+      // 3. Record audit trail with authenticated user identity
+      if (userId && tx.auditLog?.create) {
+        await tx.auditLog.create({
+          data: {
+            userId,
+            action: "STOCK_ADJUSTMENT_CREATED",
+            entityType: "STOCK_ADJUSTMENT",
+            entityId: adjustment.id,
+            newValues: JSON.stringify({
+              adjustmentNumber,
+              warehouseId: input.warehouseId,
+              type: input.type,
+              reason: input.reason || null,
+              itemCount: input.items.length
+            })
+          }
+        });
+      }
+
+      // 4. Update adjustment total
       return await tx.stockAdjustment.update({
         where: { id: adjustment.id },
         data: { totalAmount },
@@ -171,16 +206,212 @@ export class InventoryService {
   }
 
   /**
-   * List adjustments
+   * Safe Audit-Preserving Stock Adjustment Reversal.
+   * Preserves original record, prevents double reversal, prevents negative stock,
+   * and writes compensating stock movements in a single transaction.
    */
-  async listAdjustments(companyId: string, options: { warehouseId?: string; type?: string; page?: number; limit?: number }) {
+  async reverseAdjustment(companyId: string, adjustmentId: string, reason: string, userId?: string) {
+    return await prisma.$transaction(async tx => {
+      const original = await tx.stockAdjustment.findFirst({
+        where: { id: adjustmentId, companyId },
+        include: {
+          warehouse: true,
+          items: {
+            include: { product: true, variant: true }
+          }
+        }
+      });
+
+      if (!original) {
+        throw new AppError(404, "Stock adjustment not found for your company.");
+      }
+
+      if (original.status === "REVERSED") {
+        throw new AppError(409, "This stock adjustment has already been reversed.");
+      }
+
+      if (original.type === "REVERSAL") {
+        throw new AppError(409, "A reversal adjustment cannot be reversed again.");
+      }
+
+      // Atomically claim the original adjustment so concurrent requests cannot double-reverse
+      const claimed = await tx.stockAdjustment.updateMany({
+        where: { id: original.id, companyId, status: { not: "REVERSED" } },
+        data: { status: "REVERSED" }
+      });
+      if (claimed.count === 0) {
+        throw new AppError(409, "This stock adjustment has already been reversed.");
+      }
+
+      const reversalNumber = `REV-${Date.now().toString().slice(-6)}-${Math.floor(Math.random() * 90 + 10)}`;
+      const reversalHeader = await tx.stockAdjustment.create({
+        data: {
+          companyId,
+          warehouseId: original.warehouseId,
+          adjustmentNumber: reversalNumber,
+          referenceNo: original.adjustmentNumber,
+          type: "REVERSAL",
+          reason: `Reversal of ${original.adjustmentNumber}: ${reason}`,
+          totalAmount: original.totalAmount,
+          status: "COMPLETED"
+        }
+      });
+
+      for (const item of original.items) {
+        const qty = Number(item.quantity);
+        const reverseType = item.type === "ADD" ? "SUBTRACT" : "ADD";
+
+        if (reverseType === "SUBTRACT") {
+          const balance = await tx.stockBalance.findUnique({
+            where: {
+              productId_warehouseId: {
+                productId: item.productId,
+                warehouseId: original.warehouseId
+              }
+            }
+          });
+          const currentBalanceQty = balance ? Number(balance.quantity) : 0;
+          if (currentBalanceQty < qty) {
+            throw new AppError(
+              409,
+              `Cannot reverse "${original.adjustmentNumber}" because reversing +${qty} for "${item.product.name}" would result in negative warehouse stock (available: ${currentBalanceQty}).`
+            );
+          }
+
+          if (item.variantId) {
+            const variant = await tx.productVariant.findUnique({ where: { id: item.variantId } });
+            if (variant && Number(variant.stockQty) < qty) {
+              throw new AppError(
+                409,
+                `Cannot reverse "${original.adjustmentNumber}" because variant "${variant.sku}" only has ${Number(variant.stockQty)} in stock.`
+              );
+            }
+            if (variant) {
+              await tx.productVariant.update({
+                where: { id: item.variantId },
+                data: { stockQty: { decrement: qty } }
+              });
+            }
+          }
+
+          await tx.stockBalance.update({
+            where: {
+              productId_warehouseId: {
+                productId: item.productId,
+                warehouseId: original.warehouseId
+              }
+            },
+            data: { quantity: { decrement: qty } }
+          });
+
+          await tx.stockMovement.create({
+            data: {
+              productId: item.productId,
+              warehouseId: original.warehouseId,
+              type: "ADJUSTMENT_REVERSAL",
+              quantity: -qty,
+              referenceType: "STOCK_ADJUSTMENT",
+              referenceId: reversalHeader.id,
+              notes: `Reversal of ${original.adjustmentNumber}: ${reason}`
+            }
+          });
+        } else {
+          if (item.variantId) {
+            await tx.productVariant.update({
+              where: { id: item.variantId },
+              data: { stockQty: { increment: qty } }
+            });
+          }
+
+          await tx.stockBalance.upsert({
+            where: {
+              productId_warehouseId: {
+                productId: item.productId,
+                warehouseId: original.warehouseId
+              }
+            },
+            create: {
+              productId: item.productId,
+              warehouseId: original.warehouseId,
+              quantity: qty
+            },
+            update: {
+              quantity: { increment: qty }
+            }
+          });
+
+          await tx.stockMovement.create({
+            data: {
+              productId: item.productId,
+              warehouseId: original.warehouseId,
+              type: "ADJUSTMENT_REVERSAL",
+              quantity: qty,
+              referenceType: "STOCK_ADJUSTMENT",
+              referenceId: reversalHeader.id,
+              notes: `Reversal of ${original.adjustmentNumber}: ${reason}`
+            }
+          });
+        }
+
+        await tx.stockAdjustmentItem.create({
+          data: {
+            adjustmentId: reversalHeader.id,
+            productId: item.productId,
+            variantId: item.variantId || null,
+            type: reverseType,
+            quantity: qty,
+            unitCost: Number(item.unitCost),
+            subtotal: Number(item.subtotal)
+          }
+        });
+      }
+
+      if (userId && tx.auditLog?.create) {
+        await tx.auditLog.create({
+          data: {
+            userId,
+            action: "STOCK_ADJUSTMENT_REVERSED",
+            entityType: "STOCK_ADJUSTMENT",
+            entityId: reversalHeader.id,
+            newValues: JSON.stringify({
+              originalId: original.id,
+              originalNumber: original.adjustmentNumber,
+              reversalNumber,
+              reason
+            })
+          }
+        });
+      }
+
+      return reversalHeader;
+    });
+  }
+
+  /**
+   * List adjustments with real warehouse, product, variant, and AuditLog creator data.
+   */
+  async listAdjustments(
+    companyId: string,
+    options: { warehouseId?: string; type?: string; search?: string; page?: number; limit?: number }
+  ) {
     const page = Math.max(1, options.page || 1);
-    const limit = Math.min(100, Math.max(1, options.limit || 20));
+    const limit = Math.min(200, Math.max(1, options.limit || 50));
     const skip = (page - 1) * limit;
 
     const where: any = { companyId };
     if (options.warehouseId) where.warehouseId = options.warehouseId;
     if (options.type) where.type = options.type;
+    if (options.search && options.search.trim()) {
+      const q = options.search.trim();
+      where.OR = [
+        { adjustmentNumber: { contains: q } },
+        { referenceNo: { contains: q } },
+        { reason: { contains: q } },
+        { warehouse: { name: { contains: q } } },
+        { items: { some: { product: { name: { contains: q } } } } },
+        { items: { some: { product: { sku: { contains: q } } } } }
+      ];
+    }
 
     const [adjustments, total] = await Promise.all([
       prisma.stockAdjustment.findMany({
@@ -198,29 +429,70 @@ export class InventoryService {
       prisma.stockAdjustment.count({ where })
     ]);
 
+    // Resolve actual creator user from AuditLog where recorded (never fabricates a name)
+    const creatorMap = new Map<string, { id: string; name: string; avatar: string | null }>();
+    const adjIds = adjustments.map(a => a.id);
+    if (adjIds.length > 0 && prisma.auditLog?.findMany) {
+      try {
+        const logs = await prisma.auditLog.findMany({
+          where: {
+            entityType: "STOCK_ADJUSTMENT",
+            entityId: { in: adjIds }
+          },
+          include: {
+            user: {
+              select: { id: true, name: true, email: true, avatar: true }
+            }
+          },
+          orderBy: { createdAt: "asc" }
+        });
+        for (const log of logs) {
+          if (log.entityId && log.user && !creatorMap.has(log.entityId)) {
+            creatorMap.set(log.entityId, {
+              id: log.user.id,
+              name: log.user.name || log.user.email,
+              avatar: log.user.avatar || null
+            });
+          }
+        }
+      } catch {
+        // Non-fatal if audit log lookup fails
+      }
+    }
+
     return {
-      items: adjustments.map(a => ({
-        id: a.id,
-        adjustmentNumber: a.adjustmentNumber,
-        warehouseName: a.warehouse.name,
-        type: a.type,
-        reason: a.reason,
-        totalAmount: Number(a.totalAmount),
-        status: a.status,
-        itemCount: a.items.length,
-        items: a.items.map(i => ({
-          productId: i.productId,
-          productName: i.product.name,
-          variantSku: i.variant?.sku,
-          size: i.variant?.size,
-          color: i.variant?.color,
-          type: i.type,
-          quantity: Number(i.quantity),
-          unitCost: Number(i.unitCost),
-          subtotal: Number(i.subtotal)
-        })),
-        createdAt: a.createdAt.toISOString()
-      })),
+      items: adjustments.map(a => {
+        const creator = creatorMap.get(a.id) || null;
+        return {
+          id: a.id,
+          adjustmentNumber: a.adjustmentNumber,
+          referenceNo: a.referenceNo,
+          warehouseId: a.warehouseId,
+          warehouseName: a.warehouse.name,
+          type: a.type,
+          reason: a.reason,
+          totalAmount: Number(a.totalAmount),
+          status: a.status,
+          itemCount: a.items.length,
+          createdBy: creator,
+          items: a.items.map(i => ({
+            id: i.id,
+            productId: i.productId,
+            productName: i.product.name,
+            productSku: i.product.sku,
+            productImage: i.product.image,
+            variantId: i.variantId,
+            variantSku: i.variant?.sku || null,
+            size: i.variant?.size || null,
+            color: i.variant?.color || null,
+            type: i.type,
+            quantity: Number(i.quantity),
+            unitCost: Number(i.unitCost),
+            subtotal: Number(i.subtotal)
+          })),
+          createdAt: a.createdAt.toISOString()
+        };
+      }),
       meta: {
         total,
         page,
@@ -232,34 +504,44 @@ export class InventoryService {
 
   /**
    * Warehouse / Store Stock Transfer
+   * Enforces company isolation, concurrency-safe atomic stock deduction, and preserves total company stock.
    */
-  async createTransfer(companyId: string, input: StockTransferCreateInput) {
+  async createTransfer(
+    companyId: string,
+    input: StockTransferCreateInput & { transferNumber?: string },
+    userId?: string
+  ) {
     if (input.fromWarehouseId === input.toWarehouseId) {
-      throw new Error("Source and destination warehouses cannot be the same");
+      throw new AppError(400, "Source and destination warehouses cannot be the same.");
+    }
+
+    // Prevent duplicate product+variant lines in a single transfer
+    const seenKeys = new Set<string>();
+    for (const item of input.items) {
+      const k = `${item.productId}::${item.variantId || ""}`;
+      if (seenKeys.has(k)) {
+        throw new AppError(400, "Duplicate product/variant line items are not allowed in the same transfer.");
+      }
+      seenKeys.add(k);
     }
 
     return await prisma.$transaction(async tx => {
-      const transferNumber = `TRF-${Date.now().toString().slice(-6)}`;
+      const [fromWh, toWh] = await Promise.all([
+        tx.warehouse.findFirst({ where: { id: input.fromWarehouseId, companyId } }),
+        tx.warehouse.findFirst({ where: { id: input.toWarehouseId, companyId } })
+      ]);
 
-      // Check all items have sufficient stock in fromWarehouse
-      for (const item of input.items) {
-        const balance = await tx.stockBalance.findUnique({
-          where: {
-            productId_warehouseId: {
-              productId: item.productId,
-              warehouseId: input.fromWarehouseId
-            }
-          }
-        });
-
-        const currentQty = balance ? Number(balance.quantity) : 0;
-        if (currentQty < item.quantity) {
-          const product = await tx.product.findUnique({ where: { id: item.productId } });
-          throw new Error(
-            `Insufficient stock to transfer "${product?.name}". Source warehouse has ${currentQty}, requested transfer is ${item.quantity}.`
-          );
-        }
+      if (!fromWh) {
+        throw new AppError(404, "Source warehouse not found for your company.");
       }
+      if (!toWh) {
+        throw new AppError(404, "Destination warehouse not found for your company.");
+      }
+
+      const transferNumber =
+        input.transferNumber && input.transferNumber.trim()
+          ? input.transferNumber.trim()
+          : `TRF-${Date.now().toString().slice(-6)}-${Math.floor(Math.random() * 90 + 10)}`;
 
       // Create transfer header
       const transfer = await tx.stockTransfer.create({
@@ -269,29 +551,59 @@ export class InventoryService {
           toWarehouseId: input.toWarehouseId,
           transferNumber,
           shippingCharge: input.shippingCharge || 0,
-          notes: input.notes,
+          notes: input.notes || null,
           status: "COMPLETED"
         }
       });
 
-      // Transfer each item
+      // Transfer each item with concurrency-safe atomic conditional deduction
       for (const item of input.items) {
-        const product = await tx.product.findUnique({ where: { id: item.productId } });
-        const unitCost = item.unitCost !== undefined ? item.unitCost : Number(product?.costPrice || 0);
+        const product = await tx.product.findFirst({
+          where: { id: item.productId, companyId }
+        });
+        if (!product) {
+          throw new AppError(404, `Product not found for your company: ${item.productId}`);
+        }
+
+        if (item.variantId) {
+          const variant = await tx.productVariant.findFirst({
+            where: { id: item.variantId, productId: item.productId }
+          });
+          if (!variant) {
+            throw new AppError(404, `Variant not found for product "${product.name}".`);
+          }
+        }
+
+        const unitCost = item.unitCost !== undefined ? item.unitCost : Number(product.costPrice || 0);
         const subtotal = item.quantity * unitCost;
 
-        // Deduct from source warehouse
-        await tx.stockBalance.update({
+        // Atomic concurrency-safe deduction from source warehouse (prevents negative stock on concurrent transfers)
+        const deducted = await tx.stockBalance.updateMany({
           where: {
-            productId_warehouseId: {
-              productId: item.productId,
-              warehouseId: input.fromWarehouseId
-            }
+            productId: item.productId,
+            warehouseId: input.fromWarehouseId,
+            quantity: { gte: item.quantity }
           },
           data: { quantity: { decrement: item.quantity } }
         });
 
-        // Add to destination warehouse
+        if (deducted.count === 0) {
+          const balance = await tx.stockBalance.findUnique({
+            where: {
+              productId_warehouseId: {
+                productId: item.productId,
+                warehouseId: input.fromWarehouseId
+              }
+            }
+          });
+          const currentQty = balance ? Number(balance.quantity) : 0;
+          throw new AppError(
+            400,
+            `Insufficient stock to transfer "${product.name}". Source warehouse "${fromWh.name}" has ${currentQty}, requested transfer is ${item.quantity}.`
+          );
+        }
+
+        // Add exact same quantity to destination warehouse (company-wide total remains unchanged)
         await tx.stockBalance.upsert({
           where: {
             productId_warehouseId: {
@@ -318,7 +630,7 @@ export class InventoryService {
             quantity: -item.quantity,
             referenceType: "STOCK_TRANSFER",
             referenceId: transfer.id,
-            notes: `Transfer to warehouse ${input.toWarehouseId}`
+            notes: `Transfer ${transferNumber} to ${toWh.name}`
           }
         });
 
@@ -330,7 +642,7 @@ export class InventoryService {
             quantity: item.quantity,
             referenceType: "STOCK_TRANSFER",
             referenceId: transfer.id,
-            notes: `Transfer from warehouse ${input.fromWarehouseId}`
+            notes: `Transfer ${transferNumber} from ${fromWh.name}`
           }
         });
 
@@ -338,10 +650,27 @@ export class InventoryService {
           data: {
             transferId: transfer.id,
             productId: item.productId,
-            variantId: item.variantId,
+            variantId: item.variantId || null,
             quantity: item.quantity,
             unitCost,
             subtotal
+          }
+        });
+      }
+
+      if (userId && tx.auditLog?.create) {
+        await tx.auditLog.create({
+          data: {
+            userId,
+            action: "STOCK_TRANSFER_CREATED",
+            entityType: "STOCK_TRANSFER",
+            entityId: transfer.id,
+            newValues: JSON.stringify({
+              transferNumber,
+              fromWarehouseId: input.fromWarehouseId,
+              toWarehouseId: input.toWarehouseId,
+              itemCount: input.items.length
+            })
           }
         });
       }
@@ -351,16 +680,352 @@ export class InventoryService {
   }
 
   /**
-   * List transfers
+   * Safe Cancel (for PENDING) or Audit-Preserving Reverse (for COMPLETED) Stock Transfer.
+   * Never hard-deletes historical transfer records.
    */
-  async listTransfers(companyId: string, options: { page?: number; limit?: number }) {
+  async reverseTransfer(companyId: string, transferId: string, reason: string, userId?: string) {
+    return await prisma.$transaction(async tx => {
+      const original = await tx.stockTransfer.findFirst({
+        where: { id: transferId, companyId },
+        include: {
+          fromWarehouse: true,
+          toWarehouse: true,
+          items: { include: { product: true, variant: true } }
+        }
+      });
+
+      if (!original) {
+        throw new AppError(404, "Stock transfer not found for your company.");
+      }
+
+      if (original.status === "REVERSED" || original.status === "CANCELLED") {
+        throw new AppError(409, `This stock transfer is already ${original.status.toLowerCase()}.`);
+      }
+
+      if (original.transferNumber.startsWith("REV-TRF-")) {
+        throw new AppError(409, "A reversal transfer cannot be reversed again.");
+      }
+
+      // Pending transfer: cancel without moving stock
+      if (original.status === "PENDING") {
+        const cancelled = await tx.stockTransfer.updateMany({
+          where: { id: original.id, companyId, status: "PENDING" },
+          data: { status: "CANCELLED", notes: `${original.notes ? original.notes + " | " : ""}Cancelled: ${reason}` }
+        });
+        if (cancelled.count === 0) {
+          throw new AppError(409, "Transfer status changed concurrently; please refresh.");
+        }
+        if (userId && tx.auditLog?.create) {
+          await tx.auditLog.create({
+            data: {
+              userId,
+              action: "STOCK_TRANSFER_CANCELLED",
+              entityType: "STOCK_TRANSFER",
+              entityId: original.id,
+              newValues: JSON.stringify({ transferNumber: original.transferNumber, reason })
+            }
+          });
+        }
+        return {
+          message: `Pending transfer "${original.transferNumber}" cancelled safely.`,
+          record: { id: original.id, status: "CANCELLED" }
+        };
+      }
+
+      // Completed transfer: atomically claim REVERSED and move stock back from toWarehouse -> fromWarehouse
+      const claimed = await tx.stockTransfer.updateMany({
+        where: { id: original.id, companyId, status: "COMPLETED" },
+        data: { status: "REVERSED" }
+      });
+      if (claimed.count === 0) {
+        throw new AppError(409, "This stock transfer has already been reversed.");
+      }
+
+      const reversalNumber = `REV-TRF-${Date.now().toString().slice(-6)}-${Math.floor(Math.random() * 90 + 10)}`;
+      const reversalHeader = await tx.stockTransfer.create({
+        data: {
+          companyId,
+          fromWarehouseId: original.toWarehouseId,
+          toWarehouseId: original.fromWarehouseId,
+          transferNumber: reversalNumber,
+          shippingCharge: 0,
+          notes: `Reversal of ${original.transferNumber}: ${reason}`,
+          status: "COMPLETED"
+        }
+      });
+
+      for (const item of original.items) {
+        const qty = Number(item.quantity);
+
+        // Atomic check & deduction from destination warehouse (prevents negative stock)
+        const deducted = await tx.stockBalance.updateMany({
+          where: {
+            productId: item.productId,
+            warehouseId: original.toWarehouseId,
+            quantity: { gte: qty }
+          },
+          data: { quantity: { decrement: qty } }
+        });
+
+        if (deducted.count === 0) {
+          const bal = await tx.stockBalance.findUnique({
+            where: {
+              productId_warehouseId: {
+                productId: item.productId,
+                warehouseId: original.toWarehouseId
+              }
+            }
+          });
+          const avail = bal ? Number(bal.quantity) : 0;
+          throw new AppError(
+            409,
+            `Cannot reverse "${original.transferNumber}" because destination warehouse "${original.toWarehouse.name}" only has ${avail} of "${item.product.name}" (required: ${qty}).`
+          );
+        }
+
+        // Restore stock to original source warehouse
+        await tx.stockBalance.upsert({
+          where: {
+            productId_warehouseId: {
+              productId: item.productId,
+              warehouseId: original.fromWarehouseId
+            }
+          },
+          create: {
+            productId: item.productId,
+            warehouseId: original.fromWarehouseId,
+            quantity: qty
+          },
+          update: {
+            quantity: { increment: qty }
+          }
+        });
+
+        await tx.stockMovement.create({
+          data: {
+            productId: item.productId,
+            warehouseId: original.toWarehouseId,
+            type: "TRANSFER_REVERSAL_OUT",
+            quantity: -qty,
+            referenceType: "STOCK_TRANSFER",
+            referenceId: reversalHeader.id,
+            notes: `Reversal of ${original.transferNumber}: ${reason}`
+          }
+        });
+
+        await tx.stockMovement.create({
+          data: {
+            productId: item.productId,
+            warehouseId: original.fromWarehouseId,
+            type: "TRANSFER_REVERSAL_IN",
+            quantity: qty,
+            referenceType: "STOCK_TRANSFER",
+            referenceId: reversalHeader.id,
+            notes: `Reversal of ${original.transferNumber}: ${reason}`
+          }
+        });
+
+        await tx.stockTransferItem.create({
+          data: {
+            transferId: reversalHeader.id,
+            productId: item.productId,
+            variantId: item.variantId || null,
+            quantity: qty,
+            unitCost: Number(item.unitCost),
+            subtotal: Number(item.subtotal)
+          }
+        });
+      }
+
+      if (userId && tx.auditLog?.create) {
+        await tx.auditLog.create({
+          data: {
+            userId,
+            action: "STOCK_TRANSFER_REVERSED",
+            entityType: "STOCK_TRANSFER",
+            entityId: reversalHeader.id,
+            newValues: JSON.stringify({
+              originalId: original.id,
+              originalNumber: original.transferNumber,
+              reversalNumber,
+              reason
+            })
+          }
+        });
+      }
+
+      return {
+        message: `Transfer "${original.transferNumber}" reversed safely (${reversalNumber}).`,
+        record: reversalHeader
+      };
+    });
+  }
+
+  /**
+   * Bulk Import Transfers from validated CSV/Excel rows.
+   * Groups rows by transferReference (or processes per-row), prevents duplicate transferReference re-imports,
+   * validates warehouses/products/variants for companyId, and executes each transfer atomically.
+   */
+  async importTransfers(
+    companyId: string,
+    rows: Array<{
+      transferReference?: string;
+      fromWarehouseCode: string;
+      toWarehouseCode: string;
+      productSku: string;
+      variantSku?: string;
+      quantity: number;
+      notes?: string;
+    }>,
+    userId?: string
+  ) {
+    const [warehouses, products] = await Promise.all([
+      prisma.warehouse.findMany({ where: { companyId } }),
+      prisma.product.findMany({
+        where: { companyId, isActive: true },
+        include: { variants: { where: { isActive: true } } }
+      })
+    ]);
+
+    const whByCode = new Map<string, (typeof warehouses)[number]>();
+    for (const w of warehouses) {
+      whByCode.set(w.code.toLowerCase(), w);
+      whByCode.set(w.name.toLowerCase(), w);
+    }
+    const prodBySku = new Map<string, (typeof products)[number]>();
+    for (const p of products) {
+      prodBySku.set(p.sku.toLowerCase(), p);
+    }
+
+    // Group rows by transferReference if provided, else each row is its own transfer
+    const groups = new Map<string, typeof rows>();
+    rows.forEach((row, idx) => {
+      const ref = row.transferReference?.trim();
+      const key = ref ? `REF::${ref}` : `ROW::${idx}`;
+      const existing = groups.get(key) || [];
+      existing.push(row);
+      groups.set(key, existing);
+    });
+
+    let imported = 0;
+    let skipped = 0;
+    let failed = 0;
+    const results: Array<{ reference: string; status: "IMPORTED" | "SKIPPED" | "FAILED"; message: string }> = [];
+
+    for (const [groupKey, groupRows] of groups.entries()) {
+      const explicitRef = groupKey.startsWith("REF::") ? groupKey.slice(5) : undefined;
+      const label = explicitRef || `Row ${Number(groupKey.slice(5)) + 1}`;
+
+      try {
+        if (explicitRef) {
+          const dup = await prisma.stockTransfer.findUnique({
+            where: { transferNumber: explicitRef },
+            select: { id: true }
+          });
+          if (dup) {
+            skipped += 1;
+            results.push({
+              reference: label,
+              status: "SKIPPED",
+              message: `Transfer reference "${explicitRef}" already exists (skipped to prevent duplicate stock movement).`
+            });
+            continue;
+          }
+        }
+
+        const first = groupRows[0];
+        const fromWh = whByCode.get(String(first.fromWarehouseCode || "").trim().toLowerCase());
+        const toWh = whByCode.get(String(first.toWarehouseCode || "").trim().toLowerCase());
+        if (!fromWh) throw new AppError(400, `Unknown source warehouse code: "${first.fromWarehouseCode}".`);
+        if (!toWh) throw new AppError(400, `Unknown destination warehouse code: "${first.toWarehouseCode}".`);
+        if (fromWh.id === toWh.id) throw new AppError(400, "Source and destination warehouses cannot be the same.");
+
+        const items = groupRows.map((r) => {
+          const prod = prodBySku.get(String(r.productSku || "").trim().toLowerCase());
+          if (!prod) throw new AppError(400, `Unknown product SKU: "${r.productSku}".`);
+          const qty = Number(r.quantity);
+          if (!Number.isFinite(qty) || qty <= 0) {
+            throw new AppError(400, `Invalid quantity (${r.quantity}) for SKU "${r.productSku}".`);
+          }
+          let variantId: string | undefined;
+          if (r.variantSku && String(r.variantSku).trim()) {
+            const v = prod.variants.find(
+              (vr) => vr.sku.toLowerCase() === String(r.variantSku).trim().toLowerCase()
+            );
+            if (!v) {
+              throw new AppError(400, `Unknown variant SKU "${r.variantSku}" for product "${prod.sku}".`);
+            }
+            variantId = v.id;
+          }
+          return {
+            productId: prod.id,
+            variantId,
+            quantity: qty,
+            unitCost: Number(prod.costPrice || 0)
+          };
+        });
+
+        await this.createTransfer(
+          companyId,
+          {
+            fromWarehouseId: fromWh.id,
+            toWarehouseId: toWh.id,
+            shippingCharge: 0,
+            notes: first.notes || "Imported stock transfer",
+            transferNumber: explicitRef,
+            items
+          },
+          userId
+        );
+
+        imported += 1;
+        results.push({
+          reference: label,
+          status: "IMPORTED",
+          message: `Transferred ${items.reduce((s, i) => s + i.quantity, 0)} unit(s) from ${fromWh.name} to ${toWh.name}.`
+        });
+      } catch (err: any) {
+        failed += 1;
+        results.push({
+          reference: label,
+          status: "FAILED",
+          message: err?.message || "Failed to import transfer."
+        });
+      }
+    }
+
+    return { imported, skipped, failed, results };
+  }
+
+  /**
+   * List transfers with real warehouses, total quantities, line items, and AuditLog creator.
+   */
+  async listTransfers(
+    companyId: string,
+    options: { fromWarehouseId?: string; toWarehouseId?: string; search?: string; page?: number; limit?: number }
+  ) {
     const page = Math.max(1, options.page || 1);
-    const limit = Math.min(100, Math.max(1, options.limit || 20));
+    const limit = Math.min(200, Math.max(1, options.limit || 50));
     const skip = (page - 1) * limit;
+
+    const where: any = { companyId };
+    if (options.fromWarehouseId) where.fromWarehouseId = options.fromWarehouseId;
+    if (options.toWarehouseId) where.toWarehouseId = options.toWarehouseId;
+    if (options.search && options.search.trim()) {
+      const q = options.search.trim();
+      where.OR = [
+        { transferNumber: { contains: q } },
+        { notes: { contains: q } },
+        { fromWarehouse: { name: { contains: q } } },
+        { toWarehouse: { name: { contains: q } } },
+        { items: { some: { product: { name: { contains: q } } } } },
+        { items: { some: { product: { sku: { contains: q } } } } }
+      ];
+    }
 
     const [transfers, total] = await Promise.all([
       prisma.stockTransfer.findMany({
-        where: { companyId },
+        where,
         skip,
         take: limit,
         include: {
@@ -372,19 +1037,64 @@ export class InventoryService {
         },
         orderBy: { createdAt: "desc" }
       }),
-      prisma.stockTransfer.count({ where: { companyId } })
+      prisma.stockTransfer.count({ where })
     ]);
+
+    const creatorMap = new Map<string, { id: string; name: string; avatar: string | null }>();
+    const transferIds = transfers.map(t => t.id);
+    if (transferIds.length > 0 && prisma.auditLog?.findMany) {
+      try {
+        const logs = await prisma.auditLog.findMany({
+          where: {
+            entityType: "STOCK_TRANSFER",
+            entityId: { in: transferIds }
+          },
+          include: {
+            user: { select: { id: true, name: true, email: true, avatar: true } }
+          },
+          orderBy: { createdAt: "asc" }
+        });
+        for (const log of logs) {
+          if (log.entityId && log.user && !creatorMap.has(log.entityId)) {
+            creatorMap.set(log.entityId, {
+              id: log.user.id,
+              name: log.user.name || log.user.email,
+              avatar: log.user.avatar || null
+            });
+          }
+        }
+      } catch {
+        // Non-fatal
+      }
+    }
 
     return {
       items: transfers.map(t => ({
         id: t.id,
         transferNumber: t.transferNumber,
+        fromWarehouseId: t.fromWarehouseId,
         fromWarehouseName: t.fromWarehouse.name,
+        toWarehouseId: t.toWarehouseId,
         toWarehouseName: t.toWarehouse.name,
         shippingCharge: Number(t.shippingCharge),
         status: t.status,
         itemCount: t.items.length,
+        totalQuantity: t.items.reduce((sum, i) => sum + Number(i.quantity), 0),
         notes: t.notes,
+        createdBy: creatorMap.get(t.id) || null,
+        items: t.items.map(i => ({
+          id: i.id,
+          productId: i.productId,
+          productName: i.product.name,
+          productSku: i.product.sku,
+          variantId: i.variantId,
+          variantSku: i.variant?.sku || null,
+          size: i.variant?.size || null,
+          color: i.variant?.color || null,
+          quantity: Number(i.quantity),
+          unitCost: Number(i.unitCost),
+          subtotal: Number(i.subtotal)
+        })),
         createdAt: t.createdAt.toISOString()
       })),
       meta: {
@@ -403,8 +1113,14 @@ export class InventoryService {
     const products = await prisma.product.findMany({
       where: { companyId, isActive: true },
       include: {
+        category: { select: { name: true } },
+        unit: { select: { shortName: true } },
         variants: { where: { isActive: true } },
-        stockBalances: true
+        stockBalances: {
+          include: {
+            warehouse: { select: { id: true, name: true } }
+          }
+        }
       }
     });
 
@@ -416,6 +1132,9 @@ export class InventoryService {
       const warehouseStock = p.stockBalances.reduce((acc, b) => acc + Number(b.quantity), 0);
       const variantStock = p.variants.reduce((acc, v) => acc + Number(v.stockQty), 0);
       const qty = Math.max(warehouseStock, variantStock);
+      const alertQty = Number(p.alertQuantity ?? 10);
+      const stockStatus =
+        qty <= 0 ? "Out of Stock" : qty <= alertQty ? "Low Stock" : "In Stock";
 
       const costPrice = Number(p.costPrice);
       const sellingPrice = Number(p.sellingPrice);
@@ -432,7 +1151,30 @@ export class InventoryService {
         name: p.name,
         articleCode: p.articleCode,
         sku: p.sku,
+        image: p.image,
+        category: p.category?.name || "—",
+        unit: p.unit?.shortName || "Pcs",
+        alertQuantity: alertQty,
         quantity: qty,
+        warehouseStock,
+        variantStock,
+        stockMismatch: p.variants.length > 0 && p.stockBalances.length > 0 && warehouseStock !== variantStock,
+        stockStatus,
+        warehouses: p.stockBalances.map(b => ({
+          warehouseId: b.warehouseId,
+          warehouseName: b.warehouse?.name || "Main Warehouse",
+          quantity: Number(b.quantity)
+        })),
+        variants: p.variants.map(v => ({
+          id: v.id,
+          sku: v.sku,
+          size: v.size,
+          color: v.color,
+          stockQty: Number(v.stockQty)
+        })),
+        updatedAt: p.updatedAt,
+        taxRate: Number(p.taxRate || 0),
+        taxType: p.taxType || "EXCLUSIVE",
         costPrice,
         sellingPrice,
         costValue,
@@ -537,7 +1279,7 @@ export class InventoryService {
     const limit = Math.min(100, Math.max(1, options.limit || 20));
     const skip = (page - 1) * limit;
 
-    const where: any = {};
+    const where: any = { product: { companyId } };
     if (options.productId) where.productId = options.productId;
     if (options.warehouseId) where.warehouseId = options.warehouseId;
     if (options.type) where.type = options.type;

@@ -1,209 +1,595 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import { usePosStore } from "../../posStore";
 import { apiClient } from "../../apiClient";
 import { formatCurrency } from "../../utils/businessSettings";
+import { resolveMediaUrl } from "../../utils/mediaUrl";
+import {
+  getCashierName,
+  getCustomerDetails,
+  normalizeReceiptItems,
+  normalizeReceiptTotals,
+  safeTrim,
+} from "../../utils/receiptHelpers";
 
 interface ThermalReceiptModalProps {
   saleData?: any;
   onClose: () => void;
 }
 
+type PrintFormat = "invoice" | "80mm" | "58mm";
+
+const PAYMENT_LABELS: Record<string, string> = {
+  CASH: "Cash",
+  CARD: "Card",
+  BANK_TRANSFER: "Online / Bank Transfer",
+  GIFT_CARD: "Gift Card",
+  POINTS: "Points",
+  SPLIT: "Split",
+};
+
+function formatReceiptDate(rawDate?: string, fallbackDate?: string, fallbackTime?: string): string {
+  if (rawDate) {
+    const parsed = new Date(rawDate);
+    if (!Number.isNaN(parsed.getTime())) {
+      return parsed.toLocaleString("en-PK", {
+        day: "2-digit",
+        month: "short",
+        year: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: true,
+      });
+    }
+  }
+  if (fallbackDate) {
+    return fallbackTime ? `${fallbackDate} ${fallbackTime}` : fallbackDate;
+  }
+  return new Date().toLocaleString("en-PK", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: true,
+  });
+}
+
 export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
   saleData,
-  onClose
+  onClose,
 }) => {
-  const [paperWidth, setPaperWidth] = useState<"58mm" | "80mm">("80mm");
+  const [printFormat, setPrintFormat] = useState<PrintFormat>("invoice");
   const [businessSettings, setBusinessSettings] = useState<any>(null);
   const lastSale = usePosStore((state) => state.lastCompletedSale);
   const data = saleData || lastSale;
 
   useEffect(() => {
-    apiClient.get("/settings")
+    apiClient
+      .get("/settings")
       .then((res) => {
         if (res.data?.success && res.data.data) {
           setBusinessSettings(res.data.data);
-          if (res.data.data.printer?.paperSize === "58mm" || res.data.data.printer?.paperSize === "80mm") {
-            setPaperWidth(res.data.data.printer.paperSize);
-          }
         }
       })
       .catch(() => {
-        // Fallback gracefully without throwing
+        // Fallback gracefully without inventing demo data
       });
   }, []);
 
+  const items = useMemo(() => normalizeReceiptItems(data?.items), [data]);
+  const payments = useMemo(() => (Array.isArray(data?.payments) ? data.payments : []), [data]);
+
   if (!data) return null;
 
-  const currency = businessSettings?.currency;
-  const fmt = (amount: number) => formatCurrency(amount, currency);
+  const currency = businessSettings?.currency || { code: "PKR", symbol: "Rs", position: "PREFIX" };
+  const fmt = (amount: number) =>
+    formatCurrency(Number(amount || 0), currency, {
+      minimumFractionDigits: Number(amount || 0) % 1 === 0 ? 0 : 2,
+      maximumFractionDigits: 2,
+    });
+
   const showCashier = businessSettings?.receipt?.showCashier ?? true;
   const showCustomer = businessSettings?.receipt?.showCustomer ?? true;
   const showBarcode = businessSettings?.receipt?.showBarcode ?? true;
-  const invoicePrefix = businessSettings?.invoice?.prefix || "INV-";
-  const displayInvoice = data.invoiceNumber || `${invoicePrefix}0001`;
+
+  const displayInvoice = safeTrim(data.invoiceNumber);
+  const formattedDate = formatReceiptDate(data.createdAt, data.date, data.time);
+
+  // Header branding: always prominently display MR. BILAL and never show legacy "Dreams Apparel" demo branding
+  const rawTitle = safeTrim(businessSettings?.shopName || businessSettings?.brandName);
+  const displayTitle =
+    rawTitle && !/dreams\s*apparel/i.test(rawTitle) ? rawTitle.toUpperCase() : "MR. BILAL";
+
+  const logoSrc = businessSettings?.logo
+    ? resolveMediaUrl(businessSettings.logo)
+    : "/assets/img/logo.png";
+
+  const businessAddress = safeTrim(businessSettings?.address);
+  const businessPhone = safeTrim(businessSettings?.phone);
+  const businessEmail = safeTrim(businessSettings?.email);
+  const businessWebsite = safeTrim(businessSettings?.website);
+  const businessTaxNumber = safeTrim(businessSettings?.taxNumber);
+  const headerMessage = safeTrim(businessSettings?.receipt?.headerMessage);
+
+  const customerDetails = getCustomerDetails(data);
+  const customerName = customerDetails.name;
+  const customerPhone = customerDetails.phone;
+  const customerAddress = customerDetails.address;
+  const billRemarks = safeTrim(data.notes);
+  const cashierName = getCashierName(data);
+
+  const totalQty = items.reduce((sum: number, it: any) => sum + Number(it.quantity || 0), 0);
+  const {
+    subtotal,
+    discountAmount,
+    taxAmount,
+    shippingFee,
+    netBill,
+    paidAmount,
+    dueAmount,
+    changeDue,
+    paymentStatusLabel,
+  } = normalizeReceiptTotals(data, payments);
+
+  const onlinePaid = payments
+    .filter((pm: any) => {
+      const m = String(pm.method || "").toUpperCase();
+      return m === "BANK_TRANSFER" || m === "CARD";
+    })
+    .reduce((sum: number, pm: any) => sum + Number(pm.amount || 0), 0);
+
+  const policyText = (
+    businessSettings?.policies?.terms ||
+    businessSettings?.invoice?.footerTerms ||
+    ""
+  ).trim();
+  const footerMessage = (businessSettings?.receipt?.footerMessage || "").trim();
 
   const handlePrint = () => {
     window.print();
   };
 
+  const isThermal = printFormat === "58mm" || printFormat === "80mm";
+  const dialogMaxWidth =
+    printFormat === "invoice" ? "760px" : printFormat === "80mm" ? "440px" : "340px";
+
   return (
-    <div className="modal fade show d-block" style={{ backgroundColor: "rgba(0,0,0,0.6)" }} tabIndex={-1}>
-      <div className="modal-dialog modal-dialog-centered" style={{ maxWidth: paperWidth === "58mm" ? "340px" : "440px" }}>
+    <div
+      className="modal fade show d-block pos-receipt-modal-root"
+      style={{ backgroundColor: "rgba(0,0,0,0.6)", overflowY: "auto" }}
+      tabIndex={-1}
+    >
+      <style>{`
+        @media print {
+          body * {
+            visibility: hidden !important;
+          }
+          #pos-receipt-printable,
+          #pos-receipt-printable * {
+            visibility: visible !important;
+          }
+          #pos-receipt-printable {
+            position: fixed !important;
+            left: 0 !important;
+            top: 0 !important;
+            width: ${printFormat === "58mm" ? "58mm" : printFormat === "80mm" ? "80mm" : "100%"} !important;
+            max-width: 100% !important;
+            margin: 0 !important;
+            padding: ${isThermal ? "4mm" : "10mm"} !important;
+            background: #fff !important;
+            color: #000 !important;
+            box-shadow: none !important;
+            border: none !important;
+          }
+          .no-print {
+            display: none !important;
+          }
+        }
+      `}</style>
+
+      <div className="modal-dialog modal-dialog-centered" style={{ maxWidth: dialogMaxWidth }}>
         <div className="modal-content">
-          <div className="modal-header border-bottom py-2">
+          <div className="modal-header border-bottom py-2 no-print">
             <h5 className="modal-title fs-16 fw-bold text-dark">
-              <i className="feather-printer me-2 text-primary"></i> Thermal Receipt Preview
+              <i className="feather-printer me-2 text-primary"></i> POS Invoice / Receipt Preview
             </h5>
             <button type="button" className="btn-close" onClick={onClose} aria-label="Close"></button>
           </div>
 
-          {/* Width selector switch */}
+          {/* Print format switcher */}
           <div className="d-flex justify-content-center gap-2 p-2 bg-light border-bottom no-print">
             <button
-              className={`btn btn-sm ${paperWidth === "58mm" ? "btn-primary" : "btn-outline-secondary"}`}
-              onClick={() => setPaperWidth("58mm")}
+              type="button"
+              className={`btn btn-sm ${printFormat === "invoice" ? "btn-primary" : "btn-outline-secondary"}`}
+              onClick={() => setPrintFormat("invoice")}
             >
-              58 mm Format
+              Invoice (A4 / PDF Style)
             </button>
             <button
-              className={`btn btn-sm ${paperWidth === "80mm" ? "btn-primary" : "btn-outline-secondary"}`}
-              onClick={() => setPaperWidth("80mm")}
+              type="button"
+              className={`btn btn-sm ${printFormat === "80mm" ? "btn-primary" : "btn-outline-secondary"}`}
+              onClick={() => setPrintFormat("80mm")}
             >
-              80 mm Format
+              80 mm Thermal
+            </button>
+            <button
+              type="button"
+              className={`btn btn-sm ${printFormat === "58mm" ? "btn-primary" : "btn-outline-secondary"}`}
+              onClick={() => setPrintFormat("58mm")}
+            >
+              58 mm Thermal
             </button>
           </div>
 
           <div className="modal-body p-3">
-            {/* The printable receipt area */}
             <div
-              id="thermal-receipt"
+              id="pos-receipt-printable"
+              data-testid="thermal-receipt"
               style={{
-                fontFamily: "'Courier New', Courier, monospace",
-                fontSize: paperWidth === "58mm" ? "11px" : "13px",
-                color: "#000",
+                fontFamily: isThermal
+                  ? "'Courier New', Courier, monospace"
+                  : "'Segoe UI', Arial, Helvetica, sans-serif",
+                fontSize: printFormat === "58mm" ? "11px" : printFormat === "80mm" ? "12.5px" : "13px",
+                color: "#111",
+                backgroundColor: "#fff",
                 width: "100%",
-                lineHeight: "1.4"
+                lineHeight: 1.45,
+                padding: isThermal ? "4px" : "16px 20px",
+                border: isThermal ? "none" : "1px solid #222",
               }}
             >
-              <div className="text-center mb-2">
-                <h4 className="fw-bold mb-0" style={{ fontSize: paperWidth === "58mm" ? "15px" : "18px" }}>
-                  {businessSettings?.shopName || businessSettings?.brandName || "MR BILAL POS"}
-                </h4>
-                {businessSettings?.receipt?.headerMessage && (
-                  <div style={{ fontSize: "11px" }}>{businessSettings.receipt.headerMessage}</div>
-                )}
-                {businessSettings?.address && (
-                  <div style={{ fontSize: "11px" }}>{businessSettings.address}</div>
-                )}
-                {businessSettings?.phone && (
-                  <div style={{ fontSize: "11px" }}>Tel: {businessSettings.phone}</div>
-                )}
-                {businessSettings?.taxNumber && (
-                  <div style={{ fontSize: "11px" }}>Tax Reg: {businessSettings.taxNumber}</div>
-                )}
-              </div>
-
-              <div className="border-top border-bottom border-dark py-1 my-2" style={{ borderStyle: "dashed !important" }}>
-                <div className="d-flex justify-content-between">
-                  <span>Invoice:</span>
-                  <span className="fw-bold">{displayInvoice}</span>
-                </div>
-                <div className="d-flex justify-content-between">
-                  <span>Date/Time:</span>
-                  <span>{new Date().toLocaleDateString()} {new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>
-                </div>
-                {showCashier && (
-                  <div className="d-flex justify-content-between">
-                    <span>Cashier:</span>
-                    <span>{data.cashierName || "Front Desk Cashier"}</span>
-                  </div>
-                )}
-                {showCustomer && (
-                  <div className="d-flex justify-content-between">
-                    <span>Customer:</span>
-                    <span>{data.customerName || "Walk-in Customer"}</span>
-                  </div>
-                )}
-              </div>
-
-              {/* Items List */}
-              <div className="mb-2">
-                <div className="d-flex justify-content-between fw-bold border-bottom pb-1 mb-1">
-                  <span style={{ width: "45%" }}>Item</span>
-                  <span className="text-center" style={{ width: "13%" }}>Qty</span>
-                  <span className="text-end" style={{ width: "20%" }}>Price</span>
-                  <span className="text-end" style={{ width: "22%" }}>Total</span>
+              {/* HEADER: Logo on Left + Bold MR. BILAL Title + Business Contact Details */}
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: isThermal ? "center" : "space-between",
+                  flexDirection: isThermal ? "column" : "row",
+                  borderBottom: "2px solid #111",
+                  paddingBottom: "10px",
+                  marginBottom: "12px",
+                  gap: "12px",
+                }}
+              >
+                <div style={{ flex: isThermal ? "none" : "0 0 110px", textAlign: isThermal ? "center" : "left" }}>
+                  <img
+                    src={logoSrc}
+                    alt="MR. BILAL Logo"
+                    style={{
+                      maxHeight: isThermal ? "44px" : "64px",
+                      maxWidth: isThermal ? "110px" : "120px",
+                      objectFit: "contain",
+                    }}
+                    onError={(e) => {
+                      e.currentTarget.style.display = "none";
+                    }}
+                  />
                 </div>
 
-                {data.items?.map((it: any, idx: number) => (
-                  <div key={idx} className="mb-1">
-                    <div className="fw-bold text-truncate">{it.name}</div>
-                    {(it.size || it.color) && (
-                      <div className="text-muted" style={{ fontSize: "10px" }}>
-                        Variant: {it.color || ""} {it.size ? `[${it.size}]` : ""}
-                      </div>
-                    )}
-                    <div className="d-flex justify-content-between">
-                      <span style={{ width: "45%" }}></span>
-                      <span className="text-center" style={{ width: "13%" }}>{it.quantity}</span>
-                      <span className="text-end" style={{ width: "20%" }}>{fmt(Number(it.unitPrice || it.price))}</span>
-                      <span className="text-end fw-bold" style={{ width: "22%" }}>{fmt(Number(it.totalPrice || it.price * it.quantity))}</span>
+                <div style={{ flex: 1, textAlign: "center" }}>
+                  <h2
+                    style={{
+                      margin: 0,
+                      fontWeight: 900,
+                      fontSize: printFormat === "58mm" ? "17px" : printFormat === "80mm" ? "20px" : "28px",
+                      letterSpacing: "1.5px",
+                      color: "#000",
+                      lineHeight: 1.15,
+                    }}
+                  >
+                    {displayTitle}
+                  </h2>
+                  {headerMessage && (
+                    <div style={{ fontSize: "12px", fontWeight: 500, marginTop: "2px" }}>
+                      {headerMessage}
                     </div>
-                  </div>
-                ))}
-              </div>
-
-              <div className="border-top border-dark pt-1 mt-2" style={{ borderStyle: "dashed !important" }}>
-                <div className="d-flex justify-content-between">
-                  <span>Subtotal:</span>
-                  <span>{fmt(Number(data.subtotal || 0))}</span>
+                  )}
+                  {businessAddress && (
+                    <div style={{ fontSize: "12px", marginTop: "2px" }}>{businessAddress}</div>
+                  )}
+                  {(businessPhone || businessEmail) && (
+                    <div style={{ fontSize: "12px", marginTop: "2px" }}>
+                      {businessPhone && <span>Contact: {businessPhone}</span>}
+                      {businessPhone && businessEmail && <span> &nbsp;|&nbsp; </span>}
+                      {businessEmail && <span>{businessEmail}</span>}
+                    </div>
+                  )}
+                  {(businessWebsite || businessTaxNumber) && (
+                    <div style={{ fontSize: "11px", color: "#333", marginTop: "2px" }}>
+                      {businessWebsite && <span>{businessWebsite}</span>}
+                      {businessWebsite && businessTaxNumber && <span> &nbsp;|&nbsp; </span>}
+                      {businessTaxNumber && <span>NTN / Tax: {businessTaxNumber}</span>}
+                    </div>
+                  )}
                 </div>
-                {Number(data.discountAmount || 0) > 0 && (
-                  <div className="d-flex justify-content-between text-success">
-                    <span>Discount:</span>
-                    <span>-{fmt(Number(data.discountAmount))}</span>
+
+                {!isThermal && (
+                  <div style={{ flex: "0 0 110px", textAlign: "right" }}>
+                    <span
+                      style={{
+                        display: "inline-block",
+                        border: "1.5px solid #111",
+                        padding: "3px 8px",
+                        fontWeight: 700,
+                        fontSize: "11px",
+                        letterSpacing: "0.8px",
+                        textTransform: "uppercase",
+                      }}
+                    >
+                      Sales Invoice
+                    </span>
                   </div>
                 )}
-                <div className="d-flex justify-content-between">
-                  <span>Sales Tax ({businessSettings?.tax?.rate ?? 0}%):</span>
-                  <span>{fmt(Number(data.taxAmount || 0))}</span>
+              </div>
+
+              {/* TOP INFORMATION BLOCK */}
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: isThermal ? "1fr" : "1fr 1fr",
+                  gap: isThermal ? "4px" : "16px",
+                  border: "1px solid #333",
+                  padding: isThermal ? "6px 8px" : "8px 12px",
+                  marginBottom: "12px",
+                  fontSize: isThermal ? "11.5px" : "12.5px",
+                }}
+              >
+                <div>
+                  {showCustomer && (
+                    <div style={{ display: "flex", gap: "6px", marginBottom: "3px" }}>
+                      <strong style={{ minWidth: "95px" }}>Customer Name:</strong>
+                      <span>{customerName}</span>
+                    </div>
+                  )}
+                  {customerPhone && (
+                    <div style={{ display: "flex", gap: "6px", marginBottom: "3px" }}>
+                      <strong style={{ minWidth: "95px" }}>Contact:</strong>
+                      <span>{customerPhone}</span>
+                    </div>
+                  )}
+                  {customerAddress && (
+                    <div style={{ display: "flex", gap: "6px", marginBottom: "3px" }}>
+                      <strong style={{ minWidth: "95px" }}>Address:</strong>
+                      <span>{customerAddress}</span>
+                    </div>
+                  )}
+                  {billRemarks && (
+                    <div style={{ display: "flex", gap: "6px" }}>
+                      <strong style={{ minWidth: "95px" }}>Bill Remarks:</strong>
+                      <span>{billRemarks}</span>
+                    </div>
+                  )}
                 </div>
-                <div className="d-flex justify-content-between fw-bold fs-15 border-top border-bottom border-dark py-1 my-1">
-                  <span>TOTAL DUE:</span>
-                  <span>{fmt(Number(data.totalAmount || 0))}</span>
+
+                <div>
+                  <div style={{ display: "flex", justifyContent: isThermal ? "flex-start" : "space-between", gap: "6px", marginBottom: "3px" }}>
+                    <strong>Invoice No:</strong>
+                    <span style={{ fontWeight: 700 }}>{displayInvoice}</span>
+                  </div>
+                  <div style={{ display: "flex", justifyContent: isThermal ? "flex-start" : "space-between", gap: "6px", marginBottom: "3px" }}>
+                    <strong>Invoice Date:</strong>
+                    <span>{formattedDate}</span>
+                  </div>
+                  {showCashier && cashierName && (
+                    <div style={{ display: "flex", justifyContent: isThermal ? "flex-start" : "space-between", gap: "6px" }}>
+                      <strong>Cashier:</strong>
+                      <span>{cashierName}</span>
+                    </div>
+                  )}
                 </div>
               </div>
 
-              {/* Payments & Change */}
-              <div className="my-2">
-                {data.payments?.map((pm: any, pIdx: number) => (
-                  <div key={pIdx} className="d-flex justify-content-between">
-                    <span>Tender ({pm.method}):</span>
-                    <span>{fmt(Number(pm.amount))}</span>
+              {/* ITEM TABLE: Sr #, Item Name, Qty, Rate, Amount */}
+              <table
+                style={{
+                  width: "100%",
+                  borderCollapse: "collapse",
+                  marginBottom: "12px",
+                  fontSize: isThermal ? "11px" : "12.5px",
+                }}
+              >
+                <thead>
+                  <tr style={{ backgroundColor: "#f2f2f2", borderTop: "1.5px solid #111", borderBottom: "1.5px solid #111" }}>
+                    <th style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "center", width: "42px" }}>
+                      Sr #
+                    </th>
+                    <th style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "left" }}>
+                      Item Name
+                    </th>
+                    <th style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "right", width: "54px" }}>
+                      Qty
+                    </th>
+                    <th style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "right", width: "92px" }}>
+                      Rate
+                    </th>
+                    <th style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "right", width: "105px" }}>
+                      Amount
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {items.map((it: any, idx: number) => {
+                    const qty = Number(it.quantity || 0);
+                    const rate = Number(it.unitPrice ?? it.price ?? 0);
+                    const amount = Number(it.totalPrice ?? rate * qty);
+                    const variantLabel = [it.color, it.size].filter(Boolean).join(" / ");
+                    return (
+                      <tr key={idx}>
+                        <td style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "center", verticalAlign: "top" }}>
+                          {idx + 1}
+                        </td>
+                        <td style={{ border: "1px solid #333", padding: "5px 6px", verticalAlign: "top" }}>
+                          <div style={{ fontWeight: 600 }}>{it.name}</div>
+                          {variantLabel && (
+                            <div style={{ fontSize: "11px", color: "#444" }}>
+                              Variant: {variantLabel}
+                            </div>
+                          )}
+                        </td>
+                        <td style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "right", verticalAlign: "top" }}>
+                          {qty}
+                        </td>
+                        <td style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "right", verticalAlign: "top" }}>
+                          {fmt(rate)}
+                        </td>
+                        <td style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "right", fontWeight: 600, verticalAlign: "top" }}>
+                          {fmt(amount)}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+
+              {/* TOTALS & PAYMENT SUMMARY SECTION */}
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: isThermal ? "1fr" : "1fr 290px",
+                  gap: "12px",
+                  alignItems: "start",
+                }}
+              >
+                {/* Left: Payment & Tender Summary */}
+                <div
+                  style={{
+                    border: "1px solid #333",
+                    padding: "8px 10px",
+                    fontSize: isThermal ? "11.5px" : "12px",
+                  }}
+                >
+                  <div style={{ fontWeight: 700, borderBottom: "1px solid #ccc", paddingBottom: "4px", marginBottom: "6px" }}>
+                    Payment Details
                   </div>
-                ))}
-                <div className="d-flex justify-content-between fw-bold">
-                  <span>Change Given:</span>
-                  <span>{fmt(Number(data.changeDue || 0))}</span>
+                  <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "3px" }}>
+                    <span>Total Qty:</span>
+                    <strong>{totalQty}</strong>
+                  </div>
+                  <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "3px" }}>
+                    <span>Payment Status:</span>
+                    <strong>{paymentStatusLabel}</strong>
+                  </div>
+                  {payments.map((pm: any, pIdx: number) => {
+                    const label = PAYMENT_LABELS[String(pm.method || "").toUpperCase()] || pm.method;
+                    return (
+                      <div key={pIdx} style={{ display: "flex", justifyContent: "space-between", marginBottom: "3px" }}>
+                        <span>{label}:</span>
+                        <span>{fmt(Number(pm.amount || 0))}</span>
+                      </div>
+                    );
+                  })}
+                  <div style={{ display: "flex", justifyContent: "space-between", marginTop: "4px", paddingTop: "4px", borderTop: "1px dashed #999" }}>
+                    <span>Paid Amount:</span>
+                    <strong>{fmt(paidAmount)}</strong>
+                  </div>
+                  {changeDue > 0 && dueAmount <= 0 && (
+                    <div style={{ display: "flex", justifyContent: "space-between", fontWeight: 700, marginTop: "4px" }}>
+                      <span>Change Returned:</span>
+                      <span>{fmt(changeDue)}</span>
+                    </div>
+                  )}
+                  {dueAmount > 0 && (
+                    <div style={{ display: "flex", justifyContent: "space-between", fontWeight: 700, color: "#b91c1c", marginTop: "4px" }}>
+                      <span>Balance Due:</span>
+                      <span>{fmt(dueAmount)}</span>
+                    </div>
+                  )}
                 </div>
+
+                {/* Right: Invoice Totals Box */}
+                <table
+                  style={{
+                    width: "100%",
+                    borderCollapse: "collapse",
+                    fontSize: isThermal ? "11.5px" : "12.5px",
+                  }}
+                >
+                  <tbody>
+                    <tr>
+                      <td style={{ border: "1px solid #333", padding: "5px 8px" }}>Gross Amount</td>
+                      <td style={{ border: "1px solid #333", padding: "5px 8px", textAlign: "right", fontWeight: 600 }}>
+                        {fmt(subtotal)}
+                      </td>
+                    </tr>
+                    {discountAmount > 0 && (
+                      <tr>
+                        <td style={{ border: "1px solid #333", padding: "5px 8px" }}>Bill Adjustment / Discount</td>
+                        <td style={{ border: "1px solid #333", padding: "5px 8px", textAlign: "right", fontWeight: 600 }}>
+                          -{fmt(discountAmount)}
+                        </td>
+                      </tr>
+                    )}
+                    {taxAmount > 0 && (
+                      <tr>
+                        <td style={{ border: "1px solid #333", padding: "5px 8px" }}>
+                          Sales Tax{businessSettings?.tax?.rate ? ` (${businessSettings.tax.rate}%)` : ""}
+                        </td>
+                        <td style={{ border: "1px solid #333", padding: "5px 8px", textAlign: "right", fontWeight: 600 }}>
+                          {fmt(taxAmount)}
+                        </td>
+                      </tr>
+                    )}
+                    {shippingFee > 0 && (
+                      <tr>
+                        <td style={{ border: "1px solid #333", padding: "5px 8px" }}>Shipping</td>
+                        <td style={{ border: "1px solid #333", padding: "5px 8px", textAlign: "right", fontWeight: 600 }}>
+                          {fmt(shippingFee)}
+                        </td>
+                      </tr>
+                    )}
+                    {onlinePaid > 0 && (
+                      <tr>
+                        <td style={{ border: "1px solid #333", padding: "5px 8px" }}>Online / Card</td>
+                        <td style={{ border: "1px solid #333", padding: "5px 8px", textAlign: "right", fontWeight: 600 }}>
+                          {fmt(onlinePaid)}
+                        </td>
+                      </tr>
+                    )}
+                    <tr style={{ backgroundColor: "#f2f2f2" }}>
+                      <td style={{ border: "1.5px solid #111", padding: "6px 8px", fontWeight: 800, fontSize: isThermal ? "13px" : "14px" }}>
+                        Net Bill
+                      </td>
+                      <td style={{ border: "1.5px solid #111", padding: "6px 8px", textAlign: "right", fontWeight: 800, fontSize: isThermal ? "13px" : "14px" }}>
+                        {fmt(netBill)}
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
               </div>
 
-              {/* Barcode & Footer Policy */}
-              <div className="text-center mt-3 pt-2 border-top border-dark" style={{ borderStyle: "dashed !important" }}>
-                {showBarcode && (
-                  <div className="barcode-font fw-bold letter-spacing-2" style={{ fontSize: "14px", letterSpacing: "3px" }}>
-                    * {displayInvoice} *
-                  </div>
-                )}
-                {businessSettings?.policies?.terms && (
-                  <div className="mt-2 text-center" style={{ fontSize: "10px" }}>
-                    {businessSettings.policies.terms}
-                  </div>
-                )}
-                <div className="fw-bold mt-1" style={{ fontSize: "11px" }}>
-                  {businessSettings?.receipt?.footerMessage || "Thank you for your purchase!"}
+              {/* FOOTER: Dynamic Policy & Barcode (no hardcoded demo text) */}
+              {(policyText || footerMessage || (showBarcode && displayInvoice)) && (
+                <div
+                  style={{
+                    marginTop: "14px",
+                    paddingTop: "10px",
+                    borderTop: "1.5px solid #111",
+                    textAlign: "center",
+                  }}
+                >
+                  {policyText && (
+                    <div style={{ fontSize: "11px", color: "#222", marginBottom: "6px", whiteSpace: "pre-line" }}>
+                      {policyText}
+                    </div>
+                  )}
+                  {showBarcode && displayInvoice && (
+                    <div
+                      style={{
+                        fontFamily: "'Courier New', Courier, monospace",
+                        fontWeight: 700,
+                        fontSize: "13px",
+                        letterSpacing: "3px",
+                        marginBottom: "4px",
+                      }}
+                    >
+                      * {displayInvoice} *
+                    </div>
+                  )}
+                  {footerMessage && (
+                    <div style={{ fontSize: "12px", fontWeight: 700 }}>{footerMessage}</div>
+                  )}
                 </div>
-              </div>
+              )}
             </div>
           </div>
 
@@ -211,7 +597,7 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
             <button type="button" className="btn btn-secondary btn-sm" onClick={onClose}>
               Close
             </button>
-            <button type="button" className="btn btn-primary btn-sm" onClick={handlePrint}>
+            <button type="button" className="btn btn-primary btn-sm px-3" onClick={handlePrint}>
               <i className="feather-printer me-1"></i> Print Receipt
             </button>
           </div>

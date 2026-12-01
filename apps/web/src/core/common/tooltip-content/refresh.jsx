@@ -1,22 +1,24 @@
-/* eslint-disable no-unused-vars */
-/* eslint-disable no-dupe-keys */
-/* eslint-disable no-const-assign */
-import React from 'react'
+import React from "react";
 import { Link } from "react-router-dom";
-import { Tooltip } from 'antd';
-const RefreshIcon = () => {
-  return (
+import { Tooltip } from "antd";
 
+const RefreshIcon = ({ onClick, loading = false }) => {
+  return (
     <li>
       <Tooltip title="Refresh">
-        <Link to="#">
-          <i className="ti ti-refresh"></i>
+        <Link
+          to="#"
+          onClick={(e) => {
+            e.preventDefault();
+            if (onClick) onClick(e);
+          }}
+          aria-label="Refresh"
+        >
+          <i className={`ti ti-refresh ${loading ? "ti-spin" : ""}`}></i>
         </Link>
       </Tooltip>
     </li>
+  );
+};
 
-
-  )
-}
-
-export default RefreshIcon
+export default RefreshIcon;
