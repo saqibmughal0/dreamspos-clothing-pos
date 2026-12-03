@@ -26,7 +26,7 @@ const LowStock = () => {
           const mapItem = (item, idx) => ({
             key: item.variantId || item.id || idx,
             warehouse: "Main Warehouse",
-            store: "MR Bilal POS",
+            store: "M. BILAL POS",
             product: item.name,
             img: item.image || "/assets/img/products/no-product-image.svg",
             category: item.category || "Apparel",

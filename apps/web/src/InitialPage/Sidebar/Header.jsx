@@ -643,7 +643,7 @@ const Header = () => {
                     />
                   </span>
                   <div>
-                    <h6 className="fw-medium">{currentUser?.name || "MR Bilal Admin"}</h6>
+                    <h6 className="fw-medium">{currentUser?.name || "M. BILAL Admin"}</h6>
                     <p>{currentUser?.role || "Admin"}</p>
                   </div>
                 </div>

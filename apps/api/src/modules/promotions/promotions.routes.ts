@@ -2,6 +2,7 @@ import { Router, Request, Response, NextFunction } from "express";
 import { prisma } from "@dreamspos/database";
 import { authenticate, requireRoles } from "../../middleware/auth";
 import { UserRole } from "@dreamspos/shared";
+import { roundMoney } from "../../utils/decimal";
 
 export const promotionsRouter = Router();
 promotionsRouter.use(authenticate);
@@ -9,21 +10,107 @@ promotionsRouter.use(authenticate);
 const promoWriteRoles = [UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.STORE_MANAGER];
 
 export function computeCouponStatus(
-  coupon: { isActive: boolean; maxUses: number | null; usedCount: number; validUntil: Date | null },
+  coupon: {
+    isActive: boolean;
+    maxUses: number | null;
+    usedCount: number;
+    validFrom?: Date | null;
+    validUntil: Date | null;
+  },
   timeZone = "Asia/Karachi"
-): "Active" | "Inactive" | "Expired" | "Usage Limit Reached" {
+): "Active" | "Inactive" | "Expired" | "Usage Limit Reached" | "Not Yet Active" {
   if (!coupon.isActive) return "Inactive";
   if (coupon.maxUses !== null && coupon.maxUses !== undefined && coupon.usedCount >= coupon.maxUses) {
     return "Usage Limit Reached";
   }
+  const todayStr = new Intl.DateTimeFormat("en-CA", { timeZone }).format(new Date());
+  if (coupon.validFrom) {
+    const validFromStr = new Intl.DateTimeFormat("en-CA", { timeZone }).format(new Date(coupon.validFrom));
+    if (validFromStr > todayStr) {
+      return "Not Yet Active";
+    }
+  }
   if (coupon.validUntil) {
-    const todayStr = new Intl.DateTimeFormat("en-CA", { timeZone }).format(new Date());
     const validUntilStr = new Intl.DateTimeFormat("en-CA", { timeZone }).format(new Date(coupon.validUntil));
     if (validUntilStr < todayStr) {
       return "Expired";
     }
   }
   return "Active";
+}
+
+export function evaluateCouponForSubtotal(
+  coupon: {
+    id: string;
+    name: string;
+    code: string;
+    type: string;
+    value: any;
+    minPurchase?: any;
+    maxUses: number | null;
+    usedCount: number;
+    validFrom?: Date | null;
+    validUntil: Date | null;
+    isActive: boolean;
+  },
+  subtotal: number,
+  timeZone = "Asia/Karachi"
+):
+  | {
+      valid: true;
+      id: string;
+      name: string;
+      code: string;
+      type: string;
+      value: number;
+      minPurchase: number;
+      discountAmount: number;
+      effectiveStatus: "Active";
+    }
+  | { valid: false; message: string; status: string } {
+  const status = computeCouponStatus(coupon, timeZone);
+  if (status !== "Active") {
+    return { valid: false, status, message: `Coupon cannot be redeemed (${status}).` };
+  }
+
+  const cleanSubtotal = Math.max(0, roundMoney(Number(subtotal || 0)));
+  const minPurchase = Math.max(0, roundMoney(Number(coupon.minPurchase || 0)));
+  if (cleanSubtotal <= 0) {
+    return { valid: false, status: "EmptyCart", message: "Add at least one item to the cart before applying a coupon." };
+  }
+  if (cleanSubtotal < minPurchase) {
+    return {
+      valid: false,
+      status: "MinPurchaseNotMet",
+      message: `Minimum purchase of Rs ${minPurchase} is required for this coupon.`,
+    };
+  }
+
+  const numericValue = Number(coupon.value || 0);
+  if (!Number.isFinite(numericValue) || numericValue <= 0) {
+    return { valid: false, status: "InvalidValue", message: "Coupon discount value is invalid." };
+  }
+
+  const normalizedType = String(coupon.type || "PERCENTAGE").toUpperCase();
+  const rawDiscount =
+    normalizedType === "FIXED"
+      ? roundMoney(numericValue)
+      : roundMoney((cleanSubtotal * numericValue) / 100);
+
+  // Strictly clamp between 0 and subtotal so total can never increase or go negative
+  const discountAmount = Math.max(0, Math.min(cleanSubtotal, roundMoney(rawDiscount)));
+
+  return {
+    valid: true,
+    id: coupon.id,
+    name: coupon.name,
+    code: coupon.code,
+    type: normalizedType,
+    value: numericValue,
+    minPurchase,
+    discountAmount,
+    effectiveStatus: "Active",
+  };
 }
 
 // --- COUPONS ---
@@ -70,26 +157,22 @@ promotionsRouter.post("/coupons/validate", async (req: Request, res: Response, n
       res.status(404).json({ success: false, message: "Coupon code not found" });
       return;
     }
-    const status = computeCouponStatus(coupon, "Asia/Karachi");
-    if (status !== "Active") {
-      res.status(400).json({ success: false, message: `Coupon cannot be redeemed (${status}).` });
-      return;
-    }
-    if (subtotal < Number(coupon.minPurchase || 0)) {
-      res.status(400).json({
-        success: false,
-        message: `Minimum purchase of Rs ${Number(coupon.minPurchase)} is required for this coupon.`
-      });
+    const evaluation = evaluateCouponForSubtotal(coupon, subtotal, "Asia/Karachi");
+    if (!evaluation.valid) {
+      res.status(400).json({ success: false, message: evaluation.message });
       return;
     }
     res.json({
       success: true,
       data: {
-        id: coupon.id,
-        code: coupon.code,
-        type: coupon.type,
-        value: Number(coupon.value),
-        effectiveStatus: status
+        id: evaluation.id,
+        name: evaluation.name,
+        code: evaluation.code,
+        type: evaluation.type,
+        value: evaluation.value,
+        minPurchase: evaluation.minPurchase,
+        discountAmount: evaluation.discountAmount,
+        effectiveStatus: evaluation.effectiveStatus
       }
     });
   } catch (err) { next(err); }
@@ -377,7 +460,7 @@ export function computeDiscountPlanStatus(plan: { isActive: boolean }): "Active"
   return plan.isActive ? "Active" : "Inactive";
 }
 
-const VALID_TARGET_CUSTOMERS = ["ALL", "VIP", "WHOLESALE", "RETAIL"] as const;
+const VALID_TARGET_CUSTOMERS = ["ALL", "WHOLESALE", "SUPER_WHOLESALE", "RETAIL", "VIP"] as const;
 
 promotionsRouter.get("/discount-plans", async (req: Request, res: Response, next: NextFunction) => {
   try {
@@ -402,7 +485,11 @@ promotionsRouter.post("/discount-plans", requireRoles(promoWriteRoles), async (r
     if (!name || !String(name).trim()) {
       res.status(400).json({ success: false, message: "Plan name is required" }); return;
     }
-    const normalizedTarget = (targetCustomers || "ALL").toString().toUpperCase();
+    const normalizedTarget = (targetCustomers || "ALL")
+      .toString()
+      .trim()
+      .toUpperCase()
+      .replace(/\s+/g, "_");
     if (!VALID_TARGET_CUSTOMERS.includes(normalizedTarget as typeof VALID_TARGET_CUSTOMERS[number])) {
       res.status(400).json({ success: false, message: `targetCustomers must be one of: ${VALID_TARGET_CUSTOMERS.join(", ")}` }); return;
     }

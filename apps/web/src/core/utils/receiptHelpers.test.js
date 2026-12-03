@@ -1,9 +1,11 @@
 import { describe, it, expect } from "vitest";
 import {
+  DEFAULT_RECEIPT_BRANDING,
   getCashierName,
   getCustomerDetails,
   normalizeReceiptItems,
   normalizeReceiptTotals,
+  resolveReceiptBranding,
 } from "./receiptHelpers";
 
 describe("ThermalReceiptModal Normalization Helpers (Online & POS Receipts)", () => {
@@ -105,5 +107,36 @@ describe("ThermalReceiptModal Normalization Helpers (Online & POS Receipts)", ()
     expect(totals.dueAmount).toBe(0);
     expect(totals.changeDue).toBe(510);
     expect(totals.paymentStatusLabel).toBe("Paid");
+  });
+
+  it("6. Replaces legacy Dreams Apparel / New York demo settings with M. Bilal Collection branding and strips demo tagline & tax ID", () => {
+    const resolvedFromDemo = resolveReceiptBranding({
+      shopName: "Dreams Apparel Retail",
+      address: "100 Fashion Avenue, New York, NY",
+      phone: "+1 800 555 0199",
+      email: "store@dreamsapparel.com",
+      website: "https://dreamsapparel.com",
+      taxNumber: "US-TAX-8829104",
+      receipt: {
+        headerMessage: "Welcome to Dreams Apparel — Contemporary Urban Wear",
+      },
+    });
+
+    expect(resolvedFromDemo).toEqual({
+      heading: "M. Bilal Collection",
+      address: "First Floor Canal Point Near EURO Store Lahore.",
+      whatsapp: "03214040470",
+      email: "info@bilalofficail.com",
+      website: "www.bilalofficial.com",
+      headerMessage: "",
+      taxNumber: "",
+    });
+
+    // Empty settings also fall back cleanly to M. Bilal Collection defaults with no tagline or tax ID
+    expect(resolveReceiptBranding(null)).toEqual({
+      ...DEFAULT_RECEIPT_BRANDING,
+      headerMessage: "",
+      taxNumber: "",
+    });
   });
 });

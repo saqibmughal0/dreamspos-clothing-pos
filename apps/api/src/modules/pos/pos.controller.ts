@@ -40,6 +40,27 @@ export class PosController {
     }
   }
 
+  async getLatestReceiptData(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const receipt = await posService.getLatestReceiptData({
+        companyId: req.user!.companyId,
+        userId: req.user!.id,
+        role: req.user!.role,
+        userStoreId: req.user!.storeId || null,
+      });
+      if (!receipt) {
+        res.status(404).json({
+          success: false,
+          message: "No completed sale receipt found for your register or store.",
+        });
+        return;
+      }
+      res.status(200).json({ success: true, data: receipt });
+    } catch (err) {
+      next(err);
+    }
+  }
+
   async openRegister(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const companyId = req.user!.companyId;

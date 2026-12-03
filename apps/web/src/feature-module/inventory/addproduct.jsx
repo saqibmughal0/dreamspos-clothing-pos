@@ -28,7 +28,7 @@ const AddProduct = () => {
     unitId: "",
     season: "All-Season",
     fabric: "",
-    gender: "Unisex",
+    gender: "Women",
     costPrice: "",
     sellingPrice: "",
     taxRate: "0",
@@ -394,10 +394,7 @@ const AddProduct = () => {
                 <div className="col-lg-4 col-sm-6 mb-3">
                   <label className="form-label">Gender</label>
                   <select className="form-select" value={form.gender} onChange={(e) => setForm({ ...form, gender: e.target.value })}>
-                    <option value="Unisex">Unisex</option>
-                    <option value="Men">Men</option>
                     <option value="Women">Women</option>
-                    <option value="Kids">Kids</option>
                   </select>
                 </div>
 

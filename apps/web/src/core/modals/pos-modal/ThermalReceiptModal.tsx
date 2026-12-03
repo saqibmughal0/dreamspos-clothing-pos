@@ -8,6 +8,7 @@ import {
   getCustomerDetails,
   normalizeReceiptItems,
   normalizeReceiptTotals,
+  resolveReceiptBranding,
   safeTrim,
 } from "../../utils/receiptHelpers";
 
@@ -95,21 +96,19 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
   const displayInvoice = safeTrim(data.invoiceNumber);
   const formattedDate = formatReceiptDate(data.createdAt, data.date, data.time);
 
-  // Header branding: always prominently display MR. BILAL and never show legacy "Dreams Apparel" demo branding
-  const rawTitle = safeTrim(businessSettings?.shopName || businessSettings?.brandName);
-  const displayTitle =
-    rawTitle && !/dreams\s*apparel/i.test(rawTitle) ? rawTitle.toUpperCase() : "MR. BILAL";
+  // Header branding: use M. Bilal Collection branding and never show legacy Dreams Apparel / New York demo details
+  const receiptBranding = resolveReceiptBranding(businessSettings);
+  const displayTitle = receiptBranding.heading;
 
   const logoSrc = businessSettings?.logo
     ? resolveMediaUrl(businessSettings.logo)
     : "/assets/img/logo.png";
 
-  const businessAddress = safeTrim(businessSettings?.address);
-  const businessPhone = safeTrim(businessSettings?.phone);
-  const businessEmail = safeTrim(businessSettings?.email);
-  const businessWebsite = safeTrim(businessSettings?.website);
-  const businessTaxNumber = safeTrim(businessSettings?.taxNumber);
-  const headerMessage = safeTrim(businessSettings?.receipt?.headerMessage);
+  const businessAddress = receiptBranding.address;
+  const businessWhatsapp = receiptBranding.whatsapp;
+  const businessEmail = receiptBranding.email;
+  const businessWebsite = receiptBranding.website;
+  const headerMessage = receiptBranding.headerMessage;
 
   const customerDetails = getCustomerDetails(data);
   const customerName = customerDetails.name;
@@ -238,7 +237,7 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
                 border: isThermal ? "none" : "1px solid #222",
               }}
             >
-              {/* HEADER: Logo on Left + Bold MR. BILAL Title + Business Contact Details */}
+              {/* HEADER: Logo on Left + Bold M. BILAL Title + Business Contact Details */}
               <div
                 style={{
                   display: "flex",
@@ -254,7 +253,7 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
                 <div style={{ flex: isThermal ? "none" : "0 0 110px", textAlign: isThermal ? "center" : "left" }}>
                   <img
                     src={logoSrc}
-                    alt="MR. BILAL Logo"
+                    alt="M. BILAL Logo"
                     style={{
                       maxHeight: isThermal ? "44px" : "64px",
                       maxWidth: isThermal ? "110px" : "120px",
@@ -287,18 +286,16 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
                   {businessAddress && (
                     <div style={{ fontSize: "12px", marginTop: "2px" }}>{businessAddress}</div>
                   )}
-                  {(businessPhone || businessEmail) && (
+                  {(businessWhatsapp || businessEmail) && (
                     <div style={{ fontSize: "12px", marginTop: "2px" }}>
-                      {businessPhone && <span>Contact: {businessPhone}</span>}
-                      {businessPhone && businessEmail && <span> &nbsp;|&nbsp; </span>}
+                      {businessWhatsapp && <span>WhatsApp: {businessWhatsapp}</span>}
+                      {businessWhatsapp && businessEmail && <span> &nbsp;|&nbsp; </span>}
                       {businessEmail && <span>{businessEmail}</span>}
                     </div>
                   )}
-                  {(businessWebsite || businessTaxNumber) && (
+                  {businessWebsite && (
                     <div style={{ fontSize: "11px", color: "#333", marginTop: "2px" }}>
-                      {businessWebsite && <span>{businessWebsite}</span>}
-                      {businessWebsite && businessTaxNumber && <span> &nbsp;|&nbsp; </span>}
-                      {businessTaxNumber && <span>NTN / Tax: {businessTaxNumber}</span>}
+                      <span>{businessWebsite}</span>
                     </div>
                   )}
                 </div>

@@ -284,7 +284,7 @@ const NewDashboard = () => {
                 <div className="content">
                     <div className="d-flex align-items-center justify-content-between flex-wrap gap-3 mb-2">
                         <div className="mb-3">
-                            <h1 className="mb-1">Welcome to MR. BILAL</h1>
+                            <h1 className="mb-1">Welcome to M. BILAL</h1>
                             <p className="fw-medium">
                                 Live Store Overview &bull; {overallInfo.ordersCount} Orders ({PERIOD_LABELS[period] || 'Selected Range'})
                             </p>

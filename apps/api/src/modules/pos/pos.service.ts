@@ -3,6 +3,7 @@ import { PosCheckoutInput, UserRole } from "@dreamspos/shared";
 import Decimal from "decimal.js";
 import { addMoney, subMoney, mulMoney, roundMoney } from "../../utils/decimal";
 import { AppError, BadRequestError, ForbiddenError, NotFoundError } from "../../utils/errors";
+import { evaluateCouponForSubtotal } from "../promotions/promotions.routes";
 
 export interface PosSummaryScope {
   companyId: string;
@@ -92,10 +93,33 @@ function computeSessionReconciliation(session: any, cashRefundsTotal = 0) {
       ? roundMoney(subMoney(actualClosingCash, storedExpected))
       : null;
 
+  const terminalId = session.register?.terminalId || null;
+  const registerName = session.register?.name || "Checkout Register";
+  const extractRegisterNumber = (...sources: Array<string | null | undefined>): string | null => {
+    for (const src of sources) {
+      if (!src) continue;
+      const matches = String(src).match(/\d+/g);
+      if (matches && matches.length > 0) {
+        const numStr = matches[matches.length - 1];
+        return numStr.length === 1 ? numStr.padStart(2, "0") : numStr;
+      }
+    }
+    return null;
+  };
+  const registerNumber = extractRegisterNumber(terminalId, registerName, session.registerId);
+  const registerReference = registerNumber
+    ? `REG: ${registerNumber}`
+    : terminalId
+      ? `REG: ${terminalId}`
+      : `REG: ${registerName}`;
+
   return {
     id: session.id,
     registerId: session.registerId,
-    registerName: session.register?.name || "Checkout Register",
+    terminalId,
+    registerNumber,
+    registerReference,
+    registerName,
     storeId: session.register?.storeId || null,
     storeName: session.register?.store?.name || "",
     cashierId: session.userId,
@@ -344,8 +368,53 @@ export class PosService {
         }
       }
 
-      // Calculate final total: subtotal - orderDiscount + totalTax + shippingFee
-      const afterDiscount = subMoney(subtotal, input.orderDiscount || 0);
+      // Backend-authoritative coupon validation & atomic usage increment (prevents double-discounting & over-redemption)
+      let effectiveOrderDiscount = Math.min(subtotal, Math.max(0, roundMoney(input.orderDiscount || 0)));
+      let appliedCouponCode: string | null = null;
+      const rawCouponCode = typeof (input as any).couponCode === "string"
+        ? (input as any).couponCode.trim().toUpperCase()
+        : "";
+
+      if (rawCouponCode) {
+        const coupon = await tx.coupon.findFirst({
+          where: { companyId, code: rawCouponCode },
+        });
+        if (!coupon) {
+          throw new BadRequestError(`Coupon code "${rawCouponCode}" was not found.`);
+        }
+
+        const evalResult = evaluateCouponForSubtotal(coupon, subtotal, "Asia/Karachi");
+        if (!evalResult.valid) {
+          throw new BadRequestError(evalResult.message);
+        }
+
+        if (coupon.maxUses !== null && coupon.maxUses !== undefined) {
+          const incremented = await tx.coupon.updateMany({
+            where: {
+              id: coupon.id,
+              companyId,
+              isActive: true,
+              usedCount: { lt: coupon.maxUses },
+            },
+            data: { usedCount: { increment: 1 } },
+          });
+          if (incremented.count === 0) {
+            throw new BadRequestError("Coupon usage limit has been reached.");
+          }
+        } else {
+          await tx.coupon.update({
+            where: { id: coupon.id },
+            data: { usedCount: { increment: 1 } },
+          });
+        }
+
+        // Authoritative coupon discount replaces client-supplied orderDiscount to prevent double-discounting
+        effectiveOrderDiscount = evalResult.discountAmount;
+        appliedCouponCode = coupon.code;
+      }
+
+      // Calculate final total preserving existing tax order: subtotal - orderDiscount + totalTax + shippingFee
+      const afterDiscount = Math.max(0, subMoney(subtotal, effectiveOrderDiscount));
       const afterTax = addMoney(afterDiscount, roundMoney(totalTax));
       const finalTotal = roundMoney(addMoney(afterTax, input.shippingFee || 0));
 
@@ -400,7 +469,7 @@ export class PosService {
           invoiceNumber,
           channel: input.channel,
           subtotal: roundMoney(subtotal),
-          discountAmount: roundMoney(input.orderDiscount || 0),
+          discountAmount: roundMoney(effectiveOrderDiscount),
           taxAmount: roundMoney(totalTax),
           shippingFee: roundMoney(input.shippingFee || 0),
           totalAmount: finalTotal,
@@ -408,7 +477,9 @@ export class PosService {
           dueAmount,
           status: "COMPLETED",
           paymentStatus: dueAmount === 0 ? "PAID" : totalPaid > 0 ? "PARTIAL" : "DUE",
-          notes: input.notes,
+          notes: appliedCouponCode
+            ? [input.notes?.trim(), `Coupon: ${appliedCouponCode}`].filter(Boolean).join(" | ")
+            : input.notes,
           items: {
             create: (input.items as any[]).map((i) => ({
               productId: i.productId,
@@ -442,6 +513,7 @@ export class PosService {
         saleId: sale.id,
         invoiceNumber: sale.invoiceNumber,
         registerSessionId: activeSession.id,
+        couponCode: appliedCouponCode,
         cashierName: sale.cashier?.name || sale.cashier?.email || "",
         customerName: sale.customer?.name || "Walk-in Customer",
         customerPhone: sale.customer?.phone || "",
@@ -874,6 +946,47 @@ export class PosService {
   }
 
   // Thermal Receipt Data Formatter (58mm and 80mm format)
+  private formatReceiptPayload(sale: any) {
+    return {
+      saleId: sale.id,
+      companyName: sale.company.name,
+      storeName: sale.store.name,
+      storeAddress: sale.store.address || "",
+      storePhone: sale.store.phone || "",
+      invoiceNumber: sale.invoiceNumber,
+      date: sale.createdAt.toLocaleDateString(),
+      time: sale.createdAt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+      createdAt: sale.createdAt.toISOString(),
+      cashier: sale.cashier.name,
+      cashierName: sale.cashier.name,
+      customer: sale.customer?.name || "Walk-in Customer",
+      customerName: sale.customer?.name || "Walk-in Customer",
+      customerPhone: sale.customer?.phone || "",
+      customerAddress: sale.customer?.address || "",
+      notes: sale.notes || "",
+      items: sale.items.map((i: any) => ({
+        name: i.product.name,
+        size: i.size || i.variant?.size || null,
+        color: i.color || i.variant?.color || null,
+        sku: i.variant ? i.variant.sku : i.product.sku,
+        quantity: Number(i.quantity),
+        unitPrice: Number(i.unitPrice),
+        totalPrice: Number(i.totalPrice),
+      })),
+      subtotal: Number(sale.subtotal),
+      discountAmount: Number(sale.discountAmount),
+      taxAmount: Number(sale.taxAmount),
+      shippingFee: Number(sale.shippingFee),
+      totalAmount: Number(sale.totalAmount),
+      paidAmount: Number(sale.paidAmount),
+      dueAmount: Number(sale.dueAmount),
+      payments: sale.payments.map((p: any) => ({
+        method: p.method,
+        amount: Number(p.amount),
+      })),
+    };
+  }
+
   async getReceiptData(saleId: string, companyId?: string) {
     const sale = await prisma.sale.findFirst({
       where: {
@@ -891,44 +1004,68 @@ export class PosService {
     });
 
     if (!sale) return null;
+    return this.formatReceiptPayload(sale);
+  }
 
-    return {
-      companyName: sale.company.name,
-      storeName: sale.store.name,
-      storeAddress: sale.store.address || "",
-      storePhone: sale.store.phone || "",
-      invoiceNumber: sale.invoiceNumber,
-      date: sale.createdAt.toLocaleDateString(),
-      time: sale.createdAt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-      createdAt: sale.createdAt.toISOString(),
-      cashier: sale.cashier.name,
-      cashierName: sale.cashier.name,
-      customer: sale.customer?.name || "Walk-in Customer",
-      customerName: sale.customer?.name || "Walk-in Customer",
-      customerPhone: sale.customer?.phone || "",
-      customerAddress: sale.customer?.address || "",
-      notes: sale.notes || "",
-      items: sale.items.map((i) => ({
-        name: i.product.name,
-        size: i.size || i.variant?.size || null,
-        color: i.color || i.variant?.color || null,
-        sku: i.variant ? i.variant.sku : i.product.sku,
-        quantity: Number(i.quantity),
-        unitPrice: Number(i.unitPrice),
-        totalPrice: Number(i.totalPrice),
-      })),
-      subtotal: Number(sale.subtotal),
-      discountAmount: Number(sale.discountAmount),
-      taxAmount: Number(sale.taxAmount),
-      shippingFee: Number(sale.shippingFee),
-      totalAmount: Number(sale.totalAmount),
-      paidAmount: Number(sale.paidAmount),
-      dueAmount: Number(sale.dueAmount),
-      payments: sale.payments.map((p) => ({
-        method: p.method,
-        amount: Number(p.amount),
-      })),
+  async getLatestReceiptData(scope: {
+    companyId: string;
+    userId: string;
+    role: UserRole;
+    userStoreId?: string | null;
+  }) {
+    const receiptInclude = {
+      company: true,
+      store: true,
+      cashier: true,
+      customer: true,
+      items: { include: { product: true, variant: true } },
+      payments: true,
     };
+
+    // 1. Prefer most recent COMPLETED sale from the user's active register shift
+    const activeSession = await prisma.cashRegisterSession.findFirst({
+      where: {
+        userId: scope.userId,
+        status: "OPEN",
+        register: { store: { companyId: scope.companyId } },
+      },
+      select: { id: true, register: { select: { storeId: true } } },
+      orderBy: { openedAt: "desc" },
+    });
+
+    if (activeSession) {
+      const shiftSale = await prisma.sale.findFirst({
+        where: {
+          companyId: scope.companyId,
+          registerSessionId: activeSession.id,
+          status: "COMPLETED",
+        },
+        include: receiptInclude,
+        orderBy: { createdAt: "desc" },
+      });
+      if (shiftSale) {
+        return this.formatReceiptPayload(shiftSale);
+      }
+    }
+
+    // 2. Fallback to most recent COMPLETED sale scoped to company & authorized store
+    const isAdmin = scope.role === UserRole.SUPER_ADMIN || scope.role === UserRole.ADMIN;
+    const effectiveStoreId = isAdmin
+      ? activeSession?.register?.storeId || null
+      : scope.userStoreId || activeSession?.register?.storeId || null;
+
+    const latestSale = await prisma.sale.findFirst({
+      where: {
+        companyId: scope.companyId,
+        status: "COMPLETED",
+        ...(effectiveStoreId ? { storeId: effectiveStoreId } : {}),
+      },
+      include: receiptInclude,
+      orderBy: { createdAt: "desc" },
+    });
+
+    if (!latestSale) return null;
+    return this.formatReceiptPayload(latestSale);
   }
 
   /**

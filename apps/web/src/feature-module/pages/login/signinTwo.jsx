@@ -29,7 +29,7 @@ const SigninTwo = () => {
                     <div className="login-userheading">
                       <h3>Sign In</h3>
                       <h4>
-                        Access the MR Bilal panel using your email and passcode.
+                        Access the M. BILAL panel using your email and passcode.
                       </h4>
                     </div>
                     <div className="mb-3">
@@ -110,7 +110,7 @@ const SigninTwo = () => {
                         </Link>
                       </div>
                       <div className="my-4 d-flex justify-content-center align-items-center copyright-text">
-                        <p>Copyright © 2025 MR Bilal</p>
+                        <p>Copyright © 2025 M. BILAL</p>
                       </div>
                     </div>
                   </div>
@@ -121,7 +121,7 @@ const SigninTwo = () => {
               <div className="login-img">
                 <ImageWithBasePath
                   src="assets/img/authentication/Golden Mannequins in Embroidered Elegance.png"
-                  alt="MR Bilal - Golden Mannequins in Embroidered Elegance"
+                  alt="M. BILAL - Golden Mannequins in Embroidered Elegance"
                 />
               </div>
             </div>

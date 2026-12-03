@@ -123,7 +123,7 @@ const Sidebar = () => {
                   }}
                 />
               </div>
-              <h6 className="fs-14 fw-bold mb-1">{currentUser?.name || "MR Bilal Admin"}</h6>
+              <h6 className="fs-14 fw-bold mb-1">{currentUser?.name || "M. BILAL Admin"}</h6>
               <p className="fs-12 mb-0">{currentUser?.role || "System Admin"}</p>
             </div>
             <div className="sidebar-nav mb-3">
@@ -163,7 +163,7 @@ const Sidebar = () => {
                 />
               </div>
               <div className="text-start sidebar-profile-info ms-2">
-                <h6 className="fs-14 fw-bold mb-1">{currentUser?.name || "MR Bilal Admin"}</h6>
+                <h6 className="fs-14 fw-bold mb-1">{currentUser?.name || "M. BILAL Admin"}</h6>
                 <p className="fs-12">{currentUser?.role || "System Admin"}</p>
               </div>
             </div>

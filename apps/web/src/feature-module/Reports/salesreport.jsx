@@ -265,7 +265,7 @@ const SalesReport = () => {
       <!DOCTYPE html>
       <html>
         <head>
-          <title>MR BILAL — Sales Report</title>
+          <title>M. BILAL — Sales Report</title>
           <style>
             @page { size: A4 landscape; margin: 12mm; }
             body { font-family: Arial, Helvetica, sans-serif; color: #090D1A; margin: 0; padding: 16px; }
@@ -284,7 +284,7 @@ const SalesReport = () => {
         </head>
         <body>
           <div class="header">
-            <h2>MR BILAL — Sales Report</h2>
+            <h2>M. BILAL — Sales Report</h2>
             <p>Generated: ${escapeHtml(new Date().toLocaleString("en-PK"))} | Date: ${escapeHtml(appliedFilters.dateLabel)} | Store: ${escapeHtml(appliedFilters.storeLabel)} | Product: ${escapeHtml(appliedFilters.productLabel)}</p>
           </div>
           <div class="summary">

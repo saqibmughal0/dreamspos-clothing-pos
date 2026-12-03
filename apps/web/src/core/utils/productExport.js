@@ -17,7 +17,7 @@ export function escapeSpreadsheetCell(val) {
 }
 
 /**
- * Exports real filtered product records into a clean, multi-page MR. BILAL branded PDF.
+ * Exports real filtered product records into a clean, multi-page M. BILAL branded PDF.
  */
 export function exportProductsToPdf(products, filters = {}) {
   const doc = new jsPDF({ orientation: "landscape", unit: "pt", format: "a4" });
@@ -31,7 +31,7 @@ export function exportProductsToPdf(products, filters = {}) {
   doc.setTextColor(255, 255, 255);
   doc.setFont("helvetica", "bold");
   doc.setFontSize(18);
-  doc.text("MR. BILAL — PRODUCT CATALOG REPORT", 36, 30);
+  doc.text("M. BILAL — PRODUCT CATALOG REPORT", 36, 30);
 
   doc.setFont("helvetica", "normal");
   doc.setFontSize(9.5);
@@ -95,7 +95,7 @@ export function exportProductsToPdf(products, filters = {}) {
       doc.setFontSize(8);
       doc.setTextColor(90, 100, 120);
       doc.text(
-        `MR. BILAL POS — Confidential Inventory Export`,
+        `M. BILAL POS — Confidential Inventory Export`,
         36,
         pageHeight - 20
       );
@@ -269,7 +269,7 @@ export async function parseProductImportFile(file) {
 }
 
 /**
- * Exports real filtered categories into a clean, multi-page MR. BILAL branded PDF.
+ * Exports real filtered categories into a clean, multi-page M. BILAL branded PDF.
  */
 export function exportCategoriesToPdf(categories, filters = {}) {
   const doc = new jsPDF({ orientation: "portrait", unit: "pt", format: "a4" });
@@ -282,7 +282,7 @@ export function exportCategoriesToPdf(categories, filters = {}) {
   doc.setTextColor(255, 255, 255);
   doc.setFont("helvetica", "bold");
   doc.setFontSize(17);
-  doc.text("MR. BILAL — CATEGORY LIST REPORT", 36, 30);
+  doc.text("M. BILAL — CATEGORY LIST REPORT", 36, 30);
 
   doc.setFont("helvetica", "normal");
   doc.setFontSize(9.5);
@@ -332,7 +332,7 @@ export function exportCategoriesToPdf(categories, filters = {}) {
     didDrawPage: (data) => {
       doc.setFontSize(8);
       doc.setTextColor(90, 100, 120);
-      doc.text("MR. BILAL POS — Category Export", 36, pageHeight - 20);
+      doc.text("M. BILAL POS — Category Export", 36, pageHeight - 20);
       doc.text(`Page ${data.pageNumber}`, pageWidth - 70, pageHeight - 20);
     },
   });
@@ -371,7 +371,7 @@ export function exportCategoriesToExcel(categories) {
 }
 
 /**
- * Exports real filtered sub-categories into a clean, multi-page MR. BILAL branded PDF.
+ * Exports real filtered sub-categories into a clean, multi-page M. BILAL branded PDF.
  */
 export function exportSubCategoriesToPdf(subCategories, filters = {}) {
   const doc = new jsPDF({ orientation: "portrait", unit: "pt", format: "a4" });
@@ -384,7 +384,7 @@ export function exportSubCategoriesToPdf(subCategories, filters = {}) {
   doc.setTextColor(255, 255, 255);
   doc.setFont("helvetica", "bold");
   doc.setFontSize(17);
-  doc.text("MR. BILAL — SUB CATEGORY LIST REPORT", 36, 30);
+  doc.text("M. BILAL — SUB CATEGORY LIST REPORT", 36, 30);
 
   doc.setFont("helvetica", "normal");
   doc.setFontSize(9.5);
@@ -432,7 +432,7 @@ export function exportSubCategoriesToPdf(subCategories, filters = {}) {
     didDrawPage: (data) => {
       doc.setFontSize(8);
       doc.setTextColor(90, 100, 120);
-      doc.text("MR. BILAL POS — Sub Category Export", 36, pageHeight - 20);
+      doc.text("M. BILAL POS — Sub Category Export", 36, pageHeight - 20);
       doc.text(`Page ${data.pageNumber}`, pageWidth - 70, pageHeight - 20);
     },
   });
@@ -470,7 +470,7 @@ export function exportSubCategoriesToExcel(subCategories) {
 }
 
 /**
- * Exports real filtered brands into a clean, multi-page MR. BILAL branded PDF.
+ * Exports real filtered brands into a clean, multi-page M. BILAL branded PDF.
  */
 export function exportBrandsToPdf(brands, filters = {}) {
   const doc = new jsPDF({ orientation: "portrait", unit: "pt", format: "a4" });
@@ -483,7 +483,7 @@ export function exportBrandsToPdf(brands, filters = {}) {
   doc.setTextColor(255, 255, 255);
   doc.setFont("helvetica", "bold");
   doc.setFontSize(17);
-  doc.text("MR. BILAL — BRAND LIST REPORT", 36, 30);
+  doc.text("M. BILAL — BRAND LIST REPORT", 36, 30);
 
   doc.setFont("helvetica", "normal");
   doc.setFontSize(9.5);
@@ -531,7 +531,7 @@ export function exportBrandsToPdf(brands, filters = {}) {
     didDrawPage: (data) => {
       doc.setFontSize(8);
       doc.setTextColor(90, 100, 120);
-      doc.text("MR. BILAL POS — Brand Export", 36, pageHeight - 20);
+      doc.text("M. BILAL POS — Brand Export", 36, pageHeight - 20);
       doc.text(`Page ${data.pageNumber}`, pageWidth - 70, pageHeight - 20);
     },
   });
@@ -568,7 +568,7 @@ export function exportBrandsToExcel(brands) {
 }
 
 /**
- * Exports real filtered units into a clean, multi-page MR. BILAL branded PDF.
+ * Exports real filtered units into a clean, multi-page M. BILAL branded PDF.
  */
 export function exportUnitsToPdf(units, filters = {}) {
   const doc = new jsPDF({ orientation: "portrait", unit: "pt", format: "a4" });
@@ -581,7 +581,7 @@ export function exportUnitsToPdf(units, filters = {}) {
   doc.setTextColor(255, 255, 255);
   doc.setFont("helvetica", "bold");
   doc.setFontSize(17);
-  doc.text("MR. BILAL — UNITS LIST REPORT", 36, 30);
+  doc.text("M. BILAL — UNITS LIST REPORT", 36, 30);
 
   doc.setFont("helvetica", "normal");
   doc.setFontSize(9.5);
@@ -631,7 +631,7 @@ export function exportUnitsToPdf(units, filters = {}) {
     didDrawPage: (data) => {
       doc.setFontSize(8);
       doc.setTextColor(90, 100, 120);
-      doc.text("MR. BILAL POS — Units Export", 36, pageHeight - 20);
+      doc.text("M. BILAL POS — Units Export", 36, pageHeight - 20);
       doc.text(`Page ${data.pageNumber}`, pageWidth - 70, pageHeight - 20);
     },
   });
@@ -670,7 +670,7 @@ export function exportUnitsToExcel(units) {
 }
 
 /**
- * Exports real filtered variant attributes into a clean, multi-page MR. BILAL branded PDF.
+ * Exports real filtered variant attributes into a clean, multi-page M. BILAL branded PDF.
  */
 export function exportVariantAttributesToPdf(attributes, filters = {}) {
   const doc = new jsPDF({ orientation: "portrait", unit: "pt", format: "a4" });
@@ -683,7 +683,7 @@ export function exportVariantAttributesToPdf(attributes, filters = {}) {
   doc.setTextColor(255, 255, 255);
   doc.setFont("helvetica", "bold");
   doc.setFontSize(17);
-  doc.text("MR. BILAL — VARIANT ATTRIBUTES REPORT", 36, 30);
+  doc.text("M. BILAL — VARIANT ATTRIBUTES REPORT", 36, 30);
 
   doc.setFont("helvetica", "normal");
   doc.setFontSize(9.5);
@@ -731,7 +731,7 @@ export function exportVariantAttributesToPdf(attributes, filters = {}) {
     didDrawPage: (data) => {
       doc.setFontSize(8);
       doc.setTextColor(90, 100, 120);
-      doc.text("MR. BILAL POS — Variant Attributes Export", 36, pageHeight - 20);
+      doc.text("M. BILAL POS — Variant Attributes Export", 36, pageHeight - 20);
       doc.text(`Page ${data.pageNumber}`, pageWidth - 70, pageHeight - 20);
     },
   });
@@ -769,7 +769,7 @@ export function exportVariantAttributesToExcel(attributes) {
 }
 
 /**
- * Exports real filtered Manage Stock rows into a clean, multi-page MR. BILAL branded PDF.
+ * Exports real filtered Manage Stock rows into a clean, multi-page M. BILAL branded PDF.
  */
 export function exportManageStockToPdf(rows, filters = {}) {
   const doc = new jsPDF({ orientation: "landscape", unit: "pt", format: "a4" });
@@ -782,7 +782,7 @@ export function exportManageStockToPdf(rows, filters = {}) {
   doc.setTextColor(255, 255, 255);
   doc.setFont("helvetica", "bold");
   doc.setFontSize(17);
-  doc.text("MR. BILAL — MANAGE STOCK REPORT", 36, 30);
+  doc.text("M. BILAL — MANAGE STOCK REPORT", 36, 30);
 
   doc.setFont("helvetica", "normal");
   doc.setFontSize(9.5);
@@ -836,7 +836,7 @@ export function exportManageStockToPdf(rows, filters = {}) {
     didDrawPage: (data) => {
       doc.setFontSize(8);
       doc.setTextColor(90, 100, 120);
-      doc.text("MR. BILAL POS — Manage Stock Export", 36, pageHeight - 20);
+      doc.text("M. BILAL POS — Manage Stock Export", 36, pageHeight - 20);
       doc.text(`Page ${data.pageNumber}`, pageWidth - 70, pageHeight - 20);
     },
   });
@@ -879,7 +879,7 @@ export function exportManageStockToExcel(rows) {
 }
 
 /**
- * Exports real filtered Stock Adjustment records into a clean, multi-page MR. BILAL branded PDF.
+ * Exports real filtered Stock Adjustment records into a clean, multi-page M. BILAL branded PDF.
  */
 export function exportStockAdjustmentsToPdf(rows, filters = {}) {
   const doc = new jsPDF({ orientation: "landscape", unit: "pt", format: "a4" });
@@ -892,7 +892,7 @@ export function exportStockAdjustmentsToPdf(rows, filters = {}) {
   doc.setTextColor(255, 255, 255);
   doc.setFont("helvetica", "bold");
   doc.setFontSize(17);
-  doc.text("MR. BILAL — STOCK ADJUSTMENT REPORT", 36, 30);
+  doc.text("M. BILAL — STOCK ADJUSTMENT REPORT", 36, 30);
 
   doc.setFont("helvetica", "normal");
   doc.setFontSize(9.5);
@@ -966,7 +966,7 @@ export function exportStockAdjustmentsToPdf(rows, filters = {}) {
     didDrawPage: (data) => {
       doc.setFontSize(8);
       doc.setTextColor(90, 100, 120);
-      doc.text("MR. BILAL POS — Stock Adjustment Audit Export", 36, pageHeight - 20);
+      doc.text("M. BILAL POS — Stock Adjustment Audit Export", 36, pageHeight - 20);
       doc.text(`Page ${data.pageNumber}`, pageWidth - 70, pageHeight - 20);
     },
   });
@@ -1015,7 +1015,7 @@ export function exportStockAdjustmentsToExcel(rows) {
 }
 
 /**
- * Exports real filtered Stock Transfer records into a clean, multi-page MR. BILAL branded PDF.
+ * Exports real filtered Stock Transfer records into a clean, multi-page M. BILAL branded PDF.
  */
 export function exportStockTransfersToPdf(rows, filters = {}) {
   const doc = new jsPDF({ orientation: "landscape", unit: "pt", format: "a4" });
@@ -1028,7 +1028,7 @@ export function exportStockTransfersToPdf(rows, filters = {}) {
   doc.setTextColor(255, 255, 255);
   doc.setFont("helvetica", "bold");
   doc.setFontSize(17);
-  doc.text("MR. BILAL — STOCK TRANSFER REPORT", 36, 30);
+  doc.text("M. BILAL — STOCK TRANSFER REPORT", 36, 30);
 
   doc.setFont("helvetica", "normal");
   doc.setFontSize(9.5);
@@ -1097,7 +1097,7 @@ export function exportStockTransfersToPdf(rows, filters = {}) {
     didDrawPage: (data) => {
       doc.setFontSize(8);
       doc.setTextColor(90, 100, 120);
-      doc.text("MR. BILAL POS — Stock Transfer Audit Export", 36, pageHeight - 20);
+      doc.text("M. BILAL POS — Stock Transfer Audit Export", 36, pageHeight - 20);
       doc.text(`Page ${data.pageNumber}`, pageWidth - 70, pageHeight - 20);
     },
   });
@@ -1144,13 +1144,13 @@ export function exportStockTransfersToExcel(rows) {
 }
 
 /**
- * Exports real filtered Sales (Online or POS) into a clean, multi-page MR. BILAL branded PDF.
+ * Exports real filtered Sales (Online or POS) into a clean, multi-page M. BILAL branded PDF.
  */
 export function exportSalesToPdf(rows, options = {}) {
   const doc = new jsPDF({ orientation: "landscape", unit: "pt", format: "a4" });
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
-  const reportTitle = options.title || "MR. BILAL — SALES REPORT";
+  const reportTitle = options.title || "M. BILAL — SALES REPORT";
 
   doc.setFillColor(14, 27, 66); // #0E1B42 Navy Blue
   doc.rect(0, 0, pageWidth, 64, "F");
@@ -1237,7 +1237,7 @@ export function exportSalesToPdf(rows, options = {}) {
     didDrawPage: (data) => {
       doc.setFontSize(8);
       doc.setTextColor(90, 100, 120);
-      doc.text("MR. BILAL POS — Sales Audit Export", 36, pageHeight - 20);
+      doc.text("M. BILAL POS — Sales Audit Export", 36, pageHeight - 20);
       doc.text(`Page ${data.pageNumber}`, pageWidth - 70, pageHeight - 20);
     },
   });
@@ -1288,7 +1288,7 @@ export function exportSalesToExcel(rows, options = {}) {
 }
 
 /**
- * Exports real filtered Invoices into a clean, multi-page MR. BILAL branded PDF.
+ * Exports real filtered Invoices into a clean, multi-page M. BILAL branded PDF.
  */
 export function exportInvoicesToPdf(rows, options = {}) {
   const doc = new jsPDF({ orientation: "landscape", unit: "pt", format: "a4" });
@@ -1301,7 +1301,7 @@ export function exportInvoicesToPdf(rows, options = {}) {
   doc.setTextColor(255, 255, 255);
   doc.setFont("helvetica", "bold");
   doc.setFontSize(17);
-  doc.text("MR. BILAL — INVOICES REPORT", 36, 30);
+  doc.text("M. BILAL — INVOICES REPORT", 36, 30);
 
   doc.setFont("helvetica", "normal");
   doc.setFontSize(9.5);
@@ -1377,7 +1377,7 @@ export function exportInvoicesToPdf(rows, options = {}) {
     didDrawPage: (data) => {
       doc.setFontSize(8);
       doc.setTextColor(90, 100, 120);
-      doc.text("MR. BILAL POS — Invoice Ledger Export", 36, pageHeight - 20);
+      doc.text("M. BILAL POS — Invoice Ledger Export", 36, pageHeight - 20);
       doc.text(`Page ${data.pageNumber}`, pageWidth - 70, pageHeight - 20);
     },
   });
@@ -1428,7 +1428,7 @@ export function exportInvoicesToExcel(rows) {
 }
 
 /**
- * Generates an A4 MR. BILAL branded PDF for a single saved invoice/sale.
+ * Generates an A4 M. BILAL branded PDF for a single saved invoice/sale.
  */
 export function exportSingleInvoicePdf(sale, settings = {}) {
   if (!sale) return;
@@ -1437,7 +1437,7 @@ export function exportSingleInvoicePdf(sale, settings = {}) {
   const pageHeight = doc.internal.pageSize.getHeight();
 
   const rawTitle = String(settings?.shopName || settings?.brandName || "").trim();
-  const title = rawTitle && !/dreams\s*apparel/i.test(rawTitle) ? rawTitle.toUpperCase() : "MR. BILAL";
+  const title = rawTitle && !/dreams\s*apparel/i.test(rawTitle) ? rawTitle.toUpperCase() : "M. BILAL";
 
   doc.setFillColor(14, 27, 66); // #0E1B42 Navy Blue
   doc.rect(0, 0, pageWidth, 82, "F");
@@ -1661,7 +1661,7 @@ export async function parseTransferImportFile(file) {
 }
 
 /**
- * Exports real filtered Sales Return records into a clean, multi-page MR. BILAL branded PDF.
+ * Exports real filtered Sales Return records into a clean, multi-page M. BILAL branded PDF.
  */
 export function exportSalesReturnsToPdf(rows, options = {}) {
   const doc = new jsPDF({ orientation: "landscape", unit: "pt", format: "a4" });
@@ -1674,7 +1674,7 @@ export function exportSalesReturnsToPdf(rows, options = {}) {
   doc.setTextColor(255, 255, 255);
   doc.setFont("helvetica", "bold");
   doc.setFontSize(17);
-  doc.text("MR. BILAL — SALES RETURNS REPORT", 36, 30);
+  doc.text("M. BILAL — SALES RETURNS REPORT", 36, 30);
 
   doc.setFont("helvetica", "normal");
   doc.setFontSize(9.5);
@@ -1760,7 +1760,7 @@ export function exportSalesReturnsToPdf(rows, options = {}) {
     didDrawPage: (data) => {
       doc.setFontSize(8);
       doc.setTextColor(90, 100, 120);
-      doc.text("MR. BILAL POS — Sales Return Ledger Export", 36, pageHeight - 20);
+      doc.text("M. BILAL POS — Sales Return Ledger Export", 36, pageHeight - 20);
       doc.text(`Page ${data.pageNumber}`, pageWidth - 70, pageHeight - 20);
     },
   });
@@ -1819,7 +1819,7 @@ export function exportSalesReturnsToExcel(rows) {
 }
 
 /**
- * Exports real filtered Quotation records into a clean, multi-page MR. BILAL branded PDF.
+ * Exports real filtered Quotation records into a clean, multi-page M. BILAL branded PDF.
  */
 export function exportQuotationsToPdf(rows, options = {}) {
   const doc = new jsPDF({ orientation: "landscape", unit: "pt", format: "a4" });
@@ -1832,7 +1832,7 @@ export function exportQuotationsToPdf(rows, options = {}) {
   doc.setTextColor(255, 255, 255);
   doc.setFont("helvetica", "bold");
   doc.setFontSize(17);
-  doc.text("MR. BILAL — QUOTATIONS REPORT", 36, 30);
+  doc.text("M. BILAL — QUOTATIONS REPORT", 36, 30);
 
   doc.setFont("helvetica", "normal");
   doc.setFontSize(9.5);
@@ -1906,7 +1906,7 @@ export function exportQuotationsToPdf(rows, options = {}) {
     didDrawPage: (data) => {
       doc.setFontSize(8);
       doc.setTextColor(90, 100, 120);
-      doc.text("MR. BILAL POS — Quotation Export", 36, pageHeight - 20);
+      doc.text("M. BILAL POS — Quotation Export", 36, pageHeight - 20);
       doc.text(`Page ${data.pageNumber}`, pageWidth - 70, pageHeight - 20);
     },
   });
@@ -1947,7 +1947,7 @@ export function exportQuotationsToExcel(rows) {
 }
 
 /**
- * Exports real filtered Coupon records into a clean, multi-page MR. BILAL branded PDF.
+ * Exports real filtered Coupon records into a clean, multi-page M. BILAL branded PDF.
  */
 export function exportCouponsToPdf(rows, options = {}) {
   const doc = new jsPDF({ orientation: "landscape", unit: "pt", format: "a4" });
@@ -1960,7 +1960,7 @@ export function exportCouponsToPdf(rows, options = {}) {
   doc.setTextColor(255, 255, 255);
   doc.setFont("helvetica", "bold");
   doc.setFontSize(17);
-  doc.text("MR. BILAL — PROMOTIONAL COUPONS REPORT", 36, 30);
+  doc.text("M. BILAL — PROMOTIONAL COUPONS REPORT", 36, 30);
 
   doc.setFont("helvetica", "normal");
   doc.setFontSize(9.5);
@@ -2038,7 +2038,7 @@ export function exportCouponsToPdf(rows, options = {}) {
     didDrawPage: (data) => {
       doc.setFontSize(8);
       doc.setTextColor(90, 100, 120);
-      doc.text("MR. BILAL POS — Promotional Coupons Export", 36, pageHeight - 20);
+      doc.text("M. BILAL POS — Promotional Coupons Export", 36, pageHeight - 20);
       doc.text(`Page ${data.pageNumber}`, pageWidth - 70, pageHeight - 20);
     },
   });
@@ -2083,7 +2083,7 @@ export function exportCouponsToExcel(rows) {
 }
 
 /**
- * Exports real Gift Card records into a clean, multi-page MR. BILAL branded PDF.
+ * Exports real Gift Card records into a clean, multi-page M. BILAL branded PDF.
  */
 export function exportGiftCardsToPdf(rows, options = {}) {
   const doc = new jsPDF({ orientation: "landscape", unit: "pt", format: "a4" });
@@ -2096,7 +2096,7 @@ export function exportGiftCardsToPdf(rows, options = {}) {
   doc.setTextColor(255, 255, 255);
   doc.setFont("helvetica", "bold");
   doc.setFontSize(17);
-  doc.text("MR. BILAL — GIFT CARDS REPORT", 36, 30);
+  doc.text("M. BILAL — GIFT CARDS REPORT", 36, 30);
 
   doc.setFont("helvetica", "normal");
   doc.setFontSize(9.5);
@@ -2169,7 +2169,7 @@ export function exportGiftCardsToPdf(rows, options = {}) {
     didDrawPage: (data) => {
       doc.setFontSize(8);
       doc.setTextColor(90, 100, 120);
-      doc.text("MR. BILAL POS — Gift Cards Ledger Export", 36, pageHeight - 20);
+      doc.text("M. BILAL POS — Gift Cards Ledger Export", 36, pageHeight - 20);
       doc.text(`Page ${data.pageNumber}`, pageWidth - 70, pageHeight - 20);
     },
   });
@@ -2226,7 +2226,7 @@ export function exportDiscountPlansToPdf(rows, options = {}) {
   doc.setTextColor(255, 255, 255);
   doc.setFont("helvetica", "bold");
   doc.setFontSize(18);
-  doc.text("MR. BILAL — DISCOUNT PLANS REPORT", 36, 30);
+  doc.text("M. BILAL — DISCOUNT PLANS REPORT", 36, 30);
 
   doc.setFont("helvetica", "normal");
   doc.setFontSize(9.5);
@@ -2273,7 +2273,7 @@ export function exportDiscountPlansToPdf(rows, options = {}) {
     didDrawPage: (data) => {
       doc.setFontSize(8);
       doc.setTextColor(90, 100, 120);
-      doc.text("MR. BILAL POS — Discount Plans Export", 36, pageHeight - 20);
+      doc.text("M. BILAL POS — Discount Plans Export", 36, pageHeight - 20);
       doc.text(`Page ${data.pageNumber}`, pageWidth - 70, pageHeight - 20);
     },
   });
@@ -2321,7 +2321,7 @@ export function exportDiscountsToPdf(rows) {
   doc.setTextColor(255, 255, 255);
   doc.setFont("helvetica", "bold");
   doc.setFontSize(18);
-  doc.text("MR. BILAL — DISCOUNTS REPORT", 36, 30);
+  doc.text("M. BILAL — DISCOUNTS REPORT", 36, 30);
 
   doc.setFont("helvetica", "normal");
   doc.setFontSize(9.5);
@@ -2381,7 +2381,7 @@ export function exportDiscountsToPdf(rows) {
     didDrawPage: (data) => {
       doc.setFontSize(8);
       doc.setTextColor(90, 100, 120);
-      doc.text("MR. BILAL POS — Discounts Export", 36, pageHeight - 20);
+      doc.text("M. BILAL POS — Discounts Export", 36, pageHeight - 20);
       doc.text(`Page ${data.pageNumber}`, pageWidth - 70, pageHeight - 20);
     },
   });
@@ -2433,7 +2433,7 @@ export function exportPurchasesToPdf(rows, filters = {}) {
   doc.setTextColor(255, 255, 255);
   doc.setFont("helvetica", "bold");
   doc.setFontSize(18);
-  doc.text("MR. BILAL — PURCHASES REPORT", 36, 30);
+  doc.text("M. BILAL — PURCHASES REPORT", 36, 30);
 
   doc.setFont("helvetica", "normal");
   doc.setFontSize(9.5);
@@ -2515,7 +2515,7 @@ export function exportPurchasesToPdf(rows, filters = {}) {
     didDrawPage: (data) => {
       doc.setFontSize(8);
       doc.setTextColor(90, 100, 120);
-      doc.text("MR. BILAL POS — Purchases Ledger Export", 36, pageHeight - 20);
+      doc.text("M. BILAL POS — Purchases Ledger Export", 36, pageHeight - 20);
       doc.text(`Page ${data.pageNumber}`, pageWidth - 70, pageHeight - 20);
     },
   });
@@ -2573,7 +2573,7 @@ export function exportPurchaseOrdersToPdf(rows, filters = {}) {
   doc.setTextColor(255, 255, 255);
   doc.setFont("helvetica", "bold");
   doc.setFontSize(18);
-  doc.text("MR. BILAL — PURCHASE ORDERS REPORT", 36, 30);
+  doc.text("M. BILAL — PURCHASE ORDERS REPORT", 36, 30);
 
   doc.setFont("helvetica", "normal");
   doc.setFontSize(9.5);
@@ -2656,7 +2656,7 @@ export function exportPurchaseOrdersToPdf(rows, filters = {}) {
     didDrawPage: (data) => {
       doc.setFontSize(8);
       doc.setTextColor(90, 100, 120);
-      doc.text("MR. BILAL POS — Purchase Orders Export", 36, pageHeight - 20);
+      doc.text("M. BILAL POS — Purchase Orders Export", 36, pageHeight - 20);
       doc.text(`Page ${data.pageNumber}`, pageWidth - 70, pageHeight - 20);
     },
   });
@@ -2720,7 +2720,7 @@ export function exportPurchaseReturnsToPdf(rows, filters = {}) {
   doc.setTextColor(255, 255, 255);
   doc.setFont("helvetica", "bold");
   doc.setFontSize(18);
-  doc.text("MR. BILAL — PURCHASE RETURNS REPORT", 36, 30);
+  doc.text("M. BILAL — PURCHASE RETURNS REPORT", 36, 30);
 
   doc.setFont("helvetica", "normal");
   doc.setFontSize(9.5);
@@ -2802,7 +2802,7 @@ export function exportPurchaseReturnsToPdf(rows, filters = {}) {
     didDrawPage: (data) => {
       doc.setFontSize(8);
       doc.setTextColor(90, 100, 120);
-      doc.text("MR. BILAL POS — Purchase Returns Export", 36, pageHeight - 20);
+      doc.text("M. BILAL POS — Purchase Returns Export", 36, pageHeight - 20);
       doc.text(`Page ${data.pageNumber}`, pageWidth - 70, pageHeight - 20);
     },
   });
@@ -2866,7 +2866,7 @@ export function exportExpensesToPdf(rows, filters = {}) {
   doc.setTextColor(255, 255, 255);
   doc.setFont("helvetica", "bold");
   doc.setFontSize(18);
-  doc.text("MR. BILAL — EXPENSES REPORT", 36, 30);
+  doc.text("M. BILAL — EXPENSES REPORT", 36, 30);
 
   doc.setFont("helvetica", "normal");
   doc.setFontSize(9.5);
@@ -2942,7 +2942,7 @@ export function exportExpensesToPdf(rows, filters = {}) {
     didDrawPage: (data) => {
       doc.setFontSize(8);
       doc.setTextColor(90, 100, 120);
-      doc.text("MR. BILAL POS — Expenses Export", 36, pageHeight - 20);
+      doc.text("M. BILAL POS — Expenses Export", 36, pageHeight - 20);
       doc.text(`Page ${data.pageNumber}`, pageWidth - 70, pageHeight - 20);
     },
   });
@@ -3000,7 +3000,7 @@ export function exportExpenseCategoriesToPdf(rows, filters = {}) {
   doc.setTextColor(255, 255, 255);
   doc.setFont("helvetica", "bold");
   doc.setFontSize(18);
-  doc.text("MR. BILAL — EXPENSE CATEGORIES REPORT", 36, 30);
+  doc.text("M. BILAL — EXPENSE CATEGORIES REPORT", 36, 30);
 
   doc.setFont("helvetica", "normal");
   doc.setFontSize(9.5);
@@ -3056,7 +3056,7 @@ export function exportExpenseCategoriesToPdf(rows, filters = {}) {
     didDrawPage: (data) => {
       doc.setFontSize(8);
       doc.setTextColor(90, 100, 120);
-      doc.text("MR. BILAL POS — Expense Categories Export", 36, pageHeight - 20);
+      doc.text("M. BILAL POS — Expense Categories Export", 36, pageHeight - 20);
       doc.text(`Page ${data.pageNumber}`, pageWidth - 70, pageHeight - 20);
     },
   });
@@ -3108,7 +3108,7 @@ export function exportIncomesToPdf(rows, filters = {}) {
   doc.setTextColor(255, 255, 255);
   doc.setFont("helvetica", "bold");
   doc.setFontSize(18);
-  doc.text("MR. BILAL — INCOME REPORT", 36, 30);
+  doc.text("M. BILAL — INCOME REPORT", 36, 30);
 
   doc.setFont("helvetica", "normal");
   doc.setFontSize(9.5);
@@ -3163,7 +3163,7 @@ export function exportIncomesToPdf(rows, filters = {}) {
     didDrawPage: (data) => {
       doc.setFontSize(8);
       doc.setTextColor(90, 100, 120);
-      doc.text("MR. BILAL POS — Income Export", 36, pageHeight - 20);
+      doc.text("M. BILAL POS — Income Export", 36, pageHeight - 20);
       doc.text(`Page ${data.pageNumber}`, pageWidth - 70, pageHeight - 20);
     },
   });
@@ -3218,7 +3218,7 @@ export function exportIncomeCategoriesToPdf(rows, filters = {}) {
   doc.setTextColor(255, 255, 255);
   doc.setFont("helvetica", "bold");
   doc.setFontSize(18);
-  doc.text("MR. BILAL — INCOME CATEGORIES REPORT", 36, 30);
+  doc.text("M. BILAL — INCOME CATEGORIES REPORT", 36, 30);
 
   doc.setFont("helvetica", "normal");
   doc.setFontSize(9.5);
@@ -3270,7 +3270,7 @@ export function exportIncomeCategoriesToPdf(rows, filters = {}) {
     didDrawPage: (data) => {
       doc.setFontSize(8);
       doc.setTextColor(90, 100, 120);
-      doc.text("MR. BILAL POS — Income Categories Export", 36, pageHeight - 20);
+      doc.text("M. BILAL POS — Income Categories Export", 36, pageHeight - 20);
       doc.text(`Page ${data.pageNumber}`, pageWidth - 70, pageHeight - 20);
     },
   });
@@ -3331,7 +3331,7 @@ export function exportCustomersToPdf(rows, filters = {}) {
   doc.setTextColor(255, 255, 255);
   doc.setFont("helvetica", "bold");
   doc.setFontSize(18);
-  doc.text("MR. BILAL — CUSTOMERS REPORT", 36, 30);
+  doc.text("M. BILAL — CUSTOMERS REPORT", 36, 30);
 
   doc.setFont("helvetica", "normal");
   doc.setFontSize(9.5);
@@ -3393,7 +3393,7 @@ export function exportCustomersToPdf(rows, filters = {}) {
     didDrawPage: (data) => {
       doc.setFontSize(8);
       doc.setTextColor(90, 100, 120);
-      doc.text("MR. BILAL POS — Customers Export", 36, pageHeight - 20);
+      doc.text("M. BILAL POS — Customers Export", 36, pageHeight - 20);
       doc.text(`Page ${data.pageNumber}`, pageWidth - 70, pageHeight - 20);
     },
   });
@@ -3464,7 +3464,7 @@ export function exportBillersToPdf(rows, filters = {}) {
   doc.setTextColor(255, 255, 255);
   doc.setFont("helvetica", "bold");
   doc.setFontSize(18);
-  doc.text("MR. BILAL — BILLERS REPORT", 36, 30);
+  doc.text("M. BILAL — BILLERS REPORT", 36, 30);
 
   doc.setFont("helvetica", "normal");
   doc.setFontSize(9.5);
@@ -3521,7 +3521,7 @@ export function exportBillersToPdf(rows, filters = {}) {
     didDrawPage: (data) => {
       doc.setFontSize(8);
       doc.setTextColor(90, 100, 120);
-      doc.text("MR. BILAL POS — Billers Export", 36, pageHeight - 20);
+      doc.text("M. BILAL POS — Billers Export", 36, pageHeight - 20);
       doc.text(`Page ${data.pageNumber}`, pageWidth - 70, pageHeight - 20);
     },
   });
@@ -3585,7 +3585,7 @@ export function exportSuppliersToPdf(rows, filters = {}) {
   doc.setTextColor(255, 255, 255);
   doc.setFont("helvetica", "bold");
   doc.setFontSize(18);
-  doc.text("MR. BILAL — SUPPLIERS REPORT", 36, 30);
+  doc.text("M. BILAL — SUPPLIERS REPORT", 36, 30);
 
   doc.setFont("helvetica", "normal");
   doc.setFontSize(9.5);
@@ -3642,7 +3642,7 @@ export function exportSuppliersToPdf(rows, filters = {}) {
     didDrawPage: (data) => {
       doc.setFontSize(8);
       doc.setTextColor(90, 100, 120);
-      doc.text("MR. BILAL POS — Suppliers Export", 36, pageHeight - 20);
+      doc.text("M. BILAL POS — Suppliers Export", 36, pageHeight - 20);
       doc.text(`Page ${data.pageNumber}`, pageWidth - 70, pageHeight - 20);
     },
   });
@@ -3708,7 +3708,7 @@ export function exportStoresToPdf(rows, filters = {}) {
   doc.setTextColor(255, 255, 255);
   doc.setFont("helvetica", "bold");
   doc.setFontSize(18);
-  doc.text("MR BILAL — Stores Report", 36, 30);
+  doc.text("M. BILAL — Stores Report", 36, 30);
 
   doc.setFont("helvetica", "normal");
   doc.setFontSize(9.5);
@@ -3758,7 +3758,7 @@ export function exportStoresToPdf(rows, filters = {}) {
     didDrawPage: (data) => {
       doc.setFontSize(8);
       doc.setTextColor(90, 100, 120);
-      doc.text("MR BILAL POS — Stores Export", 36, pageHeight - 20);
+      doc.text("M. BILAL POS — Stores Export", 36, pageHeight - 20);
       doc.text(`Page ${data.pageNumber}`, pageWidth - 70, pageHeight - 20);
     },
   });
@@ -3818,7 +3818,7 @@ export function exportWarehousesToPdf(rows, filters = {}) {
   doc.setTextColor(255, 255, 255);
   doc.setFont("helvetica", "bold");
   doc.setFontSize(18);
-  doc.text("MR BILAL — Warehouses Report", 36, 30);
+  doc.text("M. BILAL — Warehouses Report", 36, 30);
 
   doc.setFont("helvetica", "normal");
   doc.setFontSize(9.5);
@@ -3868,7 +3868,7 @@ export function exportWarehousesToPdf(rows, filters = {}) {
     didDrawPage: (data) => {
       doc.setFontSize(8);
       doc.setTextColor(90, 100, 120);
-      doc.text("MR BILAL POS — Warehouses Export", 36, pageHeight - 20);
+      doc.text("M. BILAL POS — Warehouses Export", 36, pageHeight - 20);
       doc.text(`Page ${data.pageNumber}`, pageWidth - 70, pageHeight - 20);
     },
   });
@@ -3931,7 +3931,7 @@ export function exportEmployeesToPdf(rows, options = {}) {
   doc.setTextColor(255, 255, 255);
   doc.setFont("helvetica", "bold");
   doc.setFontSize(18);
-  doc.text("MR BILAL — Employees Report", 36, 30);
+  doc.text("M. BILAL — Employees Report", 36, 30);
 
   doc.setFont("helvetica", "normal");
   doc.setFontSize(9.5);
@@ -4008,7 +4008,7 @@ export function exportEmployeesToPdf(rows, options = {}) {
     didDrawPage: (data) => {
       doc.setFontSize(8);
       doc.setTextColor(90, 100, 120);
-      doc.text("MR BILAL POS — Employees Export", 36, pageHeight - 20);
+      doc.text("M. BILAL POS — Employees Export", 36, pageHeight - 20);
       doc.text(`Page ${data.pageNumber}`, pageWidth - 70, pageHeight - 20);
     },
   });
@@ -4095,7 +4095,7 @@ export function exportDepartmentsToPdf(rows) {
   doc.setTextColor(255, 255, 255);
   doc.setFont("helvetica", "bold");
   doc.setFontSize(18);
-  doc.text("MR BILAL — Departments Report", 36, 30);
+  doc.text("M. BILAL — Departments Report", 36, 30);
 
   doc.setFont("helvetica", "normal");
   doc.setFontSize(9.5);
@@ -4144,7 +4144,7 @@ export function exportDepartmentsToPdf(rows) {
     didDrawPage: (data) => {
       doc.setFontSize(8);
       doc.setTextColor(90, 100, 120);
-      doc.text("MR BILAL POS — Departments Export", 36, pageHeight - 20);
+      doc.text("M. BILAL POS — Departments Export", 36, pageHeight - 20);
       doc.text(`Page ${data.pageNumber}`, pageWidth - 70, pageHeight - 20);
     },
   });
@@ -4207,7 +4207,7 @@ export function exportDesignationsToPdf(rows) {
   doc.setTextColor(255, 255, 255);
   doc.setFont("helvetica", "bold");
   doc.setFontSize(18);
-  doc.text("MR BILAL — Designations Report", 36, 30);
+  doc.text("M. BILAL — Designations Report", 36, 30);
 
   doc.setFont("helvetica", "normal");
   doc.setFontSize(9.5);
@@ -4254,7 +4254,7 @@ export function exportDesignationsToPdf(rows) {
     didDrawPage: (data) => {
       doc.setFontSize(8);
       doc.setTextColor(90, 100, 120);
-      doc.text("MR BILAL POS — Designations Export", 36, pageHeight - 20);
+      doc.text("M. BILAL POS — Designations Export", 36, pageHeight - 20);
       doc.text(`Page ${data.pageNumber}`, pageWidth - 70, pageHeight - 20);
     },
   });
@@ -4310,7 +4310,7 @@ export function exportShiftsToPdf(rows) {
   doc.setTextColor(255, 255, 255);
   doc.setFont("helvetica", "bold");
   doc.setFontSize(18);
-  doc.text("MR BILAL — Shifts Report", 36, 30);
+  doc.text("M. BILAL — Shifts Report", 36, 30);
 
   doc.setFont("helvetica", "normal");
   doc.setFontSize(9.5);
@@ -4361,7 +4361,7 @@ export function exportShiftsToPdf(rows) {
     didDrawPage: (data) => {
       doc.setFontSize(8);
       doc.setTextColor(90, 100, 120);
-      doc.text("MR BILAL POS — Shifts Export", 36, pageHeight - 20);
+      doc.text("M. BILAL POS — Shifts Export", 36, pageHeight - 20);
       doc.text(`Page ${data.pageNumber}`, pageWidth - 70, pageHeight - 20);
     },
   });
@@ -4428,7 +4428,7 @@ export function exportSalesReportToPdf(rows, summary = {}, filters = {}) {
   doc.setTextColor(255, 255, 255);
   doc.setFont("helvetica", "bold");
   doc.setFontSize(18);
-  doc.text("MR BILAL — Sales Report", 36, 30);
+  doc.text("M. BILAL — Sales Report", 36, 30);
 
   doc.setFont("helvetica", "normal");
   doc.setFontSize(9.5);
@@ -4500,7 +4500,7 @@ export function exportSalesReportToPdf(rows, summary = {}, filters = {}) {
     didDrawPage: (data) => {
       doc.setFontSize(8);
       doc.setTextColor(90, 100, 120);
-      doc.text("MR BILAL POS — Sales Report Export", 36, pageHeight - 20);
+      doc.text("M. BILAL POS — Sales Report Export", 36, pageHeight - 20);
       doc.text(`Page ${data.pageNumber}`, pageWidth - 70, pageHeight - 20);
     },
   });
@@ -4763,7 +4763,7 @@ export function exportPurchaseReportToPdf(rows, summary = {}, filters = {}) {
   doc.setTextColor(255, 255, 255);
   doc.setFont("helvetica", "bold");
   doc.setFontSize(18);
-  doc.text("MR BILAL — Purchase Report", 36, 30);
+  doc.text("M. BILAL — Purchase Report", 36, 30);
 
   doc.setFont("helvetica", "normal");
   doc.setFontSize(9.5);
@@ -4836,7 +4836,7 @@ export function exportPurchaseReportToPdf(rows, summary = {}, filters = {}) {
     didDrawPage: (data) => {
       doc.setFontSize(8);
       doc.setTextColor(90, 100, 120);
-      doc.text("MR BILAL POS — Purchase Report Export", 36, pageHeight - 20);
+      doc.text("M. BILAL POS — Purchase Report Export", 36, pageHeight - 20);
       doc.text(`Page ${data.pageNumber}`, pageWidth - 70, pageHeight - 20);
     },
   });
@@ -4922,7 +4922,7 @@ export function exportExpenseReportToPdf(rows, summary = {}, filters = {}) {
   doc.setTextColor(255, 255, 255);
   doc.setFont("helvetica", "bold");
   doc.setFontSize(18);
-  doc.text("MR BILAL — Expense Report", 36, 30);
+  doc.text("M. BILAL — Expense Report", 36, 30);
 
   doc.setFont("helvetica", "normal");
   doc.setFontSize(9.5);
@@ -4998,7 +4998,7 @@ export function exportExpenseReportToPdf(rows, summary = {}, filters = {}) {
     didDrawPage: (data) => {
       doc.setFontSize(8);
       doc.setTextColor(90, 100, 120);
-      doc.text("MR BILAL POS — Expense Report Export", 36, pageHeight - 20);
+      doc.text("M. BILAL POS — Expense Report Export", 36, pageHeight - 20);
       doc.text(`Page ${data.pageNumber}`, pageWidth - 70, pageHeight - 20);
     },
   });

@@ -37,7 +37,7 @@ const Success = () => {
                                         </Link>
                                     </div>
                                     <div className="my-4 d-flex justify-content-center align-items-center copyright-text">
-                                        <p>Copyright © 2025 MR Bilal</p>
+                                        <p>Copyright © 2025 M. BILAL</p>
                                     </div>
                                 </div>
                             </div>

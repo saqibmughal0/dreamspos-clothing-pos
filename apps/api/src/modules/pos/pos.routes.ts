@@ -16,6 +16,7 @@ const POS_SUMMARY_ROLES = [
 ];
 
 posRouter.post("/checkout", validateBody(PosCheckoutSchema), posController.checkout);
+posRouter.get("/receipt/latest", posController.getLatestReceiptData);
 posRouter.get("/receipt/:saleId", posController.getReceiptData);
 
 // Real-time Daily POS Summaries (company & store scoped, timezone-aware)

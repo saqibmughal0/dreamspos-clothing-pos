@@ -216,7 +216,7 @@ const Register = () => {
                         type="text"
                         value={name}
                         onChange={(e) => setName(e.target.value)}
-                        placeholder="MR Bilal Owner"
+                        placeholder="M. BILAL Owner"
                         className="form-control border-end-0"
                         required
                       />
@@ -336,7 +336,7 @@ const Register = () => {
             <div className="login-side-img d-none d-lg-block">
               <img
                 src="/assets/img/authentication/Golden Mannequins in Embroidered Elegance.png"
-                alt="MR Bilal - Golden Mannequins in Embroidered Elegance"
+                alt="M. BILAL - Golden Mannequins in Embroidered Elegance"
               />
             </div>
           </div>

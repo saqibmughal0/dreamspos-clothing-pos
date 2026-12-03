@@ -8,6 +8,73 @@ export function safeTrim(val) {
   return typeof val === "string" ? val.trim() : "";
 }
 
+export const DEFAULT_RECEIPT_BRANDING = {
+  heading: "M. Bilal Collection",
+  address: "First Floor Canal Point Near EURO Store Lahore.",
+  whatsapp: "03214040470",
+  email: "info@bilalofficail.com",
+  website: "www.bilalofficial.com",
+};
+
+const LEGACY_DEMO_BRAND_RE = /dreams\s*apparel|dreamspos|mr\.?\s*bilal\s*boutique/i;
+const LEGACY_DEMO_ADDRESS_RE = /new\s*york|fashion\s*avenue|logistics\s*drive|123\s*fashion|demo\s*address/i;
+const LEGACY_DEMO_PHONE_RE = /555[\s-]*01\d{2}|1[\s-]*800[\s-]*555|000[\s-]*000/i;
+const LEGACY_DEMO_EMAIL_RE = /dreamsapparel\.com|dreamspos\.com|example\.com|demo@/i;
+const LEGACY_DEMO_WEBSITE_RE = /dreamsapparel\.com|dreamspos\.com|example\.com/i;
+const LEGACY_DEMO_HEADER_MSG_RE = /dreams\s*apparel|contemporary\s*urban\s*wear|dreamspos/i;
+const LEGACY_DEMO_TAX_RE = /US-TAX-8829104|US-TAX/i;
+
+/**
+ * Resolves receipt header branding safely without overwriting database settings.
+ * Replaces empty or legacy template/demo Dreams Apparel values with M. Bilal Collection branding,
+ * while respecting real non-demo custom settings configured by the business owner.
+ */
+export function resolveReceiptBranding(businessSettings) {
+  const rawHeading = safeTrim(businessSettings?.shopName || businessSettings?.brandName);
+  const heading =
+    rawHeading && !LEGACY_DEMO_BRAND_RE.test(rawHeading)
+      ? rawHeading
+      : DEFAULT_RECEIPT_BRANDING.heading;
+
+  const rawAddress = safeTrim(businessSettings?.address);
+  const address =
+    rawAddress && !LEGACY_DEMO_ADDRESS_RE.test(rawAddress)
+      ? rawAddress
+      : DEFAULT_RECEIPT_BRANDING.address;
+
+  const rawPhone = safeTrim(businessSettings?.whatsapp || businessSettings?.phone);
+  const whatsapp =
+    rawPhone && !LEGACY_DEMO_PHONE_RE.test(rawPhone)
+      ? rawPhone
+      : DEFAULT_RECEIPT_BRANDING.whatsapp;
+
+  const rawEmail = safeTrim(businessSettings?.email);
+  const email =
+    rawEmail && !LEGACY_DEMO_EMAIL_RE.test(rawEmail)
+      ? rawEmail
+      : DEFAULT_RECEIPT_BRANDING.email;
+
+  const rawWebsite = safeTrim(businessSettings?.website);
+  const website =
+    rawWebsite && !LEGACY_DEMO_WEBSITE_RE.test(rawWebsite)
+      ? rawWebsite
+      : DEFAULT_RECEIPT_BRANDING.website;
+
+  const rawHeaderMessage = safeTrim(businessSettings?.receipt?.headerMessage);
+  const headerMessage =
+    rawHeaderMessage && !LEGACY_DEMO_HEADER_MSG_RE.test(rawHeaderMessage)
+      ? rawHeaderMessage
+      : "";
+
+  const rawTaxNumber = safeTrim(businessSettings?.taxNumber);
+  const taxNumber =
+    rawTaxNumber && !LEGACY_DEMO_TAX_RE.test(rawTaxNumber)
+      ? rawTaxNumber
+      : "";
+
+  return { heading, address, whatsapp, email, website, headerMessage, taxNumber };
+}
+
 export function getCashierName(data) {
   if (typeof data?.cashierName === "string" && data.cashierName.trim()) {
     return data.cashierName.trim();

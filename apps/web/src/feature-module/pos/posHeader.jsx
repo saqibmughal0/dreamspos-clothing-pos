@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import ImageWithBasePath from '../../core/img/imagewithbasebath'
 import { Link, useNavigate } from 'react-router-dom'
-import { Tooltip } from 'antd';
+import { Tooltip, message } from 'antd';
 import { all_routes } from '../../Router/all_routes';
 import { Settings, User } from 'feather-icons-react/build/IconComponents';
 import { CashRegisterModal } from '../../core/modals/pos-modal/CashRegisterModal';
@@ -45,8 +45,37 @@ const PosHeader = () => {
     const [isFullscreen, setIsFullscreen] = useState(false);
     const [showRegisterModal, setShowRegisterModal] = useState(false);
     const [showReceiptModal, setShowReceiptModal] = useState(false);
+    const [loadingLastReceipt, setLoadingLastReceipt] = useState(false);
     const [showExchangeModal, setShowExchangeModal] = useState(false);
     const lastSale = usePosStore((state) => state.lastCompletedSale);
+    const setLastCompletedSale = usePosStore((state) => state.setLastCompletedSale);
+    const setActiveRegisterSession = usePosStore((state) => state.setActiveRegisterSession);
+
+    const handlePrintLastReceipt = async (e) => {
+        if (e) e.preventDefault();
+        if (loadingLastReceipt) return;
+        setLoadingLastReceipt(true);
+        try {
+            const res = await apiClient.get("/pos/receipt/latest");
+            if (res.data?.success && res.data.data) {
+                setLastCompletedSale(res.data.data);
+                setShowReceiptModal(true);
+                return;
+            }
+            message.info("No completed sale receipt found for your register or store.");
+        } catch (err) {
+            if (lastSale) {
+                setShowReceiptModal(true);
+                return;
+            }
+            const msg =
+                err?.response?.data?.message ||
+                "No completed sale receipt found. Complete a sale before printing a receipt.";
+            message.info(msg);
+        } finally {
+            setLoadingLastReceipt(false);
+        }
+    };
 
     const toggleFullscreen = (elem) => {
         elem = elem || document.documentElement;
@@ -219,7 +248,7 @@ const PosHeader = () => {
                         data-bs-title="Print Last Reciept"
                     >
                         <Tooltip title='Print Last Receipt (58mm/80mm)' placement='right'>
-                            <Link to="#" onClick={(e) => { e.preventDefault(); setShowReceiptModal(true); }}>
+                            <Link to="#" onClick={handlePrintLastReceipt}>
                                 <i className="ti ti-printer" />
                             </Link>
                         </Tooltip>
@@ -297,7 +326,7 @@ const PosHeader = () => {
                                         <span className="status online" />
                                     </span>
                                     <div className="profilesets">
-                                        <h6>{currentUser?.name || "MR Bilal Admin"}</h6>
+                                        <h6>{currentUser?.name || "M. BILAL Admin"}</h6>
                                         <h5>{currentUser?.role || "Admin"}</h5>
                                     </div>
                                 </div>
@@ -354,6 +383,9 @@ const PosHeader = () => {
             <CashRegisterModal
                 isOpen={showRegisterModal}
                 onClose={() => setShowRegisterModal(false)}
+                onSessionChanged={(session) => {
+                    setActiveRegisterSession(session || null);
+                }}
             />
 
             {/* Printable POS Invoice / Receipt Modal */}

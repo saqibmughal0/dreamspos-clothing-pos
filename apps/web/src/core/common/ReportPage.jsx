@@ -133,7 +133,7 @@ const ReportPage = ({
 
   const resolvedPrefix =
     exportPrefix || `MR_BILAL_${title.replace(/[^a-zA-Z0-9]+/g, "_").replace(/^_|_$/g, "")}`;
-  const resolvedPdfTitle = pdfTitle || `MR BILAL — ${title}`;
+  const resolvedPdfTitle = pdfTitle || `M. BILAL — ${title}`;
 
   const handlePdfExport = () => {
     if (exporting) return;

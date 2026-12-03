@@ -75,7 +75,7 @@ export class AuthService {
       user: {
         id: user.id,
         companyId: user.companyId,
-        companyName: user.company?.name || "MR Bilal Boutique",
+        companyName: user.company?.name || "M. BILAL",
         storeId: user.storeId,
         storeName: user.store?.name || "Main Store",
         name: user.name,
@@ -291,7 +291,7 @@ export class AuthService {
     if (!company) {
       company = await prisma.company.create({
         data: {
-          name: "MR Bilal Boutique",
+          name: "M. BILAL",
           code: "MRB-01",
           email: "admin@mrbilal.com",
           currency: "USD"
@@ -553,7 +553,7 @@ export class AuthService {
     if (!company) {
       company = await prisma.company.create({
         data: {
-          name: "MR Bilal Boutique",
+          name: "M. BILAL",
           code: "MRB-01",
           email: "admin@mrbilal.com",
           currency: "USD"

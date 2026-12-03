@@ -243,7 +243,7 @@ export const SalesOrdersView = ({
             ? "Walk-in Customer"
             : customers.find((c) => c.id === customerFilter)?.name || customerFilter;
       exportSalesToPdf(filteredData, {
-        title: `MR. BILAL — ${title.toUpperCase()} REPORT`,
+        title: `M. BILAL — ${title.toUpperCase()} REPORT`,
         filePrefix: isPosChannel ? "MR-BILAL-POS-Orders" : "MR-BILAL-Online-Orders",
         search: searchTerm.trim(),
         customer: custLabel,

@@ -229,4 +229,25 @@ describe("Discount Plan Operations — List, Status, Create, Safe Delete & Secur
     });
     expect(res.status).toBe(404);
   });
+
+  // ─── 10. Super Wholesale targetCustomers mapping ────────────────────────────
+  it("10. Supports SUPER_WHOLESALE targetCustomers (matching Customer.customerType) without mapping to VIP", async () => {
+    vi.spyOn(prisma.discountPlan, "findFirst").mockResolvedValueOnce(null);
+    const createSpy = vi.spyOn(prisma.discountPlan, "create").mockResolvedValueOnce(
+      makePlan({ id: "p-sw-1", name: "Super Wholesale Tier", targetCustomers: "SUPER_WHOLESALE" }) as any
+    );
+
+    const res = await runRouter(promotionsRouter, "POST", "/discount-plans", {
+      headers: { authorization: `Bearer ${adminTokenA}` },
+      body: { name: "Super Wholesale Tier", targetCustomers: "SUPER_WHOLESALE" },
+    });
+
+    expect(res.status).toBe(201);
+    expect(createSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ targetCustomers: "SUPER_WHOLESALE" }),
+      })
+    );
+    expect(res.body.data.targetCustomers).toBe("SUPER_WHOLESALE");
+  });
 });

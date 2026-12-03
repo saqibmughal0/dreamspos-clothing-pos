@@ -13,17 +13,27 @@ import {
 
 const TARGET_CUSTOMER_OPTIONS = [
   { value: "ALL", label: "All Customers" },
-  { value: "VIP", label: "VIP / Members" },
   { value: "WHOLESALE", label: "Wholesale" },
+  { value: "SUPER_WHOLESALE", label: "Super Wholesale" },
   { value: "RETAIL", label: "Retail" },
 ];
 
+const TARGET_CUSTOMER_LABELS = {
+  ALL: "All Customers",
+  WHOLESALE: "Wholesale",
+  SUPER_WHOLESALE: "Super Wholesale",
+  RETAIL: "Retail",
+  VIP: "VIP / Members",
+};
+
 function mapDiscountPlanRow(p) {
+  const rawTarget = p.targetCustomers || "ALL";
   return {
     id: p.id,
     key: p.id,
     PlanName: p.name,
-    Customers: p.targetCustomers || "ALL",
+    Customers: TARGET_CUSTOMER_LABELS[rawTarget] || rawTarget,
+    targetCustomers: rawTarget,
     Status: p.effectiveStatus ?? (p.isActive ? "Active" : "Inactive"),
     createdAt: p.createdAt,
   };

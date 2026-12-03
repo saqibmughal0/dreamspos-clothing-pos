@@ -32,12 +32,23 @@ export const WALK_IN_CUSTOMER_STATE: CustomerInfo = {
   phone: "",
 };
 
+export interface AppliedCoupon {
+  id: string;
+  name: string;
+  code: string;
+  type: "PERCENTAGE" | "FIXED";
+  value: number;
+  minPurchase: number;
+  discountAmount: number;
+}
+
 export interface HeldOrder {
   id: string;
   heldAt: string;
   customer?: CustomerInfo | null;
   items: CartItem[];
   orderDiscount: number;
+  appliedCoupon?: AppliedCoupon | null;
   shippingFee: number;
   referenceName: string;
 }
@@ -75,9 +86,11 @@ interface PosState {
   cart: CartItem[];
   customer: CustomerInfo | null;
   orderDiscount: number;
+  appliedCoupon: AppliedCoupon | null;
   shippingFee: number;
   heldOrders: HeldOrder[];
   lastCompletedSale: any | null;
+  activeRegisterSession: any | null;
 
   // Actions
   addItem: (product: {
@@ -98,9 +111,12 @@ interface PosState {
   updateLineDiscount: (cartKey: string, discount: number) => void;
   updatePriceOverride: (cartKey: string, newPrice: number) => void;
   setOrderDiscount: (discount: number) => void;
+  applyCoupon: (coupon: AppliedCoupon) => void;
+  removeCoupon: () => void;
   setShippingFee: (fee: number) => void;
   setCustomer: (customer: CustomerInfo | null) => void;
   setLastCompletedSale: (sale: any | null) => void;
+  setActiveRegisterSession: (session: any | null) => void;
   clearCart: () => void;
 
   // Held Orders
@@ -119,9 +135,11 @@ export const usePosStore = create<PosState>((set, get) => ({
   cart: [],
   customer: { ...WALK_IN_CUSTOMER_STATE },
   orderDiscount: 0,
+  appliedCoupon: null,
   shippingFee: 0,
   heldOrders: [],
   lastCompletedSale: null,
+  activeRegisterSession: null,
 
   addItem: (product) => {
     const { cart } = get();
@@ -172,7 +190,11 @@ export const usePosStore = create<PosState>((set, get) => ({
   },
 
   removeItem: (cartKey) => {
-    set({ cart: get().cart.filter((i) => i.cartKey !== cartKey) });
+    const nextCart = get().cart.filter((i) => i.cartKey !== cartKey);
+    set({
+      cart: nextCart,
+      ...(nextCart.length === 0 ? { appliedCoupon: null, orderDiscount: 0 } : {}),
+    });
   },
 
   updateQuantity: (cartKey, quantity) => {
@@ -224,19 +246,27 @@ export const usePosStore = create<PosState>((set, get) => ({
   },
 
   setOrderDiscount: (discount) => set({ orderDiscount: Math.max(0, discount) }),
+  applyCoupon: (coupon) =>
+    set({
+      appliedCoupon: coupon,
+      orderDiscount: Math.max(0, round2(Number(coupon.discountAmount || 0))),
+    }),
+  removeCoupon: () => set({ appliedCoupon: null, orderDiscount: 0 }),
   setShippingFee: (fee) => set({ shippingFee: Math.max(0, fee) }),
   setCustomer: (customer) => set({ customer }),
   setLastCompletedSale: (sale) => set({ lastCompletedSale: sale }),
+  setActiveRegisterSession: (session) => set({ activeRegisterSession: session }),
   clearCart: () =>
     set({
       cart: [],
       orderDiscount: 0,
+      appliedCoupon: null,
       shippingFee: 0,
       customer: { ...WALK_IN_CUSTOMER_STATE },
     }),
 
   holdCurrentOrder: (referenceName = "Held Order") => {
-    const { cart, customer, orderDiscount, shippingFee, heldOrders } = get();
+    const { cart, customer, orderDiscount, appliedCoupon, shippingFee, heldOrders } = get();
     if (cart.length === 0) return;
 
     const newHeldOrder: HeldOrder = {
@@ -245,6 +275,7 @@ export const usePosStore = create<PosState>((set, get) => ({
       customer,
       items: [...cart],
       orderDiscount,
+      appliedCoupon,
       shippingFee,
       referenceName,
     };
@@ -253,6 +284,7 @@ export const usePosStore = create<PosState>((set, get) => ({
       heldOrders: [...heldOrders, newHeldOrder],
       cart: [],
       orderDiscount: 0,
+      appliedCoupon: null,
       shippingFee: 0,
       customer: { ...WALK_IN_CUSTOMER_STATE },
     });
@@ -267,6 +299,7 @@ export const usePosStore = create<PosState>((set, get) => ({
       cart: order.items,
       customer: order.customer || { ...WALK_IN_CUSTOMER_STATE },
       orderDiscount: order.orderDiscount,
+      appliedCoupon: order.appliedCoupon || null,
       shippingFee: order.shippingFee,
       heldOrders: heldOrders.filter((h) => h.id !== heldOrderId),
     });

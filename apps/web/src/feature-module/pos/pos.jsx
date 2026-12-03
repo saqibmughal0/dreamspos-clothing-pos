@@ -26,9 +26,27 @@ const Pos = () => {
   const [scanMessage, setScanMessage] = useState('');
   const [businessSettings, setBusinessSettings] = useState(null);
   const [categories, setCategories] = useState([]);
-  const [activeRegisterSession, setActiveRegisterSession] = useState(null);
   const [registerChecked, setRegisterChecked] = useState(false);
   const [registerNotice, setRegisterNotice] = useState('');
+  const [loadingLastReceipt, setLoadingLastReceipt] = useState(false);
+
+  // Coupons state
+  const [availableCoupons, setAvailableCoupons] = useState([]);
+  const [couponInput, setCouponInput] = useState('');
+  const [couponApplying, setCouponApplying] = useState(false);
+  const [couponError, setCouponError] = useState('');
+
+  // Quick Add Customer modal state
+  const [showAddCustomerModal, setShowAddCustomerModal] = useState(false);
+  const [customerForm, setCustomerForm] = useState({
+    name: '',
+    customerType: 'WALK_IN',
+    phone: '',
+    email: '',
+    address: '',
+  });
+  const [customerSaving, setCustomerSaving] = useState(false);
+  const [customerFormError, setCustomerFormError] = useState('');
 
   // Modals state
   const [showCheckoutModal, setShowCheckoutModal] = useState(false);
@@ -39,21 +57,26 @@ const Pos = () => {
 
   const Location = useLocation();
   const navigate = useNavigate();
-  const isRegisterOpen = Boolean(activeRegisterSession);
 
   // POS Zustand Store
   const {
     cart,
     customer,
     orderDiscount,
+    appliedCoupon,
     shippingFee,
     heldOrders,
     lastCompletedSale,
+    activeRegisterSession,
     addItem,
     removeItem,
     updateQuantity,
     clearCart,
     setCustomer,
+    setLastCompletedSale,
+    setActiveRegisterSession,
+    applyCoupon,
+    removeCoupon,
     holdCurrentOrder,
     recallOrder,
     deleteHeldOrder,
@@ -62,6 +85,8 @@ const Pos = () => {
     getGrandTotal,
     getItemCount
   } = usePosStore();
+
+  const isRegisterOpen = Boolean(activeRegisterSession);
 
   // Initialize Hardware & Keyboard-Wedge Barcode Scanner
   useBarcodeScanner({
@@ -93,6 +118,41 @@ const Pos = () => {
       .finally(() => setProductsLoading(false));
   };
 
+  const loadCustomers = useCallback(async () => {
+    try {
+      const res = await apiClient.get('/customers', { params: { limit: 500 } });
+      if (res.data?.success && res.data.data?.items) {
+        const opts = res.data.data.items.map((c) => ({
+          value: c.id,
+          label: c.phone ? `${c.name} (${c.phone})` : c.name,
+          rawName: c.name,
+          phone: c.phone || '',
+          email: c.email || '',
+        }));
+        setCustomerOptions([WALK_IN_CUSTOMER, ...opts]);
+        return opts;
+      }
+    } catch {
+      setCustomerOptions([WALK_IN_CUSTOMER]);
+    }
+    return [];
+  }, []);
+
+  const loadAvailableCoupons = useCallback(async () => {
+    try {
+      const res = await apiClient.get('/promotions/coupons');
+      if (res.data?.success && Array.isArray(res.data.data?.items)) {
+        setAvailableCoupons(
+          res.data.data.items.filter((c) => c.effectiveStatus === 'Active')
+        );
+      } else {
+        setAvailableCoupons([]);
+      }
+    } catch {
+      setAvailableCoupons([]);
+    }
+  }, []);
+
   // Check active cash register shift from backend (never rely on localStorage)
   const checkActiveRegister = useCallback(async (autoOpenIfMissing = false) => {
     try {
@@ -110,11 +170,13 @@ const Pos = () => {
     } finally {
       setRegisterChecked(true);
     }
-  }, []);
+  }, [setActiveRegisterSession]);
 
   useEffect(() => {
     loadProducts();
     checkActiveRegister(true);
+    loadCustomers();
+    loadAvailableCoupons();
     apiClient.get('/settings')
       .then((res) => {
         if (res.data?.success && res.data.data) {
@@ -133,19 +195,46 @@ const Pos = () => {
       .catch(() => {
         setCategories([]);
       });
-    // Fetch customers
-    apiClient.get('/customers')
+  }, [checkActiveRegister, loadCustomers, loadAvailableCoupons]);
+
+  // Re-validate applied coupon whenever cart subtotal changes so discount stays backend-authoritative
+  const currentSubtotal = getSubtotal();
+  useEffect(() => {
+    if (!appliedCoupon) return;
+    if (cart.length === 0 || currentSubtotal <= 0) {
+      removeCoupon();
+      setCouponError('');
+      return;
+    }
+    let cancelled = false;
+    apiClient
+      .post('/promotions/coupons/validate', {
+        code: appliedCoupon.code,
+        subtotal: currentSubtotal,
+      })
       .then((res) => {
-        if (res.data?.success && res.data.data?.items) {
-          const opts = res.data.data.items.map((c) => ({ value: c.id, label: c.name }));
-          setCustomerOptions([WALK_IN_CUSTOMER, ...opts]);
+        if (cancelled) return;
+        if (res.data?.success && res.data.data) {
+          const nextDiscount = Number(res.data.data.discountAmount || 0);
+          if (nextDiscount !== appliedCoupon.discountAmount) {
+            applyCoupon({
+              ...appliedCoupon,
+              discountAmount: nextDiscount,
+            });
+          }
+          setCouponError('');
         }
       })
-      .catch(() => {
-        // Keep walk-in only on error — do not expose fake customers
-        setCustomerOptions([WALK_IN_CUSTOMER]);
+      .catch((err) => {
+        if (cancelled) return;
+        const msg = err?.response?.data?.message || 'Coupon is no longer eligible for this cart.';
+        removeCoupon();
+        setCouponError(msg);
       });
-  }, []);
+    return () => {
+      cancelled = true;
+    };
+  }, [currentSubtotal, cart.length]);
 
   // Filter products by category and search term
   const filteredProducts = useMemo(() => {
@@ -271,9 +360,172 @@ const Pos = () => {
   const handleCheckoutSuccess = () => {
     setShowCheckoutModal(false);
     setShowReceiptModal(true);
+    setCouponInput('');
+    setCouponError('');
     checkActiveRegister(false);
     loadProducts();
+    loadAvailableCoupons();
   };
+
+  // Print Last Completed Sale Receipt (read-only; never prints unsaved cart)
+  const handlePrintLastReceipt = async () => {
+    if (loadingLastReceipt) return;
+    setLoadingLastReceipt(true);
+    try {
+      const res = await apiClient.get('/pos/receipt/latest');
+      if (res.data?.success && res.data.data) {
+        setLastCompletedSale(res.data.data);
+        setShowReceiptModal(true);
+        return;
+      }
+      setRegisterNotice('No completed sale receipt found for your register or store.');
+      setTimeout(() => setRegisterNotice(''), 5000);
+    } catch (err) {
+      if (lastCompletedSale) {
+        setShowReceiptModal(true);
+        return;
+      }
+      const msg =
+        err?.response?.data?.message ||
+        'No completed sale receipt found. Complete a sale before printing a receipt.';
+      setRegisterNotice(msg);
+      setTimeout(() => setRegisterNotice(''), 5000);
+    } finally {
+      setLoadingLastReceipt(false);
+    }
+  };
+
+  // Validate & apply coupon using backend calculation
+  const handleApplyCoupon = async (explicitCode) => {
+    const codeToApply = String(explicitCode !== undefined ? explicitCode : couponInput).trim().toUpperCase();
+    setCouponError('');
+    if (!codeToApply) {
+      setCouponError('Please enter or select a coupon code.');
+      return;
+    }
+    if (cart.length === 0 || getSubtotal() <= 0) {
+      setCouponError('Add products to the cart before applying a coupon.');
+      return;
+    }
+    if (couponApplying) return;
+    setCouponApplying(true);
+    try {
+      const res = await apiClient.post('/promotions/coupons/validate', {
+        code: codeToApply,
+        subtotal: getSubtotal(),
+      });
+      if (res.data?.success && res.data.data) {
+        applyCoupon(res.data.data);
+        setCouponInput(res.data.data.code);
+        setCouponError('');
+      }
+    } catch (err) {
+      const msg = err?.response?.data?.message || 'Invalid or ineligible coupon code.';
+      setCouponError(msg);
+    } finally {
+      setCouponApplying(false);
+    }
+  };
+
+  const handleRemoveCoupon = () => {
+    removeCoupon();
+    setCouponInput('');
+    setCouponError('');
+  };
+
+  // Quick Add Customer from POS Customer Assignment
+  const handleOpenAddCustomer = () => {
+    setCustomerForm({
+      name: '',
+      customerType: 'WALK_IN',
+      phone: '',
+      email: '',
+      address: '',
+    });
+    setCustomerFormError('');
+    setShowAddCustomerModal(true);
+  };
+
+  const handleCreateCustomer = async (e) => {
+    e.preventDefault();
+    if (customerSaving) return;
+    setCustomerFormError('');
+
+    const trimmedName = customerForm.name.trim();
+    const trimmedPhone = customerForm.phone.trim();
+    if (trimmedName.length < 2) {
+      setCustomerFormError('Customer name must be at least 2 characters.');
+      return;
+    }
+    if (!trimmedPhone) {
+      setCustomerFormError('Phone number is required.');
+      return;
+    }
+
+    setCustomerSaving(true);
+    try {
+      const res = await apiClient.post('/customers', {
+        name: trimmedName,
+        customerType: customerForm.customerType,
+        phone: trimmedPhone,
+        email: customerForm.email.trim() || undefined,
+        address: customerForm.address.trim() || undefined,
+      });
+
+      if (res.data?.success && res.data.data) {
+        const created = res.data.data;
+        await loadCustomers();
+        setCustomer({
+          id: created.id,
+          name: created.name,
+          phone: created.phone || '',
+          email: created.email || '',
+        });
+        setShowAddCustomerModal(false);
+        setRegisterNotice(`Customer "${created.name}" created and selected.`);
+        setTimeout(() => setRegisterNotice(''), 4000);
+      }
+    } catch (err) {
+      const msg =
+        err?.response?.data?.message ||
+        'Unable to create customer. Please verify the details and try again.';
+      setCustomerFormError(msg);
+    } finally {
+      setCustomerSaving(false);
+    }
+  };
+
+  const selectedCustomerOption = useMemo(() => {
+    if (!customer?.id) return WALK_IN_CUSTOMER;
+    const found = customerOptions.find((opt) => opt.value === customer.id);
+    return found || { value: customer.id, label: customer.name };
+  }, [customer, customerOptions]);
+
+  const registerBadgeLabel = useMemo(() => {
+    if (!activeRegisterSession) return 'Register Closed';
+    if (activeRegisterSession.registerNumber) {
+      return `REG: ${activeRegisterSession.registerNumber}`;
+    }
+    const sources = [
+      activeRegisterSession.terminalId,
+      activeRegisterSession.registerName,
+      activeRegisterSession.registerId,
+    ];
+    for (const src of sources) {
+      if (!src) continue;
+      const matches = String(src).match(/\d+/g);
+      if (matches && matches.length > 0) {
+        const numStr = matches[matches.length - 1];
+        return `REG: ${numStr.length === 1 ? numStr.padStart(2, '0') : numStr}`;
+      }
+    }
+    const fallback =
+      activeRegisterSession.registerReference ||
+      activeRegisterSession.terminalId ||
+      activeRegisterSession.registerName ||
+      'Active';
+    return /^REG:/i.test(fallback) ? fallback : `REG: ${fallback}`;
+  }, [activeRegisterSession]);
 
   // Compute accurate Sales Tax label matching actual cart tax rates
   const cartTaxLabel = useMemo(() => {
@@ -534,8 +786,15 @@ const Pos = () => {
                         <h4 className="fw-bold mb-0">Active Register Cart</h4>
                       </div>
                       <div className="d-flex align-items-center gap-2">
-                        <span className="badge badge-dark fs-11 fw-semibold">
-                          #TXN-{Date.now().toString().slice(-4)}
+                        <span
+                          className="badge badge-dark fs-11 fw-semibold"
+                          title={
+                            activeRegisterSession
+                              ? `${activeRegisterSession.registerName || 'Cash Register'} — Active Shift`
+                              : 'No active cash register shift open'
+                          }
+                        >
+                          {registerBadgeLabel}
                         </span>
                         <button
                           type="button"
@@ -557,17 +816,23 @@ const Pos = () => {
                             options={customerOptions}
                             classNamePrefix="react-select select"
                             placeholder="Select Customer"
-                            defaultValue={customerOptions[0]}
+                            value={selectedCustomerOption}
                             onChange={(opt) => {
-                              if (opt) setCustomer({ id: opt.value, name: opt.label });
+                              if (opt) {
+                                setCustomer({
+                                  id: opt.value,
+                                  name: opt.rawName || opt.label,
+                                  phone: opt.phone || '',
+                                  email: opt.email || '',
+                                });
+                              }
                             }}
                           />
                         </div>
                         <button
                           type="button"
                           className="btn btn-teal btn-icon fs-18 d-flex align-items-center justify-content-center"
-                          data-bs-toggle="modal"
-                          data-bs-target="#create"
+                          onClick={handleOpenAddCustomer}
                           title="Add New Customer"
                         >
                           <i className="ti ti-user-plus" />
@@ -672,6 +937,98 @@ const Pos = () => {
                         )}
                       </div>
 
+                      {/* Compact Coupon / Discount Section */}
+                      <div className="bg-light border rounded p-2 mt-3">
+                        <div className="d-flex align-items-center justify-content-between mb-1">
+                          <span className="fs-12 fw-bold text-muted text-uppercase">
+                            <i className="ti ti-ticket me-1 text-primary" />
+                            Coupon / Discount
+                          </span>
+                          {appliedCoupon && (
+                            <button
+                              type="button"
+                              className="btn btn-link text-danger fs-11 fw-semibold p-0 text-decoration-none"
+                              onClick={handleRemoveCoupon}
+                            >
+                              Remove
+                            </button>
+                          )}
+                        </div>
+                        {appliedCoupon ? (
+                          <div className="d-flex align-items-center justify-content-between bg-success-transparent border border-success rounded px-2 py-1">
+                            <div className="fs-12">
+                              <span className="fw-bold text-success">{appliedCoupon.code}</span>
+                              <span className="text-muted ms-1">
+                                ({appliedCoupon.type === 'FIXED'
+                                  ? formatCurrency(appliedCoupon.value, businessSettings?.currency, { minimumFractionDigits: 0, maximumFractionDigits: 2 })
+                                  : `${appliedCoupon.value}%`}{' '}
+                                off)
+                              </span>
+                            </div>
+                            <span className="fw-bold text-success fs-12">
+                              -{formatCurrency(appliedCoupon.discountAmount, businessSettings?.currency, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
+                            </span>
+                          </div>
+                        ) : (
+                          <>
+                            {availableCoupons.length > 0 && (
+                              <select
+                                className="form-select form-select-sm mb-2 fs-12"
+                                value=""
+                                disabled={cart.length === 0 || couponApplying}
+                                onChange={(e) => {
+                                  if (e.target.value) {
+                                    setCouponInput(e.target.value);
+                                    handleApplyCoupon(e.target.value);
+                                  }
+                                }}
+                              >
+                                <option value="">Select active coupon...</option>
+                                {availableCoupons.map((c) => (
+                                  <option key={c.id} value={c.code}>
+                                    {c.code} — {c.name} (
+                                    {c.type === 'FIXED'
+                                      ? `${formatCurrency(c.value, businessSettings?.currency, { minimumFractionDigits: 0, maximumFractionDigits: 2 })} off`
+                                      : `${c.value}% off`}
+                                    {c.minPurchase > 0 ? `, min ${c.minPurchase}` : ''})
+                                  </option>
+                                ))}
+                              </select>
+                            )}
+                            <div className="input-group input-group-sm">
+                              <input
+                                type="text"
+                                className="form-control text-uppercase fs-12"
+                                placeholder="Enter coupon code"
+                                value={couponInput}
+                                disabled={cart.length === 0 || couponApplying}
+                                onChange={(e) => {
+                                  setCouponInput(e.target.value.toUpperCase());
+                                  if (couponError) setCouponError('');
+                                }}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    handleApplyCoupon();
+                                  }
+                                }}
+                              />
+                              <button
+                                type="button"
+                                className="btn btn-dark fs-12 fw-semibold"
+                                disabled={cart.length === 0 || couponApplying || !couponInput.trim()}
+                                onClick={() => handleApplyCoupon()}
+                              >
+                                {couponApplying ? '...' : 'Apply'}
+                              </button>
+                            </div>
+                          </>
+                        )}
+                        {couponError && (
+                          <div className="text-danger fs-11 mt-1 fw-medium">{couponError}</div>
+                        )}
+                      </div>
+
                       {/* Payment Summary */}
                       <div className="order-total bg-white p-0 mt-3 pt-2 border-top">
                         <h6 className="fw-bold mb-2">Payment Summary</h6>
@@ -683,7 +1040,9 @@ const Pos = () => {
                             </tr>
                             {orderDiscount > 0 && (
                               <tr>
-                                <td className="text-danger fs-13 py-1">Discount</td>
+                                <td className="text-danger fs-13 py-1">
+                                  {appliedCoupon ? `Coupon (${appliedCoupon.code})` : 'Discount'}
+                                </td>
                                 <td className="text-danger fw-semibold text-end py-1">-{formatCurrency(orderDiscount, businessSettings?.currency, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}</td>
                               </tr>
                             )}
@@ -829,11 +1188,11 @@ const Pos = () => {
               <button
                 type="button"
                 className="btn btn-secondary d-inline-flex align-items-center justify-content-center"
-                onClick={() => setShowReceiptModal(true)}
-                disabled={!lastCompletedSale}
+                onClick={handlePrintLastReceipt}
+                disabled={loadingLastReceipt}
               >
                 <i className="ti ti-printer me-2" />
-                Print Last Receipt
+                {loadingLastReceipt ? 'Loading Receipt...' : 'Print Last Receipt'}
               </button>
               <button
                 type="button"
@@ -977,6 +1336,114 @@ const Pos = () => {
         isOpen={showExchangeModal}
         onClose={() => setShowExchangeModal(false)}
       />
+
+      {/* Quick Add Customer Modal (wired to POST /api/customers) */}
+      {showAddCustomerModal && (
+        <div className="modal fade show d-block" style={{ backgroundColor: "rgba(0,0,0,0.6)" }} tabIndex={-1}>
+          <div className="modal-dialog modal-dialog-centered">
+            <div className="modal-content">
+              <div className="modal-header border-bottom py-3">
+                <h5 className="modal-title fs-16 fw-bold">
+                  <i className="ti ti-user-plus me-2 text-teal" /> Add New Customer
+                </h5>
+                <button
+                  type="button"
+                  className="btn-close"
+                  onClick={() => setShowAddCustomerModal(false)}
+                  disabled={customerSaving}
+                />
+              </div>
+              <form onSubmit={handleCreateCustomer}>
+                <div className="modal-body p-4">
+                  {customerFormError && (
+                    <div className="alert alert-danger py-2 fs-13 mb-3">{customerFormError}</div>
+                  )}
+                  <div className="mb-3">
+                    <label className="form-label fw-semibold fs-13">
+                      Customer Name <span className="text-danger">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      className="form-control"
+                      placeholder="Full name"
+                      value={customerForm.name}
+                      onChange={(e) => setCustomerForm((f) => ({ ...f, name: e.target.value }))}
+                      required
+                    />
+                  </div>
+                  <div className="row g-3">
+                    <div className="col-md-6">
+                      <label className="form-label fw-semibold fs-13">
+                        Customer Type <span className="text-danger">*</span>
+                      </label>
+                      <select
+                        className="form-select"
+                        value={customerForm.customerType}
+                        onChange={(e) => setCustomerForm((f) => ({ ...f, customerType: e.target.value }))}
+                        required
+                      >
+                        <option value="WALK_IN">Walk-in Customer</option>
+                        <option value="WHOLESALE">Wholesale</option>
+                        <option value="SUPER_WHOLESALE">Super Wholesale</option>
+                      </select>
+                    </div>
+                    <div className="col-md-6">
+                      <label className="form-label fw-semibold fs-13">
+                        Phone <span className="text-danger">*</span>
+                      </label>
+                      <input
+                        type="text"
+                        className="form-control"
+                        placeholder="03001234567"
+                        value={customerForm.phone}
+                        onChange={(e) => setCustomerForm((f) => ({ ...f, phone: e.target.value }))}
+                        required
+                      />
+                    </div>
+                  </div>
+                  <div className="mb-3 mt-3">
+                    <label className="form-label fw-semibold fs-13">Email</label>
+                    <input
+                      type="email"
+                      className="form-control"
+                      placeholder="customer@example.com (optional)"
+                      value={customerForm.email}
+                      onChange={(e) => setCustomerForm((f) => ({ ...f, email: e.target.value }))}
+                    />
+                  </div>
+                  <div className="mb-0">
+                    <label className="form-label fw-semibold fs-13">Address</label>
+                    <input
+                      type="text"
+                      className="form-control"
+                      placeholder="Street / City (optional)"
+                      value={customerForm.address}
+                      onChange={(e) => setCustomerForm((f) => ({ ...f, address: e.target.value }))}
+                    />
+                  </div>
+                </div>
+                <div className="modal-footer border-top py-2">
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => setShowAddCustomerModal(false)}
+                    disabled={customerSaving}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    className="btn btn-primary btn-sm"
+                    disabled={customerSaving}
+                  >
+                    {customerSaving ? 'Saving...' : 'Create & Select Customer'}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Template Existing Native Modals (Tax, Shipping, Discount, Barcode modals) */}
       <PosModals />

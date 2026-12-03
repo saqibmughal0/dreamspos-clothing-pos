@@ -40,13 +40,13 @@ describe("EmailService — Brevo HTTPS API (Task 1 & Task 2)", () => {
 
     it("parses plain email 'noreply@mrbilal.com' with default sender name", () => {
       const parsed = parseSender("noreply@mrbilal.com");
-      expect(parsed.name).toBe("MR Bilal POS");
+      expect(parsed.name).toBe("M. BILAL POS");
       expect(parsed.email).toBe("noreply@mrbilal.com");
     });
 
     it("parses email wrapped in angle brackets '<noreply@mrbilal.com>'", () => {
       const parsed = parseSender("<noreply@mrbilal.com>");
-      expect(parsed.name).toBe("MR Bilal POS");
+      expect(parsed.name).toBe("M. BILAL POS");
       expect(parsed.email).toBe("noreply@mrbilal.com");
     });
   });
@@ -82,7 +82,7 @@ describe("EmailService — Brevo HTTPS API (Task 1 & Task 2)", () => {
       expect(headers["content-type"]).toBe("application/json");
 
       const body = JSON.parse(requestInit?.body as string);
-      expect(body.sender.name).toBe("MR Bilal POS");
+      expect(body.sender.name).toBe("M. BILAL POS");
       expect(body.sender.email).toBe("noreply@mrbilal.com");
       expect(body.to).toEqual([{ email: "customer@example.com", name: "Customer Name" }]);
       expect(body.subject).toBe("Welcome to MR Bilal POS");
@@ -114,9 +114,9 @@ describe("EmailService — Brevo HTTPS API (Task 1 & Task 2)", () => {
       expect(result).toBe(true);
       expect(capturedPayload.to[0].email).toBe("newuser@mrbilal.com");
       expect(capturedPayload.to[0].name).toBe("Bilal Ahmad");
-      expect(capturedPayload.subject).toBe("Verify Your MR Bilal Account");
+      expect(capturedPayload.subject).toBe("Verify Your M. BILAL Account");
       expect(capturedPayload.htmlContent).toContain("482910");
-      expect(capturedPayload.htmlContent).toContain("MR BILAL POS");
+      expect(capturedPayload.htmlContent).toContain("M. BILAL POS");
       expect(capturedPayload.textContent).toContain("482910");
       expect(capturedPayload.textContent).toContain("expires in 15 minutes");
     });
@@ -145,7 +145,7 @@ describe("EmailService — Brevo HTTPS API (Task 1 & Task 2)", () => {
       expect(result).toBe(true);
       expect(capturedPayload.to[0].email).toBe("owner@mrbilal.com");
       expect(capturedPayload.to[0].name).toBe("Store Owner");
-      expect(capturedPayload.subject).toBe("Reset Your MR Bilal Password");
+      expect(capturedPayload.subject).toBe("Reset Your M. BILAL Password");
       expect(capturedPayload.htmlContent).toContain("991234");
       expect(capturedPayload.textContent).toContain("991234");
       expect(capturedPayload.textContent).toContain("If you did not request this");
@@ -486,7 +486,7 @@ describe("EmailService — Brevo HTTPS API (Task 1 & Task 2)", () => {
       expect(capturedPayload.to[0].email).toBe("admin@mrbilal.com");
       expect(capturedPayload.subject).toContain("Password Was Changed");
       expect(capturedPayload.htmlContent).toContain("Saqib Mughal");
-      expect(capturedPayload.htmlContent).toContain("MR BILAL POS");
+      expect(capturedPayload.htmlContent).toContain("M. BILAL POS");
     });
   });
 

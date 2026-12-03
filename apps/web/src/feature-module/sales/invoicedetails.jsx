@@ -76,7 +76,7 @@ const Invoicedetails = () => {
   const showCompanyDetails = settings?.invoice?.showCompanyDetails ?? true;
   const rawTitle = safeTrim(settings?.shopName || settings?.brandName);
   const displayTitle =
-    rawTitle && !/dreams\s*apparel/i.test(rawTitle) ? rawTitle.toUpperCase() : "MR. BILAL";
+    rawTitle && !/dreams\s*apparel/i.test(rawTitle) ? rawTitle.toUpperCase() : "M. BILAL";
   const logoSrc = settings?.logo ? resolveMediaUrl(settings.logo) : "/assets/img/logo.png";
 
   const dueDays = Number(settings?.invoice?.dueDays ?? 0);
@@ -200,7 +200,7 @@ const Invoicedetails = () => {
                         <div className="mb-2">
                           <img
                             src={logoSrc}
-                            alt="MR. BILAL Logo"
+                            alt="M. BILAL Logo"
                             style={{ maxHeight: "54px", objectFit: "contain" }}
                             onError={(e) => {
                               e.currentTarget.style.display = "none";

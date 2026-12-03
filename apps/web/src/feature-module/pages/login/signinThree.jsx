@@ -31,7 +31,7 @@ const SigninThree = () => {
                         <div className="login-userheading">
                           <h3>Sign In</h3>
                           <h4>
-                            Access the MR Bilal panel using your email and
+                            Access the M. BILAL panel using your email and
                             passcode.
                           </h4>
                         </div>
@@ -125,7 +125,7 @@ const SigninThree = () => {
                   </form>
                 </div>
                 <div className="my-4 d-flex justify-content-center align-items-center copyright-text">
-                  <p>Copyright © 2025 MR Bilal</p>
+                  <p>Copyright © 2025 M. BILAL</p>
                 </div>
               </div>
             </div>

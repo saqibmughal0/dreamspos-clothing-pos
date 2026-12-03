@@ -78,7 +78,7 @@ const BestSeller = () => (
     mapRow={mapRow}
     showStoreFilter
     exportPrefix="MR_BILAL_Best_Seller_Report"
-    pdfTitle="MR BILAL — Best Seller Report"
+    pdfTitle="M. BILAL — Best Seller Report"
     summaryBuilder={(rows) => [
       { label: "Total Products Sold", value: rows.length },
       { label: "Total Units", value: rows.reduce((s, r) => s + Number(r.soldQty || 0), 0) },

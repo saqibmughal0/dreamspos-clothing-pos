@@ -167,7 +167,7 @@ const Signin = () => {
             <div className="login-side-img d-none d-lg-block">
               <img
                 src="/assets/img/authentication/Golden Mannequins in Embroidered Elegance.png"
-                alt="MR Bilal - Golden Mannequins in Embroidered Elegance"
+                alt="M. BILAL - Golden Mannequins in Embroidered Elegance"
               />
             </div>
           </div>

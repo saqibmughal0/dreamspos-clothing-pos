@@ -83,7 +83,7 @@ const PrintBarcode = () => {
       (p.barcode || "").toLowerCase().includes(searchQuery.toLowerCase())
   );
 
-  const activeStoreName = stores.find((s) => s.id === selectedStore)?.name || "MR Bilal POS";
+  const activeStoreName = stores.find((s) => s.id === selectedStore)?.name || "M. BILAL POS";
 
   return (
     <div className="page-wrapper notes-page-wrapper">
@@ -116,7 +116,7 @@ const PrintBarcode = () => {
               <div className="col-md-4">
                 <label className="form-label">Store</label>
                 <select className="form-select" value={selectedStore} onChange={(e) => setSelectedStore(e.target.value)}>
-                  {stores.length === 0 && <option value="">MR Bilal POS</option>}
+                  {stores.length === 0 && <option value="">M. BILAL POS</option>}
                   {stores.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
                 </select>
               </div>

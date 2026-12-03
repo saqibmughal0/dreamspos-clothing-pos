@@ -56,7 +56,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   onClose,
   onSuccess
 }) => {
-  const { cart, customer, orderDiscount, shippingFee, getGrandTotal, getSubtotal, getTotalTax, clearCart, setLastCompletedSale } = usePosStore();
+  const { cart, customer, orderDiscount, appliedCoupon, shippingFee, getGrandTotal, getSubtotal, getTotalTax, clearCart, setLastCompletedSale } = usePosStore();
   const grandTotal = getGrandTotal();
 
   const [paymentMode, setPaymentMode] = useState<"CASH" | "CARD" | "BANK_TRANSFER" | "SPLIT">("CASH");
@@ -157,7 +157,8 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
           discountAmount: i.discount,
           taxAmount: i.taxAmount
         })),
-        orderDiscount,
+        orderDiscount: appliedCoupon ? 0 : orderDiscount,
+        couponCode: appliedCoupon?.code || null,
         shippingFee,
         payments
       };

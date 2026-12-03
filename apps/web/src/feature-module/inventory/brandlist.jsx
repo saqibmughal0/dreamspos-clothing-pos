@@ -384,7 +384,7 @@ const BrandList = () => {
                   <input
                     type="text"
                     className="form-control"
-                    placeholder="e.g., MR Bilal Collection"
+                    placeholder="e.g., M. BILAL Collection"
                     value={formState.name}
                     onChange={(e) => setFormState({ ...formState, name: e.target.value })}
                     required
