@@ -496,6 +496,34 @@ export class UserService {
     return deletedSet;
   }
 
+  private buildArchivedEmail(userId: string): string {
+    const shortId =
+      String(userId || "user")
+        .replace(/[^a-zA-Z0-9]/g, "")
+        .slice(0, 12) || "user";
+    const nonce = crypto.randomBytes(4).toString("hex");
+    // Guaranteed <= 191 chars, globally unique, and non-routable (RFC 2606 .invalid TLD)
+    return `deleted+${shortId}+${Date.now()}+${nonce}@deleted.invalid`;
+  }
+
+  private async isConfirmedDeletedUser(userId: string, tx: any = prisma): Promise<boolean> {
+    if (!userId || !tx?.auditLog?.findFirst) return false;
+    try {
+      const latestLifecycleLog = await tx.auditLog.findFirst({
+        where: {
+          entityType: "USER",
+          entityId: userId,
+          action: { in: ["USER_DELETED", "USER_UPDATED", "USER_RESTORED"] },
+        },
+        orderBy: { createdAt: "desc" },
+        select: { action: true },
+      });
+      return latestLifecycleLog?.action === "USER_DELETED";
+    } catch {
+      return false;
+    }
+  }
+
   private async countActiveSuperAdmins(companyId: string): Promise<number> {
     const activeUsers = await prisma.user.findMany({
       where: { companyId, isActive: true },
@@ -645,9 +673,21 @@ export class UserService {
       throw new BadRequestError("Profile Photo (Avatar) is required for new user creation.");
     }
 
-    const existingEmail = await prisma.user.findUnique({ where: { email } });
+    const existingEmail = await prisma.user.findUnique({
+      where: { email },
+      select: { id: true, email: true, isActive: true },
+    });
+    let legacyDeletedUserToArchive: { id: string; email: string } | null = null;
     if (existingEmail) {
-      throw new AppError(409, "An account with this email address already exists.");
+      const canReleaseLegacyEmail =
+        !isPrimarySuperAdminEmail(existingEmail.email) &&
+        existingEmail.isActive === false &&
+        (await this.isConfirmedDeletedUser(existingEmail.id));
+
+      if (!canReleaseLegacyEmail) {
+        throw new AppError(409, "An account with this email address already exists.");
+      }
+      legacyDeletedUserToArchive = { id: existingEmail.id, email: existingEmail.email };
     }
 
     let roleRecord = await prisma.role.findUnique({ where: { name: requestedRole } });
@@ -684,52 +724,96 @@ export class UserService {
 
     const passwordHash = await bcrypt.hash(password, 10);
 
-    const created = await prisma.user.create({
-      data: {
-        id: tempUserId,
-        companyId,
-        storeId,
-        roleId: roleRecord.id,
-        name,
-        email,
-        phone,
-        avatar: storedAvatar.url,
-        passwordHash,
-        emailVerified: true,
-        isActive: true,
-      },
-      include: {
-        role: { select: { id: true, name: true } },
-        store: { select: { id: true, name: true } },
-      },
-    });
+    const createWithTx = async (tx: any) => {
+      if (legacyDeletedUserToArchive) {
+        const archivedEmail = this.buildArchivedEmail(legacyDeletedUserToArchive.id);
+        await tx.user.update({
+          where: { id: legacyDeletedUserToArchive.id },
+          data: {
+            isActive: false,
+            email: archivedEmail,
+            googleId: null,
+            pendingEmail: null,
+            verificationTokenHash: null,
+            verificationTokenExpires: null,
+            resetPasswordTokenHash: null,
+            resetPasswordExpires: null,
+          },
+        });
+        await tx.refreshToken.deleteMany({
+          where: { userId: legacyDeletedUserToArchive.id },
+        });
+        await tx.auditLog.create({
+          data: {
+            userId: actorId,
+            action: "USER_EMAIL_RELEASED",
+            entityType: "USER",
+            entityId: legacyDeletedUserToArchive.id,
+            oldValues: JSON.stringify({ originalEmail: legacyDeletedUserToArchive.email }),
+            newValues: JSON.stringify({
+              archivedEmail,
+              reason: "LEGACY_SOFT_DELETED_EMAIL_REUSE",
+              preservedHistory: true,
+            }),
+          },
+        });
+      }
 
-    // Persist description & audit log safely (never logging passwords)
-    await prisma.auditLog.create({
-      data: {
-        userId: actorId,
-        action: "USER_DESCRIPTION_SET",
-        entityType: "USER_PROFILE_META",
-        entityId: created.id,
-        newValues: JSON.stringify({ description }),
-      },
-    });
-
-    await prisma.auditLog.create({
-      data: {
-        userId: actorId,
-        action: "USER_CREATED",
-        entityType: "USER",
-        entityId: created.id,
-        newValues: JSON.stringify({
-          name: created.name,
-          email: created.email,
-          phone: created.phone,
-          role: requestedRole,
+      const createdUser = await tx.user.create({
+        data: {
+          id: tempUserId,
+          companyId,
+          storeId,
+          roleId: roleRecord.id,
+          name,
+          email,
+          phone,
+          avatar: storedAvatar.url,
+          passwordHash,
+          emailVerified: true,
           isActive: true,
-        }),
-      },
-    });
+        },
+        include: {
+          role: { select: { id: true, name: true } },
+          store: { select: { id: true, name: true } },
+        },
+      });
+
+      // Persist description & audit log safely (never logging passwords)
+      await tx.auditLog.create({
+        data: {
+          userId: actorId,
+          action: "USER_DESCRIPTION_SET",
+          entityType: "USER_PROFILE_META",
+          entityId: createdUser.id,
+          newValues: JSON.stringify({ description }),
+        },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          userId: actorId,
+          action: "USER_CREATED",
+          entityType: "USER",
+          entityId: createdUser.id,
+          newValues: JSON.stringify({
+            name: createdUser.name,
+            email: createdUser.email,
+            phone: createdUser.phone,
+            role: requestedRole,
+            isActive: true,
+          }),
+        },
+      });
+
+      return createdUser;
+    };
+
+    const created = await prisma.$transaction(async (tx) => createWithTx(tx));
+
+    if (legacyDeletedUserToArchive) {
+      markUserDeactivated(legacyDeletedUserToArchive.id);
+    }
 
     return this.formatManagedUser(created, description);
   }
@@ -819,6 +903,14 @@ export class UserService {
           if (count <= 1) {
             throw new BadRequestError("Cannot deactivate the last active Super Admin.");
           }
+        }
+      }
+      if (nextActive && target.isActive === false) {
+        const isDeleted = await this.isConfirmedDeletedUser(target.id);
+        if (isDeleted) {
+          throw new BadRequestError(
+            "Deleted user accounts cannot be reactivated. Please create a new user account."
+          );
         }
       }
       updateData.isActive = nextActive;
@@ -925,31 +1017,56 @@ export class UserService {
       }
     }
 
-    await prisma.user.update({
-      where: { id: target.id },
-      data: { isActive: false },
+    const archivedEmail = this.buildArchivedEmail(target.id);
+
+    await prisma.$transaction(async (tx) => {
+      await tx.user.update({
+        where: { id: target.id },
+        data: {
+          isActive: false,
+          email: archivedEmail,
+          googleId: null,
+          pendingEmail: null,
+          verificationTokenHash: null,
+          verificationTokenExpires: null,
+          resetPasswordTokenHash: null,
+          resetPasswordExpires: null,
+        },
+      });
+
+      await tx.refreshToken.deleteMany({ where: { userId: target.id } });
+
+      await tx.auditLog.create({
+        data: {
+          userId: actorId,
+          action: "USER_DELETED",
+          entityType: "USER",
+          entityId: target.id,
+          oldValues: JSON.stringify({
+            originalEmail: target.email,
+            isActive: target.isActive,
+            role: effectiveRole,
+          }),
+          newValues: JSON.stringify({
+            archivedEmail,
+            isActive: false,
+            softDeleted: true,
+            emailReleased: true,
+            preservedHistory: true,
+          }),
+        },
+      });
     });
 
-    await prisma.refreshToken.deleteMany({ where: { userId: target.id } });
     markUserDeactivated(target.id);
-
-    await prisma.auditLog.create({
-      data: {
-        userId: actorId,
-        action: "USER_DELETED",
-        entityType: "USER",
-        entityId: target.id,
-        oldValues: JSON.stringify({ isActive: target.isActive, role: effectiveRole }),
-        newValues: JSON.stringify({ isActive: false, softDeleted: true, preservedHistory: true }),
-      },
-    });
 
     return {
       id: target.id,
       email: target.email,
       isActive: false,
       softDeleted: true,
-      message: "User removed from active list and sessions revoked. Historical records preserved.",
+      emailReleased: true,
+      message: "User removed from active list, email released, and sessions revoked. Historical records preserved.",
     };
   }
 
@@ -1060,7 +1177,7 @@ export class UserService {
           id: log.id,
           userId: log.entityId,
           userName: u?.name || parsed.userName || "Unknown",
-          userEmail: u?.email || parsed.userEmail || "—",
+          userEmail: parsed.userEmail || u?.email || "—",
           userAvatar: u?.avatar || null,
           userRole: u ? resolveEffectiveRole(u.email, u.role.name as UserRole) : parsed.userRole || "—",
           reason: parsed.reason || "—",

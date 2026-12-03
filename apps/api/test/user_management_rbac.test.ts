@@ -165,8 +165,12 @@ describe("User Management & Role-Based Access Control (SUPER_ADMIN, ADMIN, CASHI
     });
     expect(resNoAvatar.status).toBe(400);
 
-    // Reject duplicate email
-    vi.spyOn(prisma.user, "findUnique").mockResolvedValueOnce({ id: "existing-id" } as any);
+    // Reject duplicate email (active user)
+    vi.spyOn(prisma.user, "findUnique").mockResolvedValueOnce({
+      id: "existing-id",
+      email: "cashier@mrbilal.local",
+      isActive: true,
+    } as any);
     const resDup = await runRouter(userRouter, "POST", "/", {
       headers: { authorization: `Bearer ${ownerToken}` },
       file: fakePng,
@@ -182,6 +186,7 @@ describe("User Management & Role-Based Access Control (SUPER_ADMIN, ADMIN, CASHI
     expect(resDup.status).toBe(409);
 
     // Succeed creating CASHIER with normalized PK phone and persisted avatar
+    vi.spyOn(prisma, "$transaction").mockImplementationOnce(async (fn: any) => fn(prisma));
     vi.spyOn(prisma.user, "findUnique").mockResolvedValueOnce(null);
     vi.spyOn(prisma.role, "findUnique").mockResolvedValueOnce({ id: "r-cashier", name: "CASHIER" } as any);
     vi.spyOn(prisma.store, "findFirst").mockResolvedValueOnce({ id: "s1", name: "Flagship Retail Store" } as any);
@@ -242,22 +247,33 @@ describe("User Management & Role-Based Access Control (SUPER_ADMIN, ADMIN, CASHI
     });
     expect(resProtect.status).toBe(403);
 
-    // Deactivate cashier -> revokes refresh tokens & blocks subsequent JWT use
+    // Deactivate cashier -> atomically archives email, clears OAuth/reset tokens, revokes refresh tokens & blocks subsequent JWT use
+    vi.spyOn(prisma, "$transaction").mockImplementationOnce(async (fn: any) => fn(prisma));
     vi.spyOn(prisma.user, "findFirst").mockResolvedValueOnce({
       id: cashierId,
       email: "cashier@mrbilal.local",
       isActive: true,
       role: { name: "CASHIER" },
     } as any);
-    vi.spyOn(prisma.user, "update").mockResolvedValueOnce({ id: cashierId, isActive: false } as any);
+    const updSpy = vi.spyOn(prisma.user, "update").mockResolvedValueOnce({ id: cashierId, isActive: false } as any);
     const revSpy = vi.spyOn(prisma.refreshToken, "deleteMany").mockResolvedValueOnce({ count: 1 } as any);
-    vi.spyOn(prisma.auditLog, "create").mockResolvedValueOnce({ id: "a2" } as any);
+    const auditSpy = vi.spyOn(prisma.auditLog, "create").mockResolvedValueOnce({ id: "a2" } as any);
 
     const resDeact = await runRouter(userRouter, "DELETE", `/${cashierId}`, {
       headers: { authorization: `Bearer ${ownerToken}` },
     });
     expect(resDeact.status).toBe(200);
+    expect(resDeact.body.data.emailReleased).toBe(true);
     expect(revSpy).toHaveBeenCalledWith({ where: { userId: cashierId } });
+    const updateArg = updSpy.mock.calls[0][0] as any;
+    expect(updateArg.data.isActive).toBe(false);
+    expect(updateArg.data.email).toMatch(/^deleted\+.+@deleted\.invalid$/);
+    expect(updateArg.data.email.length).toBeLessThanOrEqual(191);
+    expect(updateArg.data.googleId).toBeNull();
+    expect(updateArg.data.pendingEmail).toBeNull();
+    expect(updateArg.data.verificationTokenHash).toBeNull();
+    expect(updateArg.data.resetPasswordTokenHash).toBeNull();
+    expect(JSON.stringify(auditSpy.mock.calls[0][0])).toContain("cashier@mrbilal.local");
 
     // Deactivated cashier's existing JWT is immediately rejected with 401
     const resStaleJwt = await runRouter(userRouter, "GET", "/me", {
@@ -359,5 +375,119 @@ describe("User Management & Role-Based Access Control (SUPER_ADMIN, ADMIN, CASHI
       "hmsaqibmughal@gmail.com",
       "muhammadtalha860@gmail.com",
     ]);
+  });
+
+  it("7. Email held by a merely inactive/suspended user (no USER_DELETED audit log) is NOT released and returns 409", async () => {
+    const fakePng = {
+      buffer: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]),
+      originalname: "pic.png",
+    };
+
+    vi.spyOn(prisma.user, "findUnique").mockResolvedValueOnce({
+      id: "suspended-user-id",
+      email: "suspended@mrbilal.local",
+      isActive: false,
+    } as any);
+    vi.spyOn(prisma.auditLog, "findFirst").mockResolvedValueOnce({
+      action: "USER_UPDATED",
+    } as any);
+
+    const res = await runRouter(userRouter, "POST", "/", {
+      headers: { authorization: `Bearer ${ownerToken}` },
+      file: fakePng,
+      body: {
+        name: "Reuse Attempt",
+        phone: "03001234567",
+        email: "suspended@mrbilal.local",
+        role: "CASHIER",
+        password: "Password123!",
+        description: "Should be blocked for suspended user",
+      },
+    });
+    expect(res.status).toBe(409);
+  });
+
+  it("8. Email held by a legacy confirmed soft-deleted user (USER_DELETED audit log) is atomically archived and reused", async () => {
+    const fakePng = {
+      buffer: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]),
+      originalname: "pic.png",
+    };
+    const legacyDeletedId = "legacy-deleted-user-1";
+
+    vi.spyOn(prisma.user, "findUnique").mockResolvedValueOnce({
+      id: legacyDeletedId,
+      email: "reused.staff@mrbilal.local",
+      isActive: false,
+    } as any);
+    vi.spyOn(prisma.auditLog, "findFirst").mockResolvedValueOnce({
+      action: "USER_DELETED",
+    } as any);
+    vi.spyOn(prisma.role, "findUnique").mockResolvedValueOnce({ id: "r-cashier", name: "CASHIER" } as any);
+    vi.spyOn(prisma.store, "findFirst").mockResolvedValueOnce({ id: "s1", name: "Flagship Retail Store" } as any);
+    vi.spyOn(storageService, "saveAvatar").mockResolvedValueOnce({
+      url: "/uploads/avatars/avatar-reused.png",
+      provider: "local",
+    });
+    vi.spyOn(prisma, "$transaction").mockImplementationOnce(async (fn: any) => fn(prisma));
+    const archiveSpy = vi.spyOn(prisma.user, "update").mockResolvedValueOnce({ id: legacyDeletedId } as any);
+    const revokeSpy = vi.spyOn(prisma.refreshToken, "deleteMany").mockResolvedValueOnce({ count: 0 } as any);
+    vi.spyOn(prisma.user, "create").mockResolvedValueOnce({
+      id: "brand-new-user-id",
+      name: "New Staff",
+      email: "reused.staff@mrbilal.local",
+      phone: "+923001234567",
+      avatar: "/uploads/avatars/avatar-reused.png",
+      isActive: true,
+      emailVerified: true,
+      storeId: "s1",
+      store: { id: "s1", name: "Flagship Retail Store" },
+      role: { id: "r-cashier", name: "CASHIER" },
+      createdAt: new Date(),
+    } as any);
+    const auditSpy = vi.spyOn(prisma.auditLog, "create").mockResolvedValue({ id: "a-tx" } as any);
+
+    const res = await runRouter(userRouter, "POST", "/", {
+      headers: { authorization: `Bearer ${ownerToken}` },
+      file: fakePng,
+      body: {
+        name: "New Staff",
+        phone: "03001234567",
+        email: "reused.staff@mrbilal.local",
+        role: "CASHIER",
+        password: "Password123!",
+        description: "Rehired cashier with reused email",
+      },
+    });
+
+    expect(res.status).toBe(201);
+    expect(res.body.data.email).toBe("reused.staff@mrbilal.local");
+    expect(archiveSpy).toHaveBeenCalledTimes(1);
+    const archiveData = (archiveSpy.mock.calls[0][0] as any).data;
+    expect(archiveData.email).toMatch(/^deleted\+.+@deleted\.invalid$/);
+    expect(archiveData.googleId).toBeNull();
+    expect(archiveData.resetPasswordTokenHash).toBeNull();
+    expect(revokeSpy).toHaveBeenCalledWith({ where: { userId: legacyDeletedId } });
+    expect(auditSpy.mock.calls.some((c: any) => c[0]?.data?.action === "USER_EMAIL_RELEASED")).toBe(true);
+  });
+
+  it("9. Confirmed soft-deleted accounts cannot be reactivated via PUT /users/:id", async () => {
+    const deletedId = "deleted-user-no-reactivate";
+    vi.spyOn(prisma.user, "findFirst").mockResolvedValueOnce({
+      id: deletedId,
+      email: "deleted+abc+123+deadbeef@deleted.invalid",
+      isActive: false,
+      role: { id: "r-cashier", name: "CASHIER" },
+      store: { id: "s1", name: "Flagship Retail Store" },
+    } as any);
+    vi.spyOn(prisma.auditLog, "findFirst").mockResolvedValueOnce({
+      action: "USER_DELETED",
+    } as any);
+
+    const res = await runRouter(userRouter, "PUT", `/${deletedId}`, {
+      headers: { authorization: `Bearer ${ownerToken}` },
+      body: { isActive: true },
+    });
+    expect(res.status).toBe(400);
+    expect(res.body.message).toMatch(/Deleted user accounts cannot be reactivated/i);
   });
 });
