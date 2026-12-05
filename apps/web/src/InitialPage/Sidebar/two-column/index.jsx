@@ -173,11 +173,6 @@ const TwoColumnSidebar = () => {
                                             </Link>
                                         </li>
                                         <li>
-                                            <Link to={route.expiredproduct}>
-                                                <span>Expired Products</span>
-                                            </Link>
-                                        </li>
-                                        <li>
                                             <Link to={route.lowstock}>
                                                 <span>Low Stocks</span>
                                             </Link>
@@ -188,11 +183,6 @@ const TwoColumnSidebar = () => {
                                             </Link>
                                         </li>
                                         <li>
-                                            <Link to={route.subcategories}>
-                                                <span>Sub Category</span>
-                                            </Link>
-                                        </li>
-                                        <li>
                                             <Link to={route.brandlist}>
                                                 <span>Brands</span>
                                             </Link>
@@ -200,11 +190,6 @@ const TwoColumnSidebar = () => {
                                         <li>
                                             <Link to={route.units}>
                                                 <span>Units</span>
-                                            </Link>
-                                        </li>
-                                        <li>
-                                            <Link to={route.variantattributes}>
-                                                <span>Variant Attributes</span>
                                             </Link>
                                         </li>
                                         <li>
@@ -253,9 +238,6 @@ const TwoColumnSidebar = () => {
                                             </Link>
                                             <ul>
                                                 <li>
-                                                    <Link to={route.onlineorder}>Online Orders</Link>
-                                                </li>
-                                                <li>
                                                     <Link to={route.posorder}>POS Orders</Link>
                                                 </li>
                                             </ul>
@@ -286,30 +268,6 @@ const TwoColumnSidebar = () => {
                                     <ul>
                                         <li className="menu-title">
                                             <span>FINANCE &amp; ACCOUNTS</span>
-                                        </li>
-                                        <li>
-                                            <Link to={route.coupons}>
-                                                <span>Coupons</span>
-                                            </Link>
-                                        </li>
-                                        <li>
-                                            <Link to={route.GiftCard}>
-                                                <span>Gift Cards</span>
-                                            </Link>
-                                        </li>
-                                        <li className="submenu">
-                                            <Link to="#">
-                                                <span>Discount</span>
-                                                <span className="menu-arrow" />
-                                            </Link>
-                                            <ul>
-                                                <li>
-                                                    <Link to={route.discountPlan}>Discount Plan</Link>
-                                                </li>
-                                                <li>
-                                                    <Link to={route.discount}>Discount</Link>
-                                                </li>
-                                            </ul>
                                         </li>
                                         <li>
                                             <Link to={route.purchaselist}>
@@ -649,16 +607,10 @@ const TwoColumnSidebar = () => {
                                             </Link>
                                             <ul>
                                                 <li>
-                                                    <Link to={route.generalsettings}>Profile</Link>
-                                                </li>
-                                                <li>
                                                     <Link to={route.securitysettings}>Security</Link>
                                                 </li>
                                                 <li>
                                                     <Link to={route.notification}>Notifications</Link>
-                                                </li>
-                                                <li>
-                                                    <Link to={route.connectedapps}>Connected Apps</Link>
                                                 </li>
                                             </ul>
                                         </li>
@@ -668,9 +620,6 @@ const TwoColumnSidebar = () => {
                                                 <span className="menu-arrow" />
                                             </Link>
                                             <ul>
-                                                <li>
-                                                    <Link to={route.systemsettings}>System Settings</Link>
-                                                </li>
                                                 <li>
                                                     <Link to={route.companysettings}>Company Settings </Link>
                                                 </li>
@@ -682,17 +631,6 @@ const TwoColumnSidebar = () => {
                                                 </li>
                                                 <li>
                                                     <Link to={route.preference}>Preference</Link>
-                                                </li>
-                                                <li>
-                                                    <Link to={route.appearance}>Appearance</Link>
-                                                </li>
-                                                <li>
-                                                    <Link to={route.socialauthendication}>
-                                                        Social Authentication
-                                                    </Link>
-                                                </li>
-                                                <li>
-                                                    <Link to={route.languagesettings}>Language</Link>
                                                 </li>
                                             </ul>
                                         </li>

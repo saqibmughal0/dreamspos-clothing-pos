@@ -135,7 +135,7 @@ const ReportPage = ({
     exportPrefix || `MR_BILAL_${title.replace(/[^a-zA-Z0-9]+/g, "_").replace(/^_|_$/g, "")}`;
   const resolvedPdfTitle = pdfTitle || `M. BILAL — ${title}`;
 
-  const handlePdfExport = () => {
+  const handlePdfExport = async () => {
     if (exporting) return;
     if (filtered.length === 0) {
       setNotice({ type: "warning", msg: `No records available to export for ${title}.` });
@@ -143,7 +143,7 @@ const ReportPage = ({
     }
     setExporting(true);
     try {
-      exportGenericReportToPdf({
+      await exportGenericReportToPdf({
         reportTitle: resolvedPdfTitle,
         rows: filtered,
         columns,

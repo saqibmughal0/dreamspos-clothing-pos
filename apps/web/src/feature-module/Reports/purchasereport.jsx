@@ -217,11 +217,11 @@ const PurchaseReport = () => {
     });
   };
 
-  const handlePdfExport = () => {
+  const handlePdfExport = async () => {
     if (exporting) return;
     setExporting(true);
     try {
-      exportPurchaseReportToPdf(data, summary, appliedFilters);
+      await exportPurchaseReportToPdf(data, summary, appliedFilters);
       setNotice({
         type: "success",
         msg: `Downloaded Purchase Report PDF (${data.length} product rows).`,

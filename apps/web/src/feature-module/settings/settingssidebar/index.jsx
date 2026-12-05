@@ -7,8 +7,16 @@ const SettingsSideBar = (props) => {
   const route = all_routes;
   const location = useLocation();
 
-  const [isGeneralSettingsOpen, setIsGeneralSettingsOpen] = useState(false);
-  const [isWebsiteSettingsOpen, setIsWebsiteSettingsOpen] = useState(false);
+  const [isGeneralSettingsOpen, setIsGeneralSettingsOpen] = useState(
+    location.pathname === route.securitysettings ||
+      location.pathname === route.notification
+  );
+  const [isWebsiteSettingsOpen, setIsWebsiteSettingsOpen] = useState(
+    location.pathname === route.companysettings ||
+      location.pathname === route.localizationsettings ||
+      location.pathname === route.prefixes ||
+      location.pathname === route.preference
+  );
 
 
   const toggleGeneralSettings = () => {
@@ -75,7 +83,7 @@ const SettingsSideBar = (props) => {
                 <li className="submenu-open">
                   <ul>
                     <li className="submenu">
-                      <Link to="#" onClick={toggleGeneralSettings} className={location.pathname === route.generalsettings || location.pathname === route.securitysettings || location.pathname === route.notification || location.pathname == route.connectedapps ? 'active subdrop' : ''}>
+                      <Link to="#" onClick={toggleGeneralSettings} className={location.pathname === route.securitysettings || location.pathname === route.notification ? 'active subdrop' : ''}>
                         <i className="ti ti-settings fs-18"></i>
                         <span className="fs-14 fw-medium ms-2">General Settings</span>
                         <span className="menu-arrow" />
@@ -85,18 +93,6 @@ const SettingsSideBar = (props) => {
                           display: isGeneralSettingsOpen ? "block" : "none",
                         }}
                       >
-                        <li>
-                          <Link
-                            to={route.generalsettings}
-                            className={
-                              location.pathname === route.generalsettings
-                                ? "active"
-                                : ""
-                            }
-                          >
-                            Profile
-                          </Link>
-                        </li>
                         <li>
                           <Link
                             to={route.securitysettings}
@@ -121,22 +117,10 @@ const SettingsSideBar = (props) => {
                             Notifications
                           </Link>
                         </li>
-                        <li>
-                          <Link
-                            to={route.connectedapps}
-                            className={
-                              location.pathname === route.connectedapps
-                                ? "active"
-                                : ""
-                            }
-                          >
-                            Connected Apps
-                          </Link>
-                        </li>
                       </ul>
                     </li>
                     <li className="submenu">
-                      <Link to="#" onClick={toggleWebsiteSettings} className={location.pathname === route.systemsettings || location.pathname === route.companysettings || location.pathname === route.localizationsettings || location.pathname == route.prefixes || location.pathname == route.preference || location.pathname == route.appearance || location.pathname == route.socialauthendication || location.pathname == route.languagesettings ? 'active subdrop' : ''}>
+                      <Link to="#" onClick={toggleWebsiteSettings} className={location.pathname === route.companysettings || location.pathname === route.localizationsettings || location.pathname == route.prefixes || location.pathname == route.preference ? 'active subdrop' : ''}>
                         <i className="ti ti-world fs-18"></i>
                         <span className="fs-14 fw-medium ms-2">Website Settings</span>
                         <span className="menu-arrow" />
@@ -146,18 +130,6 @@ const SettingsSideBar = (props) => {
                           display: isWebsiteSettingsOpen ? "block" : "none",
                         }}
                       >
-                        <li>
-                          <Link
-                            to={route.systemsettings}
-                            className={
-                              location.pathname === route.systemsettings
-                                ? "active"
-                                : ""
-                            }
-                          >
-                            System Settings
-                          </Link>
-                        </li>
                         <li>
                           <Link
                             to={route.companysettings}
@@ -204,42 +176,6 @@ const SettingsSideBar = (props) => {
                             }
                           >
                             Preference
-                          </Link>
-                        </li>
-                        <li>
-                          <Link
-                            to={route.appearance}
-                            className={
-                              location.pathname === route.appearance
-                                ? "active"
-                                : ""
-                            }
-                          >
-                            Appearance
-                          </Link>
-                        </li>
-                        <li>
-                          <Link
-                            to={route.socialauthendication}
-                            className={
-                              location.pathname === route.socialauthendication
-                                ? "active"
-                                : ""
-                            }
-                          >
-                            Social Authentication
-                          </Link>
-                        </li>
-                        <li>
-                          <Link
-                            to={route.languagesettings}
-                            className={
-                              location.pathname === route.languagesettings
-                                ? "active"
-                                : ""
-                            }
-                          >
-                            Language
                           </Link>
                         </li>
                       </ul>

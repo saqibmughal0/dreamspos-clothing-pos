@@ -189,9 +189,11 @@ describe("Quotation List Operations — API, Search, Company Isolation & Convert
   });
 
   it("6. Add Quotation creates a PENDING quotation with calculated totals", async () => {
+    vi.spyOn(prisma.product, "findMany").mockResolvedValue([{ id: "prod-1" }] as any);
+    vi.spyOn(prisma.quotation, "findFirst").mockResolvedValue(null);
     const createSpy = vi.spyOn(prisma.quotation, "create").mockResolvedValue({
       id: qtId1,
-      quotationNumber: "QT-999999",
+      quotationNumber: "QT-20261205-0001",
       subtotal: 2000,
       totalAmount: 2000,
       status: "PENDING",
@@ -244,5 +246,188 @@ describe("Quotation List Operations — API, Search, Company Isolation & Convert
     expect(res.status).toBe(500);
     expect(res.body.message).toContain("already converted");
     expect(saleCreateMock).not.toHaveBeenCalled();
+  });
+
+  it("8. Creates a multi-article quotation (4 articles), recalculates totals on backend without double-discounting, and never touches stock or sales", async () => {
+    vi.spyOn(prisma.product, "findMany").mockResolvedValue([
+      { id: "p-1" },
+      { id: "p-2" },
+      { id: "p-3" },
+      { id: "p-4" },
+    ] as any);
+    vi.spyOn(prisma.customer, "findFirst").mockResolvedValue({ id: "cust-sw" } as any);
+    vi.spyOn(prisma.quotation, "findFirst").mockResolvedValue(null);
+    const saleCreateSpy = vi.spyOn(prisma.sale, "create");
+    const createSpy = vi.spyOn(prisma.quotation, "create").mockImplementation(async (args: any) => ({
+      id: qtId1,
+      ...args.data,
+      items: args.data.items.create,
+    }));
+
+    const res = await runRouter(saleRouter, "POST", "/quotations", {
+      headers: { authorization: `Bearer ${adminTokenA}` },
+      body: {
+        customerId: "cust-sw",
+        discountAmount: 1000,
+        taxAmount: 500,
+        validUntil: "2026-12-20",
+        notes: "Wholesale bulk quote",
+        // Spoofed totalAmount should be ignored by backend
+        totalAmount: 1,
+        items: [
+          { productId: "p-1", quantity: 5, unitPrice: 2500, discountAmount: 500 }, // net 12000
+          { productId: "p-2", quantity: 3, unitPrice: 3000, discountAmount: 0 }, // net 9000
+          { productId: "p-3", quantity: 10, unitPrice: 1800, discountAmount: 0 }, // net 18000
+          { productId: "p-4", quantity: 2, unitPrice: 4000, discountAmount: 0 }, // net 8000
+        ],
+      },
+    });
+
+    expect(res.status).toBe(201);
+    expect(saleCreateSpy).not.toHaveBeenCalled();
+    expect(createSpy).toHaveBeenCalledTimes(1);
+    const createdData = createSpy.mock.calls[0][0].data as any;
+    expect(createdData.quotationNumber).toMatch(/^QT-\d{8}-0001$/);
+    expect(createdData.subtotal).toBe(47000); // 47500 gross - 500 item disc
+    expect(createdData.discountAmount).toBe(1000);
+    expect(createdData.taxAmount).toBe(500);
+    expect(createdData.totalAmount).toBe(46500); // 47000 - 1000 + 500
+    expect(createdData.items.create).toHaveLength(4);
+  });
+
+  it("9. Retries quotation number generation safely on P2002 concurrent collision", async () => {
+    vi.spyOn(prisma.product, "findMany").mockResolvedValue([{ id: "p-1" }] as any);
+    vi.spyOn(prisma.quotation, "findFirst").mockResolvedValue(null);
+
+    let attempts = 0;
+    const createSpy = vi.spyOn(prisma.quotation, "create").mockImplementation(async (args: any) => {
+      attempts++;
+      if (attempts === 1) {
+        const err: any = new Error("Unique constraint failed");
+        err.code = "P2002";
+        throw err;
+      }
+      return { id: qtId1, ...args.data, items: args.data.items.create };
+    });
+
+    const res = await runRouter(saleRouter, "POST", "/quotations", {
+      headers: { authorization: `Bearer ${adminTokenA}` },
+      body: {
+        items: [{ productId: "p-1", quantity: 2, unitPrice: 1500 }],
+      },
+    });
+
+    expect(res.status).toBe(201);
+    expect(createSpy).toHaveBeenCalledTimes(2);
+    expect(res.body.data.quotationNumber).toMatch(/^QT-\d{8}-0002$/);
+  });
+
+  it("10. Edits a pending quotation atomically, preserves original quotationNumber, and blocks editing CONVERTED quotations", async () => {
+    vi.spyOn(prisma.quotation, "findFirst").mockResolvedValueOnce({
+      id: qtId1,
+      companyId: companyA,
+      quotationNumber: "QT-20261205-0001",
+      status: "PENDING",
+      convertedSaleId: null,
+      items: [],
+    } as any);
+    vi.spyOn(prisma.product, "findMany").mockResolvedValue([{ id: "p-1" }, { id: "p-2" }] as any);
+
+    const deleteManyMock = vi.fn().mockResolvedValue({ count: 1 });
+    const updateMock = vi.fn().mockImplementation(async (args: any) => ({
+      id: qtId1,
+      quotationNumber: "QT-20261205-0001",
+      ...args.data,
+      items: args.data.items.create,
+    }));
+    vi.spyOn(prisma, "$transaction").mockImplementation(async (cb: any) =>
+      cb({
+        quotationItem: { deleteMany: deleteManyMock },
+        quotation: { update: updateMock },
+      })
+    );
+
+    const editRes = await runRouter(saleRouter, "PUT", `/quotations/${qtId1}`, {
+      headers: { authorization: `Bearer ${adminTokenA}` },
+      body: {
+        customerId: null,
+        discountAmount: 200,
+        taxAmount: 0,
+        notes: "Updated multi-article quote",
+        items: [
+          { productId: "p-1", quantity: 2, unitPrice: 2500 },
+          { productId: "p-2", quantity: 1, unitPrice: 3000 },
+        ],
+      },
+    });
+
+    expect(editRes.status).toBe(200);
+    expect(deleteManyMock).toHaveBeenCalledWith({ where: { quotationId: qtId1 } });
+    expect(editRes.body.data.quotationNumber).toBe("QT-20261205-0001");
+    expect(editRes.body.data.subtotal).toBe(8000);
+    expect(editRes.body.data.totalAmount).toBe(7800);
+
+    // Block editing CONVERTED quotation
+    vi.spyOn(prisma.quotation, "findFirst").mockResolvedValueOnce({
+      id: qtId2,
+      companyId: companyA,
+      quotationNumber: "QT-111222",
+      status: "CONVERTED",
+      convertedSaleId: "sale-1",
+      items: [],
+    } as any);
+
+    const blockedRes = await runRouter(saleRouter, "PUT", `/quotations/${qtId2}`, {
+      headers: { authorization: `Bearer ${adminTokenA}` },
+      body: {
+        items: [{ productId: "p-1", quantity: 1, unitPrice: 1000 }],
+      },
+    });
+
+    expect(blockedRes.status).toBe(400);
+    expect(blockedRes.body.message).toContain("Converted quotations cannot be edited");
+  });
+
+  it("11. Enforces company product/customer ownership, validation errors, and RBAC on DELETE", async () => {
+    // Reject cross-company product
+    vi.spyOn(prisma.product, "findMany").mockResolvedValue([] as any);
+    const badProdRes = await runRouter(saleRouter, "POST", "/quotations", {
+      headers: { authorization: `Bearer ${adminTokenA}` },
+      body: {
+        items: [{ productId: "foreign-prod", quantity: 1, unitPrice: 1000 }],
+      },
+    });
+    expect(badProdRes.status).toBe(400);
+    expect(badProdRes.body.message).toContain("not found in your company catalog");
+
+    // Reject empty items
+    const emptyRes = await runRouter(saleRouter, "POST", "/quotations", {
+      headers: { authorization: `Bearer ${adminTokenA}` },
+      body: { items: [] },
+    });
+    expect(emptyRes.status).toBe(400);
+
+    // Cashier cannot delete quotation (RBAC 403)
+    const cashierTokenA = jwt.sign(
+      { id: "cashier-a", companyId: companyA, storeId: "store-a", role: UserRole.CASHIER, email: "cashier@a.local" },
+      config.jwt.secret
+    );
+    const cashierDelRes = await runRouter(saleRouter, "DELETE", `/quotations/${qtId1}`, {
+      headers: { authorization: `Bearer ${cashierTokenA}` },
+    });
+    expect(cashierDelRes.status).toBe(403);
+
+    // Block deleting CONVERTED quotation even for Admin
+    vi.spyOn(prisma.quotation, "findFirst").mockResolvedValueOnce({
+      id: qtId2,
+      companyId: companyA,
+      status: "CONVERTED",
+      convertedSaleId: "sale-1",
+    } as any);
+    const convertedDelRes = await runRouter(saleRouter, "DELETE", `/quotations/${qtId2}`, {
+      headers: { authorization: `Bearer ${adminTokenA}` },
+    });
+    expect(convertedDelRes.status).toBe(400);
+    expect(convertedDelRes.body.message).toContain("Converted quotations cannot be deleted");
   });
 });

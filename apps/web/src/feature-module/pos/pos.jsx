@@ -44,6 +44,8 @@ const Pos = () => {
     phone: '',
     email: '',
     address: '',
+    discountType: 'PERCENTAGE',
+    discountPercent: '0',
   });
   const [customerSaving, setCustomerSaving] = useState(false);
   const [customerFormError, setCustomerFormError] = useState('');
@@ -82,9 +84,18 @@ const Pos = () => {
     deleteHeldOrder,
     getSubtotal,
     getTotalTax,
+    getCustomerDiscountType,
+    getCustomerDiscountPercent,
+    getEffectiveOrderDiscount,
+    getActiveDiscountSource,
     getGrandTotal,
     getItemCount
   } = usePosStore();
+
+  const effectiveOrderDiscount = getEffectiveOrderDiscount();
+  const activeCustomerDiscountType = getCustomerDiscountType();
+  const activeCustomerDiscountPct = getCustomerDiscountPercent();
+  const activeDiscountSource = getActiveDiscountSource();
 
   const isRegisterOpen = Boolean(activeRegisterSession);
 
@@ -122,13 +133,20 @@ const Pos = () => {
     try {
       const res = await apiClient.get('/customers', { params: { limit: 500 } });
       if (res.data?.success && res.data.data?.items) {
-        const opts = res.data.data.items.map((c) => ({
-          value: c.id,
-          label: c.phone ? `${c.name} (${c.phone})` : c.name,
-          rawName: c.name,
-          phone: c.phone || '',
-          email: c.email || '',
-        }));
+        const opts = res.data.data.items.map((c) => {
+          const discType = c.discountType === 'FIXED' ? 'FIXED' : 'PERCENTAGE';
+          const val = Number(c.discountValue ?? c.discountPercent ?? 0);
+          const pctSuffix = val > 0 ? (discType === 'FIXED' ? ` [Rs ${val} off]` : ` [${val}% off]`) : '';
+          return {
+            value: c.id,
+            label: `${c.phone ? `${c.name} (${c.phone})` : c.name}${pctSuffix}`,
+            rawName: c.name,
+            phone: c.phone || '',
+            email: c.email || '',
+            discountType: discType,
+            discountPercent: val,
+          };
+        });
         setCustomerOptions([WALK_IN_CUSTOMER, ...opts]);
         return opts;
       }
@@ -441,6 +459,8 @@ const Pos = () => {
       phone: '',
       email: '',
       address: '',
+      discountType: 'PERCENTAGE',
+      discountPercent: '0',
     });
     setCustomerFormError('');
     setShowAddCustomerModal(true);
@@ -462,6 +482,30 @@ const Pos = () => {
       return;
     }
 
+    const discountType = customerForm.discountType === 'FIXED' ? 'FIXED' : 'PERCENTAGE';
+    const rawDisc = String(customerForm.discountPercent ?? '').trim();
+    let parsedDiscount = 0;
+    if (rawDisc !== '') {
+      const numDisc = Number(rawDisc);
+      if (!Number.isFinite(numDisc) || numDisc < 0) {
+        setCustomerFormError(
+          discountType === 'FIXED'
+            ? 'Fixed discount value cannot be negative.'
+            : 'Percentage discount must be between 0% and 100%.'
+        );
+        return;
+      }
+      if (discountType === 'PERCENTAGE' && numDisc > 100) {
+        setCustomerFormError('Percentage discount must be between 0% and 100%.');
+        return;
+      }
+      if (!/^\d+(\.\d{1,2})?$/.test(rawDisc)) {
+        setCustomerFormError('Discount value can have at most two decimal places.');
+        return;
+      }
+      parsedDiscount = Math.round(numDisc * 100) / 100;
+    }
+
     setCustomerSaving(true);
     try {
       const res = await apiClient.post('/customers', {
@@ -470,19 +514,31 @@ const Pos = () => {
         phone: trimmedPhone,
         email: customerForm.email.trim() || undefined,
         address: customerForm.address.trim() || undefined,
+        discountType,
+        discountValue: parsedDiscount,
+        discountPercent: parsedDiscount,
       });
 
       if (res.data?.success && res.data.data) {
         const created = res.data.data;
+        const savedType = created.discountType === 'FIXED' ? 'FIXED' : discountType;
+        const savedVal = Number(created.discountValue ?? created.discountPercent ?? parsedDiscount ?? 0);
         await loadCustomers();
         setCustomer({
           id: created.id,
           name: created.name,
           phone: created.phone || '',
           email: created.email || '',
+          discountType: savedType,
+          discountPercent: savedVal,
         });
         setShowAddCustomerModal(false);
-        setRegisterNotice(`Customer "${created.name}" created and selected.`);
+        const discTag = savedType === 'FIXED' ? `Rs ${savedVal}` : `${savedVal}%`;
+        setRegisterNotice(
+          savedVal > 0
+            ? `Customer "${created.name}" created and selected (${discTag} discount auto-applied).`
+            : `Customer "${created.name}" created and selected.`
+        );
         setTimeout(() => setRegisterNotice(''), 4000);
       }
     } catch (err) {
@@ -824,6 +880,8 @@ const Pos = () => {
                                   name: opt.rawName || opt.label,
                                   phone: opt.phone || '',
                                   email: opt.email || '',
+                                  discountType: opt.value && opt.discountType === 'FIXED' ? 'FIXED' : 'PERCENTAGE',
+                                  discountPercent: opt.value ? Number(opt.discountPercent || 0) : 0,
                                 });
                               }
                             }}
@@ -937,98 +995,6 @@ const Pos = () => {
                         )}
                       </div>
 
-                      {/* Compact Coupon / Discount Section */}
-                      <div className="bg-light border rounded p-2 mt-3">
-                        <div className="d-flex align-items-center justify-content-between mb-1">
-                          <span className="fs-12 fw-bold text-muted text-uppercase">
-                            <i className="ti ti-ticket me-1 text-primary" />
-                            Coupon / Discount
-                          </span>
-                          {appliedCoupon && (
-                            <button
-                              type="button"
-                              className="btn btn-link text-danger fs-11 fw-semibold p-0 text-decoration-none"
-                              onClick={handleRemoveCoupon}
-                            >
-                              Remove
-                            </button>
-                          )}
-                        </div>
-                        {appliedCoupon ? (
-                          <div className="d-flex align-items-center justify-content-between bg-success-transparent border border-success rounded px-2 py-1">
-                            <div className="fs-12">
-                              <span className="fw-bold text-success">{appliedCoupon.code}</span>
-                              <span className="text-muted ms-1">
-                                ({appliedCoupon.type === 'FIXED'
-                                  ? formatCurrency(appliedCoupon.value, businessSettings?.currency, { minimumFractionDigits: 0, maximumFractionDigits: 2 })
-                                  : `${appliedCoupon.value}%`}{' '}
-                                off)
-                              </span>
-                            </div>
-                            <span className="fw-bold text-success fs-12">
-                              -{formatCurrency(appliedCoupon.discountAmount, businessSettings?.currency, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
-                            </span>
-                          </div>
-                        ) : (
-                          <>
-                            {availableCoupons.length > 0 && (
-                              <select
-                                className="form-select form-select-sm mb-2 fs-12"
-                                value=""
-                                disabled={cart.length === 0 || couponApplying}
-                                onChange={(e) => {
-                                  if (e.target.value) {
-                                    setCouponInput(e.target.value);
-                                    handleApplyCoupon(e.target.value);
-                                  }
-                                }}
-                              >
-                                <option value="">Select active coupon...</option>
-                                {availableCoupons.map((c) => (
-                                  <option key={c.id} value={c.code}>
-                                    {c.code} — {c.name} (
-                                    {c.type === 'FIXED'
-                                      ? `${formatCurrency(c.value, businessSettings?.currency, { minimumFractionDigits: 0, maximumFractionDigits: 2 })} off`
-                                      : `${c.value}% off`}
-                                    {c.minPurchase > 0 ? `, min ${c.minPurchase}` : ''})
-                                  </option>
-                                ))}
-                              </select>
-                            )}
-                            <div className="input-group input-group-sm">
-                              <input
-                                type="text"
-                                className="form-control text-uppercase fs-12"
-                                placeholder="Enter coupon code"
-                                value={couponInput}
-                                disabled={cart.length === 0 || couponApplying}
-                                onChange={(e) => {
-                                  setCouponInput(e.target.value.toUpperCase());
-                                  if (couponError) setCouponError('');
-                                }}
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter') {
-                                    e.preventDefault();
-                                    handleApplyCoupon();
-                                  }
-                                }}
-                              />
-                              <button
-                                type="button"
-                                className="btn btn-dark fs-12 fw-semibold"
-                                disabled={cart.length === 0 || couponApplying || !couponInput.trim()}
-                                onClick={() => handleApplyCoupon()}
-                              >
-                                {couponApplying ? '...' : 'Apply'}
-                              </button>
-                            </div>
-                          </>
-                        )}
-                        {couponError && (
-                          <div className="text-danger fs-11 mt-1 fw-medium">{couponError}</div>
-                        )}
-                      </div>
-
                       {/* Payment Summary */}
                       <div className="order-total bg-white p-0 mt-3 pt-2 border-top">
                         <h6 className="fw-bold mb-2">Payment Summary</h6>
@@ -1038,12 +1004,27 @@ const Pos = () => {
                               <td className="text-muted fs-13 py-1">Sub Total</td>
                               <td className="text-gray-9 fw-semibold text-end py-1">{formatCurrency(getSubtotal(), businessSettings?.currency, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}</td>
                             </tr>
-                            {orderDiscount > 0 && (
+                            {effectiveOrderDiscount > 0 && (
                               <tr>
                                 <td className="text-danger fs-13 py-1">
-                                  {appliedCoupon ? `Coupon (${appliedCoupon.code})` : 'Discount'}
+                                  {activeDiscountSource === 'COUPON' && appliedCoupon
+                                    ? `Coupon (${appliedCoupon.code})`
+                                    : activeDiscountSource === 'CUSTOMER' && activeCustomerDiscountPct > 0
+                                      ? activeCustomerDiscountType === 'FIXED'
+                                        ? `Customer Discount (Rs ${activeCustomerDiscountPct})`
+                                        : `Customer Discount (${activeCustomerDiscountPct}%)`
+                                      : 'Discount'}
                                 </td>
-                                <td className="text-danger fw-semibold text-end py-1">-{formatCurrency(orderDiscount, businessSettings?.currency, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}</td>
+                                <td className="text-danger fw-semibold text-end py-1">-{formatCurrency(effectiveOrderDiscount, businessSettings?.currency, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}</td>
+                              </tr>
+                            )}
+                            {appliedCoupon && Number(customer?.discountPercent || 0) > 0 && (
+                              <tr>
+                                <td colSpan={2} className="py-1">
+                                  <div className="small text-info bg-light border rounded px-2 py-1">
+                                    Coupon <strong>{appliedCoupon.code}</strong> is active and replaces {customer.name}&apos;s {customer.discountType === 'FIXED' ? `Rs ${Number(customer.discountPercent)}` : `${Number(customer.discountPercent)}%`} customer discount (no stacking).
+                                  </div>
+                                </td>
                               </tr>
                             )}
                             <tr>
@@ -1410,6 +1391,35 @@ const Pos = () => {
                       value={customerForm.email}
                       onChange={(e) => setCustomerForm((f) => ({ ...f, email: e.target.value }))}
                     />
+                  </div>
+                  <div className="row g-3 mb-3">
+                    <div className="col-md-6">
+                      <label className="form-label fw-semibold fs-13">Type</label>
+                      <select
+                        className="form-select"
+                        value={customerForm.discountType}
+                        onChange={(e) => setCustomerForm((f) => ({ ...f, discountType: e.target.value }))}
+                      >
+                        <option value="PERCENTAGE">Percentage (%)</option>
+                        <option value="FIXED">Fixed (Rs)</option>
+                      </select>
+                    </div>
+                    <div className="col-md-6">
+                      <label className="form-label fw-semibold fs-13">
+                        Value <span className="text-danger">*</span>
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        max={customerForm.discountType === 'PERCENTAGE' ? '100' : undefined}
+                        step="0.01"
+                        className="form-control"
+                        placeholder="0"
+                        value={customerForm.discountPercent}
+                        onChange={(e) => setCustomerForm((f) => ({ ...f, discountPercent: e.target.value }))}
+                        required
+                      />
+                    </div>
                   </div>
                   <div className="mb-0">
                     <label className="form-label fw-semibold fs-13">Address</label>

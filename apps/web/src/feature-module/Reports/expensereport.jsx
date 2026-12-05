@@ -240,11 +240,11 @@ const ExpenseReport = () => {
     });
   };
 
-  const handlePdfExport = () => {
+  const handlePdfExport = async () => {
     if (exporting) return;
     setExporting(true);
     try {
-      exportExpenseReportToPdf(data, summary, appliedFilters);
+      await exportExpenseReportToPdf(data, summary, appliedFilters);
       setNotice({
         type: "success",
         msg: `Downloaded Expense Report PDF (${data.length} records).`,

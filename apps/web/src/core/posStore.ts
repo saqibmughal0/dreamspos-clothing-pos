@@ -24,12 +24,16 @@ export interface CustomerInfo {
   name: string;
   phone?: string;
   email?: string;
+  discountType?: "PERCENTAGE" | "FIXED";
+  discountPercent?: number;
 }
 
 export const WALK_IN_CUSTOMER_STATE: CustomerInfo = {
   id: null,
   name: "Walk-in Customer",
   phone: "",
+  discountType: "PERCENTAGE",
+  discountPercent: 0,
 };
 
 export interface AppliedCoupon {
@@ -127,6 +131,10 @@ interface PosState {
   // Computations
   getSubtotal: () => number;
   getTotalTax: () => number;
+  getCustomerDiscountType: () => "PERCENTAGE" | "FIXED";
+  getCustomerDiscountPercent: () => number;
+  getEffectiveOrderDiscount: () => number;
+  getActiveDiscountSource: () => "COUPON" | "CUSTOMER" | "MANUAL" | "NONE";
   getGrandTotal: () => number;
   getItemCount: () => number;
 }
@@ -253,7 +261,30 @@ export const usePosStore = create<PosState>((set, get) => ({
     }),
   removeCoupon: () => set({ appliedCoupon: null, orderDiscount: 0 }),
   setShippingFee: (fee) => set({ shippingFee: Math.max(0, fee) }),
-  setCustomer: (customer) => set({ customer }),
+  setCustomer: (customer) => {
+    const discountType: "PERCENTAGE" | "FIXED" =
+      customer?.discountType === "FIXED" ? "FIXED" : "PERCENTAGE";
+    const rawVal = Number(customer?.discountPercent || 0);
+    const cleanVal = !customer?.id || !Number.isFinite(rawVal) || rawVal <= 0
+      ? 0
+      : discountType === "PERCENTAGE"
+        ? Math.min(100, round2(rawVal))
+        : round2(rawVal);
+
+    const normalized = customer
+      ? {
+          ...customer,
+          discountType,
+          discountPercent: cleanVal,
+        }
+      : { ...WALK_IN_CUSTOMER_STATE };
+    const { appliedCoupon } = get();
+    set({
+      customer: normalized,
+      // When switching customers without an active coupon, reset manual orderDiscount so old customer discounts never linger
+      ...(!appliedCoupon ? { orderDiscount: 0 } : {}),
+    });
+  },
   setLastCompletedSale: (sale) => set({ lastCompletedSale: sale }),
   setActiveRegisterSession: (session) => set({ activeRegisterSession: session }),
   clearCart: () =>
@@ -319,6 +350,49 @@ export const usePosStore = create<PosState>((set, get) => ({
     return round2(get().cart.reduce((sum, item) => sum + Number(item.taxAmount || 0), 0));
   },
 
+  getCustomerDiscountType: () => {
+    const { customer } = get();
+    return customer?.discountType === "FIXED" ? "FIXED" : "PERCENTAGE";
+  },
+
+  getCustomerDiscountPercent: () => {
+    const { customer, appliedCoupon } = get();
+    if (appliedCoupon || !customer?.id) return 0;
+    const val = Number(customer.discountPercent || 0);
+    if (!Number.isFinite(val) || val <= 0) return 0;
+    return customer.discountType === "FIXED" ? round2(val) : Math.min(100, round2(val));
+  },
+
+  getEffectiveOrderDiscount: () => {
+    const sub = get().getSubtotal();
+    if (sub <= 0) return 0;
+    const { appliedCoupon, customer, orderDiscount } = get();
+    // Priority 1: Valid Coupon Discount
+    if (appliedCoupon) {
+      return Math.min(sub, Math.max(0, round2(Number(appliedCoupon.discountAmount || 0))));
+    }
+    // Priority 2: Saved Customer Discount (Percentage % or Fixed Rs)
+    const customerVal = customer?.id ? Number(customer.discountPercent || 0) : 0;
+    if (Number.isFinite(customerVal) && customerVal > 0) {
+      if (customer?.discountType === "FIXED") {
+        return Math.min(sub, Math.max(0, round2(customerVal)));
+      }
+      const cleanPct = Math.min(100, round2(customerVal));
+      return Math.min(sub, Math.max(0, round2((sub * cleanPct) / 100)));
+    }
+    // Priority 3: Manual Order Discount
+    return Math.min(sub, Math.max(0, round2(Number(orderDiscount || 0))));
+  },
+
+  getActiveDiscountSource: () => {
+    const { appliedCoupon, customer, orderDiscount } = get();
+    if (appliedCoupon) return "COUPON";
+    const customerPct = customer?.id ? Number(customer.discountPercent || 0) : 0;
+    if (Number.isFinite(customerPct) && customerPct > 0) return "CUSTOMER";
+    if (Number(orderDiscount || 0) > 0) return "MANUAL";
+    return "NONE";
+  },
+
   getGrandTotal: () => {
     const sub = get().getSubtotal();
     const exclusiveTax = round2(
@@ -327,7 +401,7 @@ export const usePosStore = create<PosState>((set, get) => ({
         0
       )
     );
-    const discount = get().orderDiscount;
+    const discount = get().getEffectiveOrderDiscount();
     const shipping = get().shippingFee;
     return Math.max(0, round2(sub - discount + exclusiveTax + shipping));
   },

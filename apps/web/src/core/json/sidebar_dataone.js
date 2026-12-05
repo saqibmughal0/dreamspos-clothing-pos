@@ -42,13 +42,6 @@ export const SidebarData1 = [
         subRoutes: [],
       },
       {
-        tittle: 'Expired Products',
-        hasSubRoute: false,
-        showSubRoute: false,
-        route: "/expired-products",
-        subRoutes: [],
-      },
-      {
         tittle: 'Low Stocks',
         hasSubRoute: false,
         showSubRoute: false,
@@ -63,13 +56,6 @@ export const SidebarData1 = [
         subRoutes: [],
       },
       {
-        tittle: 'Sub Category',
-        hasSubRoute: false,
-        showSubRoute: false,
-        route: "/sub-categories",
-        subRoutes: [],
-      },
-      {
         tittle: 'Brands',
         hasSubRoute: false,
         showSubRoute: false,
@@ -81,13 +67,6 @@ export const SidebarData1 = [
         hasSubRoute: false,
         showSubRoute: false,
         route: "/units",
-        subRoutes: [],
-      },
-      {
-        tittle: 'Variant Attributes',
-        hasSubRoute: false,
-        showSubRoute: false,
-        route: "/variant-attributes",
         subRoutes: [],
       },
       {
@@ -153,13 +132,6 @@ export const SidebarData1 = [
             showSubRoute: true,
             subRoutes: [
               {
-                tittle: 'Online Orders',
-                hasSubRoute: false,
-                showSubRoute: false,
-                route: "/online-orders",
-                subRoutes: [],
-              },
-              {
                 tittle: 'POS Orders',
                 hasSubRoute: false,
                 showSubRoute: false,
@@ -195,49 +167,6 @@ export const SidebarData1 = [
             showSubRoute: false,
             route: "/pos",
             subRoutes: [],
-          },
-        ],
-      },
-      {
-        tittle: 'Promo',
-        hasSubRoute: true,
-        showSubRoute: false,
-        activeRoute: 'promo',
-        subRoutes: [
-          {
-            tittle: 'Coupons',
-            hasSubRoute: false,
-            showSubRoute: false,
-            route: "/coupons",
-            subRoutes: [],
-          },
-          {
-            tittle: 'Gift Cards',
-            hasSubRoute: false,
-            showSubRoute: false,
-            route: "/gift-cards",
-            subRoutes: [],
-          },
-          {
-            tittle: 'Discount',
-            hasSubRoute: true,
-            showSubRoute: true,
-            subRoutes: [
-              {
-                tittle: 'Discount Plan',
-                hasSubRoute: false,
-                showSubRoute: false,
-                route: "/discount-plan",
-                subRoutes: [],
-              },
-              {
-                tittle: 'Discount',
-                hasSubRoute: false,
-                showSubRoute: false,
-                route: "/discount",
-                subRoutes: [],
-              },
-            ],
           },
         ],
       },
@@ -696,12 +625,6 @@ export const SidebarData1 = [
         //   route: routes.users,
         subRoutes: [
           {
-            tittle: 'Profile',
-            route: "/profile",
-            hasSubRoute: false,
-            showSubRoute: false,
-          },
-          {
             tittle: 'Security',
             route: "/security-settings",
             hasSubRoute: false,
@@ -713,12 +636,6 @@ export const SidebarData1 = [
             hasSubRoute: false,
             showSubRoute: false,
           },
-          {
-            tittle: 'Connected Apps',
-            route: "/connected-apps",
-            hasSubRoute: false,
-            showSubRoute: false,
-          },
         ],
       },
       {
@@ -726,12 +643,6 @@ export const SidebarData1 = [
         hasSubRoute: true,
         showSubRoute: false,
         subRoutes: [
-          {
-            tittle: 'System Settings',
-            route: "/system-settings",
-            hasSubRoute: false,
-            showSubRoute: false,
-          },
           {
             tittle: 'Company Settings',
             route: "/company-settings",
@@ -753,24 +664,6 @@ export const SidebarData1 = [
           {
             tittle: 'Preference',
             route: "/preference",
-            hasSubRoute: false,
-            showSubRoute: false,
-          },
-          {
-            tittle: 'Appearance',
-            route: "/appearance",
-            hasSubRoute: false,
-            showSubRoute: false,
-          },
-          {
-            tittle: 'Social Authentication',
-            route: "/social-authentication",
-            hasSubRoute: false,
-            showSubRoute: false,
-          },
-          {
-            tittle: 'Language',
-            route: "/language-settings",
             hasSubRoute: false,
             showSubRoute: false,
           },

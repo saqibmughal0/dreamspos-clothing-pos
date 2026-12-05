@@ -186,11 +186,6 @@ const CollapsedSidebar = () => {
                 </Link>
               </li>
               <li>
-                <Link to="expired-products">
-                  <span>Expired Products</span>
-                </Link>
-              </li>
-              <li>
                 <Link to="low-stocks">
                   <span>Low Stocks</span>
                 </Link>
@@ -201,11 +196,6 @@ const CollapsedSidebar = () => {
                 </Link>
               </li>
               <li>
-                <Link to="sub-categories">
-                  <span>Sub Category</span>
-                </Link>
-              </li>
-              <li>
                 <Link to="brand-list">
                   <span>Brands</span>
                 </Link>
@@ -213,11 +203,6 @@ const CollapsedSidebar = () => {
               <li>
                 <Link to="units">
                   <span>Units</span>
-                </Link>
-              </li>
-              <li>
-                <Link to="varriant-attributes">
-                  <span>Variant Attributes</span>
                 </Link>
               </li>
               <li>
@@ -255,11 +240,6 @@ const CollapsedSidebar = () => {
               <li>
                 <Link to="/pos">
                   <span>POS</span>
-                </Link>
-              </li>
-              <li>
-                <Link to="coupons">
-                  <span>Coupons</span>
                 </Link>
               </li>
             </ul>
@@ -505,16 +485,10 @@ const CollapsedSidebar = () => {
                 </Link>
                 <ul>
                   <li>
-                    <Link to="general-settings">Profile</Link>
-                  </li>
-                  <li>
                     <Link to="security-settings">Security</Link>
                   </li>
                   <li>
                     <Link to="notification">Notifications</Link>
-                  </li>
-                  <li>
-                    <Link to="connected-apps">Connected Apps</Link>
                   </li>
                 </ul>
               </li>
@@ -524,9 +498,6 @@ const CollapsedSidebar = () => {
                   <span className="menu-arrow" />
                 </Link>
                 <ul>
-                  <li>
-                    <Link to="system-settings">System Settings</Link>
-                  </li>
                   <li>
                     <Link to="company-settings">Company Settings </Link>
                   </li>
@@ -538,17 +509,6 @@ const CollapsedSidebar = () => {
                   </li>
                   <li>
                     <Link to="preference">Preference</Link>
-                  </li>
-                  <li>
-                    <Link to="appearance">Appearance</Link>
-                  </li>
-                  <li>
-                    <Link to="social-authentication">
-                      Social Authentication
-                    </Link>
-                  </li>
-                  <li>
-                    <Link to="language-settings">Language</Link>
                   </li>
                 </ul>
               </li>

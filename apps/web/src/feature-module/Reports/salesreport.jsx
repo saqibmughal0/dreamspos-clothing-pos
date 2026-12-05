@@ -200,7 +200,7 @@ const SalesReport = () => {
     });
   };
 
-  const handlePdfExport = () => {
+  const handlePdfExport = async () => {
     if (exporting) return;
     if (data.length === 0) {
       setNotice({ type: "warning", msg: "No sales report rows available to export." });
@@ -208,7 +208,7 @@ const SalesReport = () => {
     }
     setExporting(true);
     try {
-      exportSalesReportToPdf(data, summary, appliedFilters);
+      await exportSalesReportToPdf(data, summary, appliedFilters);
     } catch (err) {
       setNotice({ type: "danger", msg: `PDF export failed: ${extractApiError(err)}` });
     } finally {

@@ -301,16 +301,17 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
                 </div>
 
                 {!isThermal && (
-                  <div style={{ flex: "0 0 110px", textAlign: "right" }}>
+                  <div style={{ flex: "0 0 auto", textAlign: "right" }}>
                     <span
                       style={{
                         display: "inline-block",
                         border: "1.5px solid #111",
-                        padding: "3px 8px",
+                        padding: "4px 10px",
                         fontWeight: 700,
                         fontSize: "11px",
                         letterSpacing: "0.8px",
                         textTransform: "uppercase",
+                        whiteSpace: "nowrap",
                       }}
                     >
                       Sales Invoice
@@ -510,7 +511,13 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
                     </tr>
                     {discountAmount > 0 && (
                       <tr>
-                        <td style={{ border: "1px solid #333", padding: "5px 8px" }}>Bill Adjustment / Discount</td>
+                        <td style={{ border: "1px solid #333", padding: "5px 8px" }}>
+                          {Number((data as any)?.customerDiscountPercent || 0) > 0
+                            ? (data as any)?.customerDiscountType === "FIXED"
+                              ? `Customer Discount (Rs ${Number((data as any).customerDiscountPercent)})`
+                              : `Customer Discount (${Number((data as any).customerDiscountPercent)}%)`
+                            : "Bill Adjustment / Discount"}
+                        </td>
                         <td style={{ border: "1px solid #333", padding: "5px 8px", textAlign: "right", fontWeight: 600 }}>
                           -{fmt(discountAmount)}
                         </td>
@@ -554,8 +561,8 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
                 </table>
               </div>
 
-              {/* FOOTER: Dynamic Policy & Barcode (no hardcoded demo text) */}
-              {(policyText || footerMessage || (showBarcode && displayInvoice)) && (
+              {/* FOOTER: Dynamic Policy & Thermal Barcode (no duplicate invoice number in A4 footer) */}
+              {(policyText || footerMessage || (isThermal && showBarcode && displayInvoice)) && (
                 <div
                   style={{
                     marginTop: "14px",
@@ -569,7 +576,7 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
                       {policyText}
                     </div>
                   )}
-                  {showBarcode && displayInvoice && (
+                  {isThermal && showBarcode && displayInvoice && (
                     <div
                       style={{
                         fontFamily: "'Courier New', Courier, monospace",

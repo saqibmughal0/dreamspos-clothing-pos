@@ -308,14 +308,14 @@ const Header = () => {
           >
             <Link to="/index" className="logo logo-normal sidebar-brand-link">
               <span className="sidebar-brand-wrap">
-                <ImageWithBasePath src="assets/img/logo-sidebar-white.png" alt="M. BILAL" className="sidebar-brand-logo" />
-                <span className="sidebar-brand-text">M. BILAL</span>
+                <ImageWithBasePath src="assets/img/logo-sidebar-white.png" alt="M. BILAL COLLECTIONS" className="sidebar-brand-logo" />
+                <span className="sidebar-brand-text">M. BILAL COLLECTIONS</span>
               </span>
             </Link>
             <Link to="/index" className="logo logo-white sidebar-brand-link">
               <span className="sidebar-brand-wrap">
-                <ImageWithBasePath src="assets/img/logo-sidebar-white.png" alt="M. BILAL" className="sidebar-brand-logo" />
-                <span className="sidebar-brand-text">M. BILAL</span>
+                <ImageWithBasePath src="assets/img/logo-sidebar-white.png" alt="M. BILAL COLLECTIONS" className="sidebar-brand-logo" />
+                <span className="sidebar-brand-text">M. BILAL COLLECTIONS</span>
               </span>
             </Link>
             <Link to="/index" className="logo-small sidebar-brand-link-small">
@@ -604,7 +604,7 @@ const Header = () => {
               </Link>
             </li>
             <li className="nav-item nav-item-box">
-              <Link to="/general-settings">
+              <Link to={route.securitysettings}>
                 {/* <i data-feather="settings" /> */}
                 <i className="ti ti-settings"></i>
               </Link>
@@ -655,7 +655,7 @@ const Header = () => {
                   <i className="ti ti-file-text me-2" />
                   Reports
                 </Link>
-                <Link className="dropdown-item" to={route.generalsettings}>
+                <Link className="dropdown-item" to={route.securitysettings}>
                   <i className="ti ti-settings-2 me-2" />
                   Settings
                 </Link>
@@ -683,7 +683,7 @@ const Header = () => {
               <Link className="dropdown-item" to="profile">
                 My Profile
               </Link>
-              <Link className="dropdown-item" to="generalsettings">
+              <Link className="dropdown-item" to={route.securitysettings}>
                 Settings
               </Link>
               <Link className="dropdown-item" to="#" onClick={handleLogout}>

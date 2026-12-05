@@ -1,6 +1,16 @@
 import * as XLSX from "xlsx";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
+import { resolveMediaUrl } from "./mediaUrl";
+import { generateBrandedReportPdf } from "./reportPdfTemplate";
+import {
+  getCashierName,
+  getCustomerDetails,
+  normalizeReceiptItems,
+  normalizeReceiptTotals,
+  resolveReceiptBranding,
+  safeTrim,
+} from "./receiptHelpers";
 
 /**
  * Prevents spreadsheet formula injection (CSV/Excel DDE attacks)
@@ -1427,157 +1437,759 @@ export function exportInvoicesToExcel(rows) {
   XLSX.writeFile(workbook, `MR-BILAL-Invoices-${dateTag}.xlsx`);
 }
 
+const pdfLogoCache = new Map();
+
 /**
- * Generates an A4 M. BILAL branded PDF for a single saved invoice/sale.
+ * Computes proportional width/height to fit an image inside maxWidth x maxHeight
+ * without stretching or distortion.
  */
-export function exportSingleInvoicePdf(sale, settings = {}) {
-  if (!sale) return;
+export function computeFittedLogoDimensions(naturalWidth, naturalHeight, maxWidth = 68, maxHeight = 52) {
+  const w = Number(naturalWidth || 0);
+  const h = Number(naturalHeight || 0);
+  if (w <= 0 || h <= 0) {
+    return { width: maxWidth, height: maxHeight };
+  }
+  const scale = Math.min(maxWidth / w, maxHeight / h);
+  return {
+    width: Number((w * scale).toFixed(2)),
+    height: Number((h * scale).toFixed(2)),
+  };
+}
+
+function getDefaultPdfLogoUrl() {
+  const base =
+    typeof import.meta !== "undefined" && import.meta.env?.BASE_URL
+      ? String(import.meta.env.BASE_URL)
+      : "/";
+  const normalizedBase = base.endsWith("/") ? base : `${base}/`;
+  return `${normalizedBase}assets/img/logo.png`;
+}
+
+/**
+ * Loads an image URL in the browser and converts it to a PNG data URL with
+ * natural pixel dimensions for jsPDF.addImage(). Returns null on failure.
+ */
+export async function loadPdfImageAsDataUrl(url, timeoutMs = 4000) {
+  const cleanUrl = safeTrim(url);
+  if (!cleanUrl) return null;
+  if (pdfLogoCache.has(cleanUrl)) {
+    return pdfLogoCache.get(cleanUrl);
+  }
+  if (typeof window === "undefined" || typeof Image === "undefined" || typeof document === "undefined") {
+    return null;
+  }
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (result) {
+        pdfLogoCache.set(cleanUrl, result);
+      }
+      resolve(result);
+    };
+
+    const timer = setTimeout(() => finish(null), timeoutMs);
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.onload = () => {
+      try {
+        const width = img.naturalWidth || img.width;
+        const height = img.naturalHeight || img.height;
+        if (!width || !height) {
+          finish(null);
+          return;
+        }
+        const canvas = document.createElement("canvas");
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) {
+          finish(null);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, width, height);
+        const dataUrl = canvas.toDataURL("image/png");
+        finish({ dataUrl, width, height });
+      } catch {
+        finish(null);
+      }
+    };
+    img.onerror = () => finish(null);
+    img.src = cleanUrl;
+  });
+}
+
+/**
+ * Resolves the invoice PDF logo using the same priority as invoicedetails.jsx
+ * and ThermalReceiptModal.tsx (settings.logo -> official /assets/img/logo.png).
+ */
+export async function resolveInvoicePdfLogo(settings = {}, imageLoader = loadPdfImageAsDataUrl) {
+  const defaultLogoUrl = getDefaultPdfLogoUrl();
+  const candidates = [];
+
+  if (settings?.logo) {
+    const resolved = resolveMediaUrl(settings.logo);
+    if (resolved) candidates.push(resolved);
+  }
+  if (!candidates.includes(defaultLogoUrl)) {
+    candidates.push(defaultLogoUrl);
+  }
+
+  for (const url of candidates) {
+    try {
+      const loaded = await imageLoader(url);
+      if (loaded?.dataUrl) {
+        return loaded;
+      }
+    } catch {
+      // Fall through to next candidate or graceful no-logo render
+    }
+  }
+  return null;
+}
+
+/**
+ * Generates an A4 M. Bilal Collection branded PDF for a single saved invoice/sale
+ * using the same shared branding and financial normalization as the POS receipt preview.
+ */
+export async function exportSingleInvoicePdf(sale, settings = {}, options = {}) {
+  if (!sale) return null;
   const doc = new jsPDF({ orientation: "portrait", unit: "pt", format: "a4" });
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
+  const margin = 32;
+  const contentWidth = pageWidth - margin * 2;
 
-  const rawTitle = String(settings?.shopName || settings?.brandName || "").trim();
-  const title = rawTitle && !/dreams\s*apparel/i.test(rawTitle) ? rawTitle.toUpperCase() : "M. BILAL";
+  const receiptBranding = resolveReceiptBranding(settings);
+  const logoAsset = await resolveInvoicePdfLogo(settings, options.imageLoader || loadPdfImageAsDataUrl);
+  const customer = getCustomerDetails(sale);
+  const cashierName = getCashierName(sale) || "—";
+  const normalizedItems = normalizeReceiptItems(sale.items || []);
+  const payments = Array.isArray(sale.payments) ? sale.payments : [];
+  const totals = normalizeReceiptTotals(sale, payments);
+  const totalQty = normalizedItems.reduce((sum, item) => sum + Number(item.quantity || 0), 0);
 
-  doc.setFillColor(14, 27, 66); // #0E1B42 Navy Blue
-  doc.rect(0, 0, pageWidth, 82, "F");
-
-  doc.setTextColor(255, 255, 255);
-  doc.setFont("helvetica", "bold");
-  doc.setFontSize(20);
-  doc.text(title, 36, 34);
-
-  doc.setFont("helvetica", "normal");
-  doc.setFontSize(9.5);
-  const contactLine = [settings?.address, settings?.phone, settings?.email]
-    .filter((v) => typeof v === "string" && v.trim())
-    .join("  |  ");
-  if (contactLine) {
-    doc.text(contactLine, 36, 52);
-  }
-  if (settings?.taxNumber) {
-    doc.text(`NTN / Tax: ${settings.taxNumber}`, 36, 66);
-  }
-
-  doc.setFont("helvetica", "bold");
-  doc.setFontSize(13);
-  doc.text("SALES INVOICE", pageWidth - 36, 34, { align: "right" });
-  doc.setFont("helvetica", "normal");
-  doc.setFontSize(10);
-  doc.text(`No: ${sale.invoiceNumber || ""}`, pageWidth - 36, 52, { align: "right" });
-
+  const displayInvoice = safeTrim(sale.invoiceNumber) || "N/A";
   const dueDays = Number(settings?.invoice?.dueDays ?? 0);
   const created = sale.createdAt ? new Date(sale.createdAt) : new Date();
   const due = new Date(created.getTime() + dueDays * 24 * 60 * 60 * 1000);
-  const customerName =
-    (typeof sale.customer === "object" ? sale.customer?.name : sale.customer) ||
-    sale.customerName ||
-    "Walk-in Customer";
-  const cashierName =
-    (typeof sale.cashier === "object" ? sale.cashier?.name || sale.cashier?.email : sale.cashier) ||
-    sale.cashierName ||
-    "—";
-
-  doc.setTextColor(9, 13, 26);
-  doc.setFontSize(10);
-  doc.setFont("helvetica", "bold");
-  doc.text("Billed To:", 36, 108);
-  doc.setFont("helvetica", "normal");
-  doc.text(String(customerName), 95, 108);
-  if (sale.customer?.phone) doc.text(`Phone: ${sale.customer.phone}`, 95, 122);
-  if (sale.customer?.address) doc.text(`Address: ${sale.customer.address}`, 95, 136);
-
-  doc.setFont("helvetica", "bold");
-  doc.text("Invoice Date:", pageWidth - 210, 108);
-  doc.text("Due Date:", pageWidth - 210, 122);
-  doc.text("Cashier:", pageWidth - 210, 136);
-  doc.setFont("helvetica", "normal");
-  doc.text(created.toLocaleDateString("en-PK"), pageWidth - 36, 108, { align: "right" });
-  doc.text(due.toLocaleDateString("en-PK"), pageWidth - 36, 122, { align: "right" });
-  doc.text(String(cashierName), pageWidth - 36, 136, { align: "right" });
 
   const fmtPkr = (v) =>
     `Rs ${Number(v || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
-  const itemRows = (sale.items || []).map((it, idx) => {
-    const qty = Number(it.quantity || 0);
-    const rate = Number(it.unitPrice ?? it.price ?? 0);
-    const disc = Number(it.discountAmount || 0);
-    const tax = Number(it.taxAmount || 0);
-    const total = Number(it.totalPrice ?? it.subtotal ?? rate * qty);
-    const name = it.product?.name || it.name || it.productName || "Item";
-    const variant = [it.color || it.variant?.color, it.size || it.variant?.size].filter(Boolean).join(" / ");
+  const paymentLabels = {
+    CASH: "Cash",
+    CARD: "Card",
+    BANK_TRANSFER: "Bank Transfer",
+    MOBILE_PAYMENT: "Mobile Pay",
+    CHEQUE: "Cheque",
+    STORE_CREDIT: "Store Credit",
+  };
+
+  // Header Section (matches approved bordered A4 Sales Invoice design)
+  let headerY = margin + 12;
+
+  doc.setTextColor(17, 17, 17);
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(17);
+  doc.text(receiptBranding.heading, pageWidth / 2, headerY, { align: "center" });
+
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(9);
+  doc.setTextColor(51, 51, 51);
+
+  if (receiptBranding.address) {
+    headerY += 14;
+    doc.text(receiptBranding.address, pageWidth / 2, headerY, { align: "center" });
+  }
+
+  const contactParts = [];
+  if (receiptBranding.whatsapp) contactParts.push(`WhatsApp: ${receiptBranding.whatsapp}`);
+  if (receiptBranding.email) contactParts.push(receiptBranding.email);
+  if (contactParts.length > 0) {
+    headerY += 13;
+    doc.text(contactParts.join("  |  "), pageWidth / 2, headerY, { align: "center" });
+  }
+
+  if (receiptBranding.website) {
+    headerY += 13;
+    doc.text(receiptBranding.website, pageWidth / 2, headerY, { align: "center" });
+  }
+
+  if (receiptBranding.headerMessage) {
+    headerY += 12;
+    doc.setFont("helvetica", "italic");
+    doc.setFontSize(8.5);
+    doc.text(receiptBranding.headerMessage, pageWidth / 2, headerY, { align: "center" });
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(9);
+  }
+
+  if (receiptBranding.taxNumber) {
+    headerY += 12;
+    doc.text(`NTN / Tax: ${receiptBranding.taxNumber}`, pageWidth / 2, headerY, { align: "center" });
+  }
+
+  // Top-right boxed SALES INVOICE badge
+  const badgeW = 104;
+  const badgeH = 22;
+  const badgeX = pageWidth - margin - badgeW;
+  const badgeY = margin;
+  doc.setDrawColor(34, 34, 34);
+  doc.setLineWidth(1.2);
+  doc.rect(badgeX, badgeY, badgeW, badgeH);
+  doc.setTextColor(17, 17, 17);
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(9.5);
+  doc.text("SALES INVOICE", badgeX + badgeW / 2, badgeY + 14, { align: "center" });
+
+  const fittedLogo = logoAsset
+    ? computeFittedLogoDimensions(logoAsset.width, logoAsset.height, 68, 52)
+    : null;
+  const minLogoDividerY = fittedLogo ? margin + fittedLogo.height + 10 : 0;
+
+  const dividerY = Math.max(headerY + 10, badgeY + badgeH + 14, minLogoDividerY);
+
+  // Top-left official M. BILAL logo (proportional, vertically centered in header)
+  if (logoAsset?.dataUrl && fittedLogo) {
+    try {
+      const logoY = margin + Math.max(0, (dividerY - margin - 6 - fittedLogo.height) / 2);
+      doc.addImage(logoAsset.dataUrl, "PNG", margin, logoY, fittedLogo.width, fittedLogo.height);
+    } catch {
+      // Never break PDF download if image embedding fails
+    }
+  }
+
+  doc.setDrawColor(34, 34, 34);
+  doc.setLineWidth(1.2);
+  doc.line(margin, dividerY, pageWidth - margin, dividerY);
+
+  // Bordered Customer & Invoice Metadata Box
+  const metaTopY = dividerY + 10;
+  const leftLines = [`Customer: ${customer.name}`];
+  if (customer.phone) leftLines.push(`Phone: ${customer.phone}`);
+  if (customer.address) leftLines.push(`Address: ${customer.address}`);
+
+  const rightLines = [
+    ["Invoice #:", displayInvoice],
+    ["Date:", created.toLocaleString("en-PK", { dateStyle: "medium", timeStyle: "short" })],
+    ...(dueDays > 0 ? [["Due Date:", due.toLocaleDateString("en-PK")]] : []),
+    ["Cashier:", cashierName],
+    ["Status:", totals.paymentStatusLabel],
+  ];
+
+  const metaRows = Math.max(leftLines.length, rightLines.length);
+  const metaHeight = Math.max(54, metaRows * 14 + 16);
+  const midX = margin + contentWidth * 0.52;
+
+  doc.setDrawColor(34, 34, 34);
+  doc.setLineWidth(0.7);
+  doc.rect(margin, metaTopY, contentWidth, metaHeight);
+  doc.line(midX, metaTopY, midX, metaTopY + metaHeight);
+
+  doc.setTextColor(17, 17, 17);
+  doc.setFontSize(9);
+  leftLines.forEach((line, idx) => {
+    doc.setFont("helvetica", idx === 0 ? "bold" : "normal");
+    doc.text(line, margin + 8, metaTopY + 15 + idx * 14, { maxWidth: midX - margin - 16 });
+  });
+
+  rightLines.forEach(([label, val], idx) => {
+    const rowY = metaTopY + 15 + idx * 14;
+    doc.setFont("helvetica", "bold");
+    doc.text(label, midX + 8, rowY);
+    doc.setFont("helvetica", idx === 0 ? "bold" : "normal");
+    doc.text(String(val), pageWidth - margin - 8, rowY, { align: "right" });
+  });
+
+  // Items Table
+  const itemRows = normalizedItems.map((it, idx) => {
+    const variantParts = [it.color, it.size].filter(Boolean);
+    const metaSuffix = variantParts.length
+      ? `\n${variantParts.join(" / ")}${it.sku ? ` • ${it.sku}` : ""}`
+      : it.sku
+        ? `\n${it.sku}`
+        : "";
     return [
       String(idx + 1),
-      variant ? `${name} (${variant})` : name,
+      `${it.name}${metaSuffix}`,
+      String(it.quantity),
+      fmtPkr(it.unitPrice),
+      it.discountAmount > 0 ? fmtPkr(it.discountAmount) : "—",
+      it.taxAmount > 0 ? fmtPkr(it.taxAmount) : "—",
+      fmtPkr(it.totalPrice),
+    ];
+  });
+
+  autoTable(doc, {
+    startY: metaTopY + metaHeight + 12,
+    margin: { left: margin, right: margin },
+    head: [["Sr #", "Item Name", "Qty", "Rate", "Discount", "Tax", "Amount"]],
+    body: itemRows,
+    theme: "grid",
+    headStyles: {
+      fillColor: [242, 242, 242],
+      textColor: [17, 17, 17],
+      fontStyle: "bold",
+      fontSize: 8.5,
+      lineColor: [34, 34, 34],
+      lineWidth: 0.6,
+    },
+    bodyStyles: {
+      textColor: [17, 17, 17],
+      fontSize: 8.5,
+      cellPadding: 5,
+      lineColor: [34, 34, 34],
+      lineWidth: 0.4,
+    },
+    columnStyles: {
+      0: { cellWidth: 28, halign: "center" },
+      1: { cellWidth: "auto" },
+      2: { cellWidth: 36, halign: "center" },
+      3: { cellWidth: 72, halign: "right" },
+      4: { cellWidth: 62, halign: "right" },
+      5: { cellWidth: 56, halign: "right" },
+      6: { cellWidth: 78, halign: "right", fontStyle: "bold" },
+    },
+  });
+
+  let bottomY = (doc.lastAutoTable?.finalY || metaTopY + metaHeight + 60) + 14;
+  if (bottomY > pageHeight - 175) {
+    doc.addPage();
+    bottomY = margin + 10;
+  }
+
+  // Left: Payment Details Box & Right: Totals Table
+  const gap = 14;
+  const leftBoxW = contentWidth * 0.52 - gap / 2;
+  const rightBoxW = contentWidth - leftBoxW - gap;
+  const rightBoxX = margin + leftBoxW + gap;
+
+  const paymentRows = [
+    ["Total Qty:", String(totalQty)],
+    ["Payment Status:", totals.paymentStatusLabel],
+    ...payments.map((p) => [
+      `${paymentLabels[p.method] || p.method || "Payment"}:`,
+      fmtPkr(p.amount),
+    ]),
+    ["Paid Amount:", fmtPkr(totals.paidAmount)],
+    ...(totals.changeDue > 0 ? [["Change Returned:", fmtPkr(totals.changeDue)]] : []),
+    ...(totals.dueAmount > 0 ? [["Balance Due:", fmtPkr(totals.dueAmount)]] : []),
+  ];
+
+  const savedCustomerDiscountPct = Number(sale?.customerDiscountPercent || 0);
+  const savedCustomerDiscountType = sale?.customerDiscountType === "FIXED" ? "FIXED" : "PERCENTAGE";
+  const discountLabel =
+    savedCustomerDiscountPct > 0
+      ? savedCustomerDiscountType === "FIXED"
+        ? `Customer Discount (Rs ${savedCustomerDiscountPct})`
+        : `Customer Discount (${savedCustomerDiscountPct}%)`
+      : "Discount";
+
+  const totalRows = [
+    ["Gross Amount", fmtPkr(totals.subtotal)],
+    ...(totals.discountAmount > 0 ? [[discountLabel, `-${fmtPkr(totals.discountAmount)}`]] : []),
+    ...(totals.taxAmount > 0 ? [["Sales Tax", fmtPkr(totals.taxAmount)]] : []),
+    ...(totals.shippingFee > 0 ? [["Shipping", fmtPkr(totals.shippingFee)]] : []),
+    ["Net Bill", fmtPkr(totals.netBill)],
+  ];
+
+  const leftBoxH = 26 + paymentRows.length * 14 + 8;
+  const rightBoxH = totalRows.length * 20;
+  const sectionH = Math.max(leftBoxH, rightBoxH);
+
+  // Draw Payment Details Box
+  doc.setDrawColor(34, 34, 34);
+  doc.setLineWidth(0.7);
+  doc.rect(margin, bottomY, leftBoxW, leftBoxH);
+  doc.setFillColor(242, 242, 242);
+  doc.rect(margin, bottomY, leftBoxW, 20, "FD");
+  doc.setTextColor(17, 17, 17);
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(9);
+  doc.text("Payment Details", margin + 8, bottomY + 13);
+
+  paymentRows.forEach(([label, val], idx) => {
+    const rowY = bottomY + 34 + idx * 14;
+    const isDue = label === "Balance Due:";
+    const isPaid = label === "Paid Amount:";
+    doc.setTextColor(isDue ? 176 : 17, isDue ? 0 : 17, isDue ? 32 : 17);
+    doc.setFont("helvetica", isDue || isPaid ? "bold" : "normal");
+    doc.setFontSize(8.5);
+    doc.text(label, margin + 8, rowY);
+    doc.text(val, margin + leftBoxW - 8, rowY, { align: "right" });
+  });
+
+  // Draw Totals Table Box
+  doc.setTextColor(17, 17, 17);
+  totalRows.forEach(([label, val], idx) => {
+    const rowY = bottomY + idx * 20;
+    const isNet = label === "Net Bill";
+    doc.setDrawColor(34, 34, 34);
+    doc.setLineWidth(0.7);
+    if (isNet) {
+      doc.setFillColor(242, 242, 242);
+      doc.rect(rightBoxX, rowY, rightBoxW, 20, "FD");
+    } else {
+      doc.rect(rightBoxX, rowY, rightBoxW, 20);
+    }
+    doc.setFont("helvetica", isNet ? "bold" : "normal");
+    doc.setFontSize(isNet ? 10 : 9);
+    doc.text(label, rightBoxX + 8, rowY + 13);
+    doc.text(val, rightBoxX + rightBoxW - 8, rowY + 13, { align: "right" });
+  });
+
+  // Footer: Return / Exchange Policy (exact two centered lines matching Invoice Details)
+  let footerY = bottomY + sectionH + 16;
+  if (footerY + 34 > pageHeight - margin) {
+    doc.addPage();
+    footerY = margin + 8;
+  }
+
+  doc.setDrawColor(34, 34, 34);
+  doc.setLineWidth(1.0);
+  doc.line(margin, footerY, pageWidth - margin, footerY);
+
+  doc.setTextColor(34, 34, 34);
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(8.5);
+  doc.text(
+    "Garments eligible for return/exchange within 14 days of purchase with original receipt and hangtags intact.",
+    pageWidth / 2,
+    footerY + 14,
+    { align: "center", maxWidth: contentWidth }
+  );
+
+  doc.setTextColor(17, 17, 17);
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(9);
+  doc.text(
+    "Thank you for shopping with us! Returns within 14 days, exchanges within 30 days.",
+    pageWidth / 2,
+    footerY + 27,
+    { align: "center", maxWidth: contentWidth }
+  );
+
+  if (!options.skipSave) {
+    doc.save(`${safeTrim(sale.invoiceNumber) || "Invoice"}.pdf`);
+  }
+  return doc;
+}
+
+/**
+ * Generates an A4 M. Bilal Collection branded PDF for a single multi-article Quotation.
+ * Uses the same official M. BILAL logo and header design as the approved invoice layout,
+ * clearly titled QUOTATION (never SALES INVOICE).
+ */
+export async function exportSingleQuotationPdf(quotation, settings = {}, options = {}) {
+  if (!quotation) return null;
+  const doc = new jsPDF({ orientation: "portrait", unit: "pt", format: "a4" });
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const margin = 32;
+  const contentWidth = pageWidth - margin * 2;
+
+  const receiptBranding = resolveReceiptBranding(settings);
+  const logoAsset = await resolveInvoicePdfLogo(
+    settings,
+    options.imageLoader || loadPdfImageAsDataUrl
+  );
+
+  const displayQuotationNo = safeTrim(quotation.quotationNumber) || "N/A";
+  const created = quotation.createdAt ? new Date(quotation.createdAt) : new Date();
+  const validUntil = quotation.validUntil ? new Date(quotation.validUntil) : null;
+
+  const customerName =
+    safeTrim(quotation.customer?.name) ||
+    safeTrim(quotation.customerName) ||
+    "Walk-in Customer";
+  const customerPhone =
+    safeTrim(quotation.customer?.phone) || safeTrim(quotation.customerPhone);
+  const customerAddress =
+    safeTrim(quotation.customer?.address) || safeTrim(quotation.customerAddress);
+  const rawCustType = quotation.customer?.customerType || quotation.customerType || "";
+  const customerTypeLabels = {
+    SUPER_WHOLESALE: "Super Wholesale",
+    WHOLESALE: "Wholesale",
+    WALK_IN: "Walk-in / Retail",
+  };
+  const customerTypeLabel = customerTypeLabels[rawCustType] || "";
+
+  const items = Array.isArray(quotation.items) ? quotation.items : [];
+  const totalQty = items.reduce((sum, it) => sum + Number(it.quantity || 0), 0);
+
+  const fmtPkr = (v) =>
+    `Rs ${Number(v || 0).toLocaleString("en-US", {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    })}`;
+
+  // Header Section
+  let headerY = margin + 12;
+
+  doc.setTextColor(17, 17, 17);
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(17);
+  doc.text(receiptBranding.heading, pageWidth / 2, headerY, { align: "center" });
+
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(9);
+  doc.setTextColor(51, 51, 51);
+
+  if (receiptBranding.address) {
+    headerY += 14;
+    doc.text(receiptBranding.address, pageWidth / 2, headerY, { align: "center" });
+  }
+
+  const contactParts = [];
+  if (receiptBranding.whatsapp) contactParts.push(`WhatsApp: ${receiptBranding.whatsapp}`);
+  if (receiptBranding.email) contactParts.push(receiptBranding.email);
+  if (contactParts.length > 0) {
+    headerY += 13;
+    doc.text(contactParts.join("  |  "), pageWidth / 2, headerY, { align: "center" });
+  }
+
+  if (receiptBranding.website) {
+    headerY += 13;
+    doc.text(receiptBranding.website, pageWidth / 2, headerY, { align: "center" });
+  }
+
+  // Top-right boxed single-line QUOTATION badge
+  const badgeW = 96;
+  const badgeH = 22;
+  const badgeX = pageWidth - margin - badgeW;
+  const badgeY = margin;
+  doc.setDrawColor(34, 34, 34);
+  doc.setLineWidth(1.2);
+  doc.rect(badgeX, badgeY, badgeW, badgeH);
+  doc.setTextColor(17, 17, 17);
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(10);
+  doc.text("QUOTATION", badgeX + badgeW / 2, badgeY + 14.5, { align: "center" });
+
+  const fittedLogo = logoAsset
+    ? computeFittedLogoDimensions(logoAsset.width, logoAsset.height, 68, 52)
+    : null;
+  const minLogoDividerY = fittedLogo ? margin + fittedLogo.height + 10 : 0;
+  const dividerY = Math.max(headerY + 10, badgeY + badgeH + 14, minLogoDividerY);
+
+  // Top-left official M. BILAL logo
+  if (logoAsset?.dataUrl && fittedLogo) {
+    try {
+      const logoY = margin + Math.max(0, (dividerY - margin - 6 - fittedLogo.height) / 2);
+      doc.addImage(logoAsset.dataUrl, "PNG", margin, logoY, fittedLogo.width, fittedLogo.height);
+    } catch {
+      // Never break PDF download if image embedding fails
+    }
+  }
+
+  doc.setDrawColor(34, 34, 34);
+  doc.setLineWidth(1.2);
+  doc.line(margin, dividerY, pageWidth - margin, dividerY);
+
+  // Bordered Customer & Quotation Metadata Box
+  const metaTopY = dividerY + 10;
+  const leftLines = [`Customer: ${customerName}`];
+  if (customerTypeLabel) leftLines.push(`Type: ${customerTypeLabel}`);
+  if (customerPhone) leftLines.push(`Phone: ${customerPhone}`);
+  if (customerAddress) leftLines.push(`Address: ${customerAddress}`);
+
+  const rightLines = [
+    ["Quotation #:", displayQuotationNo],
+    ["Date:", created.toLocaleDateString("en-PK", { day: "2-digit", month: "short", year: "numeric" })],
+    ...(validUntil && !Number.isNaN(validUntil.getTime())
+      ? [["Valid Until:", validUntil.toLocaleDateString("en-PK", { day: "2-digit", month: "short", year: "numeric" })]]
+      : []),
+    ["Status:", String(quotation.status || "PENDING")],
+  ];
+
+  const metaRows = Math.max(leftLines.length, rightLines.length);
+  const metaHeight = Math.max(54, metaRows * 14 + 16);
+  const midX = margin + contentWidth * 0.52;
+
+  doc.setDrawColor(34, 34, 34);
+  doc.setLineWidth(0.7);
+  doc.rect(margin, metaTopY, contentWidth, metaHeight);
+  doc.line(midX, metaTopY, midX, metaTopY + metaHeight);
+
+  doc.setTextColor(17, 17, 17);
+  doc.setFontSize(9);
+  leftLines.forEach((line, idx) => {
+    doc.setFont("helvetica", idx === 0 ? "bold" : "normal");
+    doc.text(line, margin + 8, metaTopY + 15 + idx * 14, { maxWidth: midX - margin - 16 });
+  });
+
+  rightLines.forEach(([label, val], idx) => {
+    const rowY = metaTopY + 15 + idx * 14;
+    doc.setFont("helvetica", "bold");
+    doc.text(label, midX + 8, rowY);
+    doc.setFont("helvetica", idx === 0 ? "bold" : "normal");
+    doc.text(String(val), pageWidth - margin - 8, rowY, { align: "right" });
+  });
+
+  // Article-wise Item Table
+  const itemRows = items.map((it, idx) => {
+    const articleCode = safeTrim(it.articleCode) || safeTrim(it.sku) || "—";
+    const name = safeTrim(it.productName) || safeTrim(it.name) || "Article";
+    const qty = Number(it.quantity || 0);
+    const rate = Number(it.unitPrice || 0);
+    const disc = Number(it.discountAmount || 0);
+    const total = Number(it.totalPrice ?? Math.max(0, qty * rate - disc));
+    return [
+      String(idx + 1),
+      articleCode,
+      name,
       String(qty),
       fmtPkr(rate),
-      fmtPkr(disc),
-      fmtPkr(tax),
+      disc > 0 ? fmtPkr(disc) : "—",
       fmtPkr(total),
     ];
   });
 
   autoTable(doc, {
-    startY: 158,
-    head: [["#", "Item", "Qty", "Unit Price", "Discount", "Tax", "Total"]],
+    startY: metaTopY + metaHeight + 12,
+    margin: { left: margin, right: margin },
+    head: [["Sr #", "Article Code", "Item Name", "Qty", "Rate", "Discount", "Amount"]],
     body: itemRows,
     theme: "grid",
     headStyles: {
-      fillColor: [30, 98, 236],
-      textColor: [255, 255, 255],
+      fillColor: [242, 242, 242],
+      textColor: [17, 17, 17],
       fontStyle: "bold",
-      fontSize: 9,
+      fontSize: 8.5,
+      lineColor: [34, 34, 34],
+      lineWidth: 0.6,
     },
     bodyStyles: {
-      textColor: [9, 13, 26],
-      fontSize: 9,
+      textColor: [17, 17, 17],
+      fontSize: 8.5,
       cellPadding: 5,
+      lineColor: [34, 34, 34],
+      lineWidth: 0.4,
     },
     columnStyles: {
-      0: { cellWidth: 26, halign: "center" },
-      1: { cellWidth: 190 },
-      2: { cellWidth: 42, halign: "right" },
-      3: { cellWidth: 72, halign: "right" },
-      4: { cellWidth: 62, halign: "right" },
-      5: { cellWidth: 55, halign: "right" },
-      6: { cellWidth: 76, halign: "right" },
+      0: { cellWidth: 28, halign: "center" },
+      1: { cellWidth: 74, fontStyle: "bold" },
+      2: { cellWidth: "auto" },
+      3: { cellWidth: 38, halign: "center" },
+      4: { cellWidth: 74, halign: "right" },
+      5: { cellWidth: 62, halign: "right" },
+      6: { cellWidth: 80, halign: "right", fontStyle: "bold" },
     },
   });
 
-  const finalY = (doc.lastAutoTable?.finalY || 220) + 18;
-  const totalAmt = Number(sale.totalAmount || 0);
-  const paidAmt = Number(sale.paidAmount || 0);
-  const dueAmt = Number(sale.dueAmount ?? Math.max(0, totalAmt - paidAmt));
+  let bottomY = (doc.lastAutoTable?.finalY || metaTopY + metaHeight + 60) + 14;
+  if (bottomY > pageHeight - 160) {
+    doc.addPage();
+    bottomY = margin + 10;
+  }
 
-  const summaryLines = [
-    ["Subtotal:", fmtPkr(sale.subtotal || 0)],
-    ...(Number(sale.discountAmount || 0) > 0 ? [["Order Discount:", `-${fmtPkr(sale.discountAmount)}`]] : []),
-    ...(Number(sale.taxAmount || 0) > 0 ? [["Tax:", fmtPkr(sale.taxAmount)]] : []),
-    ...(Number(sale.shippingFee || 0) > 0 ? [["Shipping:", fmtPkr(sale.shippingFee)]] : []),
-    ["Grand Total:", fmtPkr(totalAmt)],
-    ["Paid Amount:", fmtPkr(paidAmt)],
-    ...(dueAmt > 0 ? [["Balance Due:", fmtPkr(dueAmt)]] : []),
+  // Left: Summary & Notes | Right: Totals Table
+  const gap = 14;
+  const leftBoxW = contentWidth * 0.52 - gap / 2;
+  const rightBoxW = contentWidth - leftBoxW - gap;
+  const rightBoxX = margin + leftBoxW + gap;
+
+  const subtotal = Number(quotation.subtotal || 0);
+  const discountAmount = Number(quotation.discountAmount || 0);
+  const taxAmount = Number(quotation.taxAmount || 0);
+  const totalAmount = Number(quotation.totalAmount || 0);
+  const notesText = safeTrim(quotation.notes);
+
+  const summaryInfoRows = [
+    ["Total Articles:", String(items.length)],
+    ["Total Quantity:", String(totalQty)],
   ];
 
-  let yPos = finalY;
-  for (const [label, val] of summaryLines) {
-    doc.setFont("helvetica", label === "Grand Total:" || label === "Balance Due:" ? "bold" : "normal");
-    doc.setFontSize(label === "Grand Total:" ? 11 : 9.5);
-    doc.text(label, pageWidth - 185, yPos);
-    doc.text(val, pageWidth - 36, yPos, { align: "right" });
-    yPos += 16;
-  }
+  const totalRows = [
+    ["Subtotal", fmtPkr(subtotal)],
+    ...(discountAmount > 0 ? [["Overall Discount", `-${fmtPkr(discountAmount)}`]] : []),
+    ...(taxAmount > 0 ? [["Sales Tax", fmtPkr(taxAmount)]] : []),
+    ["Grand Total", fmtPkr(totalAmount)],
+  ];
 
-  const footerTerms = settings?.invoice?.footerTerms || settings?.policies?.terms || "";
-  if (footerTerms) {
+  const notesLines = notesText
+    ? doc.splitTextToSize(`Notes / Terms: ${notesText}`, leftBoxW - 16)
+    : [];
+  const leftBoxH = 26 + summaryInfoRows.length * 14 + (notesLines.length ? notesLines.length * 12 + 10 : 8);
+  const rightBoxH = totalRows.length * 20;
+  const sectionH = Math.max(leftBoxH, rightBoxH);
+
+  // Left Summary Box
+  doc.setDrawColor(34, 34, 34);
+  doc.setLineWidth(0.7);
+  doc.rect(margin, bottomY, leftBoxW, leftBoxH);
+  doc.setFillColor(242, 242, 242);
+  doc.rect(margin, bottomY, leftBoxW, 20, "FD");
+  doc.setTextColor(17, 17, 17);
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(9);
+  doc.text("Quotation Summary", margin + 8, bottomY + 13);
+
+  summaryInfoRows.forEach(([label, val], idx) => {
+    const rowY = bottomY + 34 + idx * 14;
     doc.setFont("helvetica", "normal");
     doc.setFontSize(8.5);
-    doc.setTextColor(90, 100, 120);
-    doc.text(String(footerTerms), 36, pageHeight - 36, { maxWidth: pageWidth - 72 });
+    doc.text(label, margin + 8, rowY);
+    doc.setFont("helvetica", "bold");
+    doc.text(val, margin + leftBoxW - 8, rowY, { align: "right" });
+  });
+
+  if (notesLines.length > 0) {
+    const notesStartY = bottomY + 34 + summaryInfoRows.length * 14 + 4;
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(8.2);
+    doc.setTextColor(51, 51, 51);
+    doc.text(notesLines, margin + 8, notesStartY);
   }
 
-  doc.save(`${sale.invoiceNumber || "Invoice"}.pdf`);
+  // Right Totals Box
+  doc.setTextColor(17, 17, 17);
+  totalRows.forEach(([label, val], idx) => {
+    const rowY = bottomY + idx * 20;
+    const isGrand = label === "Grand Total";
+    doc.setDrawColor(34, 34, 34);
+    doc.setLineWidth(0.7);
+    if (isGrand) {
+      doc.setFillColor(242, 242, 242);
+      doc.rect(rightBoxX, rowY, rightBoxW, 20, "FD");
+    } else {
+      doc.rect(rightBoxX, rowY, rightBoxW, 20);
+    }
+    doc.setFont("helvetica", isGrand ? "bold" : "normal");
+    doc.setFontSize(isGrand ? 10 : 9);
+    doc.text(label, rightBoxX + 8, rowY + 13);
+    doc.text(val, rightBoxX + rightBoxW - 8, rowY + 13, { align: "right" });
+  });
+
+  // Clean Professional Footer
+  let footerY = bottomY + sectionH + 16;
+  if (footerY + 26 > pageHeight - margin) {
+    doc.addPage();
+    footerY = margin + 8;
+  }
+
+  doc.setDrawColor(34, 34, 34);
+  doc.setLineWidth(0.9);
+  doc.line(margin, footerY, pageWidth - margin, footerY);
+
+  doc.setTextColor(51, 51, 51);
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(8.5);
+  doc.text(
+    "This is a price quotation prepared by M. Bilal Collection and does not constitute a tax invoice or stock reservation.",
+    pageWidth / 2,
+    footerY + 14,
+    { align: "center", maxWidth: contentWidth }
+  );
+
+  if (!options.skipSave) {
+    doc.save(`${safeTrim(quotation.quotationNumber) || "Quotation"}.pdf`);
+  }
+  return doc;
 }
 
 /**
@@ -4416,49 +5028,30 @@ export function exportShiftsToExcel(rows) {
   XLSX.writeFile(workbook, `MR_BILAL_Shifts_${dateTag}.xlsx`);
 }
 
-export function exportSalesReportToPdf(rows, summary = {}, filters = {}) {
-  const doc = new jsPDF({ orientation: "landscape", unit: "pt", format: "a4" });
-  const pageWidth = doc.internal.pageSize.getWidth();
-  const pageHeight = doc.internal.pageSize.getHeight();
-
-  // Branded Navy header band
-  doc.setFillColor(14, 27, 66); // #0E1B42
-  doc.rect(0, 0, pageWidth, 64, "F");
-
-  doc.setTextColor(255, 255, 255);
-  doc.setFont("helvetica", "bold");
-  doc.setFontSize(18);
-  doc.text("M. BILAL — Sales Report", 36, 30);
-
-  doc.setFont("helvetica", "normal");
-  doc.setFontSize(9.5);
-  const filterParts = [];
-  if (filters.dateLabel) filterParts.push(`Date: ${filters.dateLabel}`);
-  if (filters.storeLabel) filterParts.push(`Store: ${filters.storeLabel}`);
-  if (filters.productLabel) filterParts.push(`Product: ${filters.productLabel}`);
-  const filterSuffix = filterParts.length ? `   |   ${filterParts.join(" | ")}` : "";
-  doc.text(
-    `Generated: ${new Date().toLocaleString("en-PK")}   |   Products: ${rows.length}${filterSuffix}`,
-    36,
-    48
-  );
-
-  // Summary strip
+export async function exportSalesReportToPdf(rows, summary = {}, filters = {}, options = {}) {
   const fmtRs = (v) =>
     `Rs ${Number(v || 0).toLocaleString("en-PK", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-  doc.setFillColor(244, 247, 252);
-  doc.rect(36, 74, pageWidth - 72, 28, "F");
-  doc.setTextColor(14, 27, 66);
-  doc.setFont("helvetica", "bold");
-  doc.setFontSize(9.5);
-  doc.text(
-    `Total Amount: ${fmtRs(summary.totalSales)}     |     Total Paid: ${fmtRs(summary.totalPaid)}     |     Total Unpaid: ${fmtRs(summary.totalUnpaid)}     |     Overdue: ${fmtRs(summary.overdue)}`,
-    48,
-    92
-  );
 
-  autoTable(doc, {
-    startY: 112,
+  const metadataParts = [
+    `Generated: ${new Date().toLocaleString("en-PK")}`,
+    `Products: ${rows.length}`,
+    filters.dateLabel ? `Date: ${filters.dateLabel}` : "",
+    filters.storeLabel ? `Store: ${filters.storeLabel}` : "",
+    filters.productLabel ? `Product: ${filters.productLabel}` : "",
+  ];
+
+  const summaryMetrics = [
+    { label: "Total Amount", value: fmtRs(summary.totalSales) },
+    { label: "Total Paid", value: fmtRs(summary.totalPaid) },
+    { label: "Total Unpaid", value: fmtRs(summary.totalUnpaid) },
+    { label: "Overdue", value: fmtRs(summary.overdue) },
+  ];
+
+  const dateTag = new Date().toISOString().slice(0, 10);
+  return generateBrandedReportPdf({
+    reportTitle: "Sales Report",
+    metadataParts,
+    summaryMetrics,
     head: [["#", "Product Name", "SKU", "Category", "Brand", "Sold Qty", "Sold Amount", "Instock Qty (Current)"]],
     body: rows.map((r, idx) => [
       String(idx + 1),
@@ -4470,22 +5063,6 @@ export function exportSalesReportToPdf(rows, summary = {}, filters = {}) {
       fmtRs(r.rawSoldAmount ?? r.soldAmount ?? 0),
       String(Number(r.rawInstockQty ?? r.instockQty ?? 0)),
     ]),
-    headStyles: {
-      fillColor: [30, 98, 236], // #1E62EC Royal Blue
-      textColor: [255, 255, 255],
-      fontStyle: "bold",
-      fontSize: 9,
-      halign: "left",
-    },
-    bodyStyles: {
-      textColor: [9, 13, 26],
-      fontSize: 8.5,
-      cellPadding: 6,
-      overflow: "linebreak",
-    },
-    alternateRowStyles: {
-      fillColor: [244, 247, 252],
-    },
     columnStyles: {
       0: { cellWidth: 28, halign: "center" },
       1: { cellWidth: 185 },
@@ -4496,17 +5073,10 @@ export function exportSalesReportToPdf(rows, summary = {}, filters = {}) {
       6: { cellWidth: 105, halign: "right" },
       7: { cellWidth: 85, halign: "right" },
     },
-    margin: { left: 36, right: 36 },
-    didDrawPage: (data) => {
-      doc.setFontSize(8);
-      doc.setTextColor(90, 100, 120);
-      doc.text("M. BILAL POS — Sales Report Export", 36, pageHeight - 20);
-      doc.text(`Page ${data.pageNumber}`, pageWidth - 70, pageHeight - 20);
-    },
+    orientation: "landscape",
+    filename: `MR_BILAL_Sales_Report_${dateTag}.pdf`,
+    options,
   });
-
-  const dateTag = new Date().toISOString().slice(0, 10);
-  doc.save(`MR_BILAL_Sales_Report_${dateTag}.pdf`);
 }
 
 export function exportSalesReportToExcel(rows, summary = {}, filters = {}) {
@@ -4578,82 +5148,46 @@ export function exportSalesReportToExcel(rows, summary = {}, filters = {}) {
   XLSX.writeFile(workbook, `MR_BILAL_Sales_Report_${dateTag}.xlsx`);
 }
 
-export function exportGenericReportToPdf({
+export async function exportGenericReportToPdf({
   reportTitle,
   rows,
   columns,
   summaryItems = [],
   filterLabel = "",
   filenamePrefix,
+  orientation,
+  options = {},
 }) {
-  const doc = new jsPDF({ orientation: "landscape", unit: "pt", format: "a4" });
-  const pageWidth = doc.internal.pageSize.getWidth();
-  const pageHeight = doc.internal.pageSize.getHeight();
+  const metadataParts = [
+    `Generated: ${new Date().toLocaleString("en-PK")}`,
+    `Total Records: ${rows.length}`,
+    filterLabel || "",
+  ];
 
-  // Branded Navy header band
-  doc.setFillColor(14, 27, 66); // #0E1B42
-  doc.rect(0, 0, pageWidth, 64, "F");
+  const colStyles = {
+    0: { cellWidth: 26, halign: "center" },
+  };
+  columns.forEach((c, idx) => {
+    if (c.isNumeric || c.isCurrency) {
+      colStyles[idx + 1] = { halign: "right" };
+    }
+  });
 
-  doc.setTextColor(255, 255, 255);
-  doc.setFont("helvetica", "bold");
-  doc.setFontSize(18);
-  doc.text(reportTitle, 36, 30);
-
-  doc.setFont("helvetica", "normal");
-  doc.setFontSize(9.5);
-  const filterSuffix = filterLabel ? `   |   ${filterLabel}` : "";
-  doc.text(
-    `Generated: ${new Date().toLocaleString("en-PK")}   |   Total Rows: ${rows.length}${filterSuffix}`,
-    36,
-    48
-  );
-
-  let startY = 78;
-  if (summaryItems.length > 0) {
-    doc.setFillColor(244, 247, 252);
-    doc.rect(36, 74, pageWidth - 72, 28, "F");
-    doc.setTextColor(14, 27, 66);
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(9.5);
-    const summaryText = summaryItems.map((s) => `${s.label}: ${s.value}`).join("     |     ");
-    doc.text(summaryText, 48, 92);
-    startY = 112;
-  }
-
-  autoTable(doc, {
-    startY,
+  const dateTag = new Date().toISOString().slice(0, 10);
+  return generateBrandedReportPdf({
+    reportTitle,
+    metadataParts,
+    summaryMetrics: summaryItems,
     head: [["#", ...columns.map((c) => c.title)]],
     body: rows.map((row, idx) => [
       String(idx + 1),
       ...columns.map((c) => String(row[c.dataIndex] ?? "—")),
     ]),
-    headStyles: {
-      fillColor: [30, 98, 236], // #1E62EC Royal Blue
-      textColor: [255, 255, 255],
-      fontStyle: "bold",
-      fontSize: 9,
-      halign: "left",
-    },
-    bodyStyles: {
-      textColor: [9, 13, 26],
-      fontSize: 8.5,
-      cellPadding: 6,
-      overflow: "linebreak",
-    },
-    alternateRowStyles: {
-      fillColor: [244, 247, 252],
-    },
-    margin: { left: 36, right: 36 },
-    didDrawPage: (data) => {
-      doc.setFontSize(8);
-      doc.setTextColor(90, 100, 120);
-      doc.text(`${reportTitle} — Export`, 36, pageHeight - 20);
-      doc.text(`Page ${data.pageNumber}`, pageWidth - 70, pageHeight - 20);
-    },
+    columnStyles: colStyles,
+    orientation: orientation || (columns.length > 5 ? "landscape" : "portrait"),
+    filename: `${filenamePrefix}_${dateTag}.pdf`,
+    options,
   });
-
-  const dateTag = new Date().toISOString().slice(0, 10);
-  doc.save(`${filenamePrefix}_${dateTag}.pdf`);
 }
 
 export function exportGenericReportToExcel({
@@ -4752,44 +5286,24 @@ export function exportGenericReportToCsv({ rows, columns, filenamePrefix }) {
   URL.revokeObjectURL(url);
 }
 
-export function exportPurchaseReportToPdf(rows, summary = {}, filters = {}) {
-  const doc = new jsPDF({ orientation: "landscape", unit: "pt", format: "a4" });
-  const pageWidth = doc.internal.pageSize.getWidth();
-  const pageHeight = doc.internal.pageSize.getHeight();
-
-  doc.setFillColor(14, 27, 66); // #0E1B42
-  doc.rect(0, 0, pageWidth, 64, "F");
-
-  doc.setTextColor(255, 255, 255);
-  doc.setFont("helvetica", "bold");
-  doc.setFontSize(18);
-  doc.text("M. BILAL — Purchase Report", 36, 30);
-
-  doc.setFont("helvetica", "normal");
-  doc.setFontSize(9.5);
-  const filterParts = [];
-  if (filters.dateLabel) filterParts.push(`Date: ${filters.dateLabel}`);
-  if (filters.storeLabel) filterParts.push(`Store: ${filters.storeLabel}`);
-  if (filters.productLabel) filterParts.push(`Product: ${filters.productLabel}`);
-  const filterSuffix = filterParts.length ? `   |   ${filterParts.join(" | ")}` : "";
-  doc.text(
-    `Generated: ${new Date().toLocaleString("en-PK")}   |   Products: ${rows.length}${filterSuffix}`,
-    36,
-    48
-  );
-
+export async function exportPurchaseReportToPdf(rows, summary = {}, filters = {}, options = {}) {
   const fmtRs = (v) =>
     `Rs ${Number(v || 0).toLocaleString("en-PK", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-  doc.setFillColor(244, 247, 252);
-  doc.rect(36, 74, pageWidth - 72, 28, "F");
-  doc.setTextColor(14, 27, 66);
-  doc.setFont("helvetica", "bold");
-  doc.setFontSize(9.5);
-  doc.text(
-    `Total Purchase Amount: ${fmtRs(summary.totalPurchaseAmount)}     |     Total Paid: ${fmtRs(summary.totalPaid)}     |     Total Due: ${fmtRs(summary.totalDue)}     |     Purchased Qty: ${Number(summary.totalPurchasedQty ?? 0)}`,
-    48,
-    92
-  );
+
+  const metadataParts = [
+    `Generated: ${new Date().toLocaleString("en-PK")}`,
+    `Products: ${rows.length}`,
+    filters.dateLabel ? `Date: ${filters.dateLabel}` : "",
+    filters.storeLabel ? `Store: ${filters.storeLabel}` : "",
+    filters.productLabel ? `Product: ${filters.productLabel}` : "",
+  ];
+
+  const summaryMetrics = [
+    { label: "Total Purchases", value: fmtRs(summary.totalPurchaseAmount) },
+    { label: "Total Paid", value: fmtRs(summary.totalPaid) },
+    { label: "Total Due", value: fmtRs(summary.totalDue) },
+    { label: "Purchased Qty", value: String(Number(summary.totalPurchasedQty ?? 0)) },
+  ];
 
   const bodyRows = rows.length
     ? rows.map((r, idx) => [
@@ -4803,26 +5317,13 @@ export function exportPurchaseReportToPdf(rows, summary = {}, filters = {}) {
       ])
     : [["—", "No purchase records found for the selected filters.", "—", "—", "0", "Rs 0.00", "0"]];
 
-  autoTable(doc, {
-    startY: 112,
+  const dateTag = new Date().toISOString().slice(0, 10);
+  return generateBrandedReportPdf({
+    reportTitle: "Purchase Report",
+    metadataParts,
+    summaryMetrics,
     head: [["#", "Product Name", "SKU", "Supplier", "Purchase Qty", "Purchase Amount (Rs)", "Current Stock Qty"]],
     body: bodyRows,
-    headStyles: {
-      fillColor: [30, 98, 236], // #1E62EC
-      textColor: [255, 255, 255],
-      fontStyle: "bold",
-      fontSize: 9,
-      halign: "left",
-    },
-    bodyStyles: {
-      textColor: [9, 13, 26],
-      fontSize: 8.5,
-      cellPadding: 6,
-      overflow: "linebreak",
-    },
-    alternateRowStyles: {
-      fillColor: [244, 247, 252],
-    },
     columnStyles: {
       0: { cellWidth: 28, halign: "center" },
       1: { cellWidth: 195 },
@@ -4832,17 +5333,10 @@ export function exportPurchaseReportToPdf(rows, summary = {}, filters = {}) {
       5: { cellWidth: 115, halign: "right" },
       6: { cellWidth: 95, halign: "right" },
     },
-    margin: { left: 36, right: 36 },
-    didDrawPage: (data) => {
-      doc.setFontSize(8);
-      doc.setTextColor(90, 100, 120);
-      doc.text("M. BILAL POS — Purchase Report Export", 36, pageHeight - 20);
-      doc.text(`Page ${data.pageNumber}`, pageWidth - 70, pageHeight - 20);
-    },
+    orientation: "landscape",
+    filename: `MR_BILAL_Purchase_Report_${dateTag}.pdf`,
+    options,
   });
-
-  const dateTag = new Date().toISOString().slice(0, 10);
-  doc.save(`MR_BILAL_Purchase_Report_${dateTag}.pdf`);
 }
 
 export function exportPurchaseReportToExcel(rows, summary = {}, filters = {}) {
@@ -4911,45 +5405,25 @@ export function exportPurchaseReportToExcel(rows, summary = {}, filters = {}) {
   XLSX.writeFile(workbook, `MR_BILAL_Purchase_Report_${dateTag}.xlsx`);
 }
 
-export function exportExpenseReportToPdf(rows, summary = {}, filters = {}) {
-  const doc = new jsPDF({ orientation: "landscape", unit: "pt", format: "a4" });
-  const pageWidth = doc.internal.pageSize.getWidth();
-  const pageHeight = doc.internal.pageSize.getHeight();
-
-  doc.setFillColor(14, 27, 66); // #0E1B42
-  doc.rect(0, 0, pageWidth, 64, "F");
-
-  doc.setTextColor(255, 255, 255);
-  doc.setFont("helvetica", "bold");
-  doc.setFontSize(18);
-  doc.text("M. BILAL — Expense Report", 36, 30);
-
-  doc.setFont("helvetica", "normal");
-  doc.setFontSize(9.5);
-  const filterParts = [];
-  if (filters.dateLabel) filterParts.push(`Date: ${filters.dateLabel}`);
-  if (filters.categoryLabel) filterParts.push(`Category: ${filters.categoryLabel}`);
-  if (filters.paymentLabel) filterParts.push(`Payment: ${filters.paymentLabel}`);
-  if (filters.statusLabel) filterParts.push(`Status: ${filters.statusLabel}`);
-  const filterSuffix = filterParts.length ? `   |   ${filterParts.join(" | ")}` : "";
-  doc.text(
-    `Generated: ${new Date().toLocaleString("en-PK")}   |   Records: ${rows.length}${filterSuffix}`,
-    36,
-    48
-  );
-
+export async function exportExpenseReportToPdf(rows, summary = {}, filters = {}, options = {}) {
   const fmtRs = (v) =>
     `Rs ${Number(v || 0).toLocaleString("en-PK", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-  doc.setFillColor(244, 247, 252);
-  doc.rect(36, 74, pageWidth - 72, 28, "F");
-  doc.setTextColor(14, 27, 66);
-  doc.setFont("helvetica", "bold");
-  doc.setFontSize(9.5);
-  doc.text(
-    `Total Expenses: ${fmtRs(summary.totalExpenses)}     |     Base Amount: ${fmtRs(summary.baseAmount)}     |     Tax: ${fmtRs(summary.taxAmount)}     |     Count: ${Number(summary.expenseCount ?? rows.length)}`,
-    48,
-    92
-  );
+
+  const metadataParts = [
+    `Generated: ${new Date().toLocaleString("en-PK")}`,
+    `Records: ${rows.length}`,
+    filters.dateLabel ? `Date: ${filters.dateLabel}` : "",
+    filters.categoryLabel ? `Category: ${filters.categoryLabel}` : "",
+    filters.paymentLabel ? `Payment: ${filters.paymentLabel}` : "",
+    filters.statusLabel ? `Status: ${filters.statusLabel}` : "",
+  ];
+
+  const summaryMetrics = [
+    { label: "Total Expenses", value: fmtRs(summary.totalExpenses) },
+    { label: "Base Amount", value: fmtRs(summary.baseAmount) },
+    { label: "Tax", value: fmtRs(summary.taxAmount) },
+    { label: "Count", value: String(Number(summary.expenseCount ?? rows.length)) },
+  ];
 
   const bodyRows = rows.length
     ? rows.map((r, idx) => [
@@ -4964,26 +5438,13 @@ export function exportExpenseReportToPdf(rows, summary = {}, filters = {}) {
       ])
     : [["—", "No expense records found for the selected filters.", "—", "—", "—", "—", "Rs 0.00", "—"]];
 
-  autoTable(doc, {
-    startY: 112,
+  const dateTag = new Date().toISOString().slice(0, 10);
+  return generateBrandedReportPdf({
+    reportTitle: "Expense Report",
+    metadataParts,
+    summaryMetrics,
     head: [["#", "Expense Name", "Category", "Description", "Payment Method", "Date", "Amount (Rs)", "Status"]],
     body: bodyRows,
-    headStyles: {
-      fillColor: [30, 98, 236], // #1E62EC
-      textColor: [255, 255, 255],
-      fontStyle: "bold",
-      fontSize: 9,
-      halign: "left",
-    },
-    bodyStyles: {
-      textColor: [9, 13, 26],
-      fontSize: 8.5,
-      cellPadding: 6,
-      overflow: "linebreak",
-    },
-    alternateRowStyles: {
-      fillColor: [244, 247, 252],
-    },
     columnStyles: {
       0: { cellWidth: 26, halign: "center" },
       1: { cellWidth: 105 },
@@ -4994,17 +5455,10 @@ export function exportExpenseReportToPdf(rows, summary = {}, filters = {}) {
       6: { cellWidth: 105, halign: "right" },
       7: { cellWidth: 72, halign: "center" },
     },
-    margin: { left: 36, right: 36 },
-    didDrawPage: (data) => {
-      doc.setFontSize(8);
-      doc.setTextColor(90, 100, 120);
-      doc.text("M. BILAL POS — Expense Report Export", 36, pageHeight - 20);
-      doc.text(`Page ${data.pageNumber}`, pageWidth - 70, pageHeight - 20);
-    },
+    orientation: "landscape",
+    filename: `MR_BILAL_Expense_Report_${dateTag}.pdf`,
+    options,
   });
-
-  const dateTag = new Date().toISOString().slice(0, 10);
-  doc.save(`MR_BILAL_Expense_Report_${dateTag}.pdf`);
 }
 
 export function exportExpenseReportToExcel(rows, summary = {}, filters = {}) {

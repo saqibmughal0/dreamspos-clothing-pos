@@ -651,13 +651,6 @@ export const TowColData = [
                 base: 'general-settings',
                 subMenusTwo: [
                   {
-                    menuValue: 'Profile',
-                    route: routes.profilesettings,
-                    base: 'profile-settings',
-                    hasSubRoute: false,
-                    showSubRoute: false,
-                  },
-                  {
                     menuValue: 'Security',
                     route: routes.securitysettings,
                     base: 'security-settings',
@@ -668,13 +661,6 @@ export const TowColData = [
                     menuValue: 'Notifications',
                     route: routes.notificationssettings,
                     base: 'notification-settings',
-                    hasSubRoute: false,
-                    showSubRoute: false,
-                  },
-                  {
-                    menuValue: 'Connected Apps',
-                    route: routes.connectedApps,
-                    base: 'connected-apps',
                     hasSubRoute: false,
                     showSubRoute: false,
                   },
@@ -709,22 +695,6 @@ export const TowColData = [
                     menuValue: 'Preferences',
                     route: routes.preference,
                     base: 'preferences',
-                  },
-                  {
-                    menuValue: 'Appearance',
-                    route: routes.appearance,
-                    base: 'appearance',
-                  },
-                  {
-                    menuValue: 'Language',
-                    route: routes.language,
-                    base: 'language',
-                    base2: 'add-language',
-                  },
-                  {
-                    menuValue: 'Authentication',
-                    route: routes.authenticationSettings,
-                    base: 'authentication-settings',
                   },
                   {
                     menuValue: 'AI Settings',

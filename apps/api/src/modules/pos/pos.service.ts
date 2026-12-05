@@ -240,13 +240,24 @@ export class PosService {
 
       // Normalize Walk-in Customer (null) vs registered customer (must exist in authenticated company)
       const normalizedCustomerId = input.customerId || null;
+      let savedCustomerDiscountType: "PERCENTAGE" | "FIXED" = "PERCENTAGE";
+      let savedCustomerDiscountValue = 0;
       if (normalizedCustomerId) {
         const existingCustomer = await tx.customer.findFirst({
           where: { id: normalizedCustomerId, companyId },
-          select: { id: true },
+          select: { id: true, discountType: true, discountPercent: true } as any,
         });
         if (!existingCustomer) {
           throw new BadRequestError("Selected customer was not found for your company.");
+        }
+        savedCustomerDiscountType =
+          (existingCustomer as any).discountType === "FIXED" ? "FIXED" : "PERCENTAGE";
+        const rawVal = Number((existingCustomer as any).discountPercent || 0);
+        if (Number.isFinite(rawVal) && rawVal > 0) {
+          savedCustomerDiscountValue =
+            savedCustomerDiscountType === "PERCENTAGE"
+              ? Math.min(100, Math.round(rawVal * 100) / 100)
+              : Math.round(rawVal * 100) / 100;
         }
       }
 
@@ -368,8 +379,11 @@ export class PosService {
         }
       }
 
-      // Backend-authoritative coupon validation & atomic usage increment (prevents double-discounting & over-redemption)
-      let effectiveOrderDiscount = Math.min(subtotal, Math.max(0, roundMoney(input.orderDiscount || 0)));
+      // Backend-authoritative non-stacking order discount priority:
+      // 1. Valid Coupon Discount > 2. Saved Customer Discount (Percentage % or Fixed Rs) > 3. Manual Order Discount
+      let effectiveOrderDiscount = 0;
+      let appliedCustomerDiscountType: "PERCENTAGE" | "FIXED" | null = null;
+      let appliedCustomerDiscountPercent: number | null = null;
       let appliedCouponCode: string | null = null;
       const rawCouponCode = typeof (input as any).couponCode === "string"
         ? (input as any).couponCode.trim().toUpperCase()
@@ -408,9 +422,25 @@ export class PosService {
           });
         }
 
-        // Authoritative coupon discount replaces client-supplied orderDiscount to prevent double-discounting
-        effectiveOrderDiscount = evalResult.discountAmount;
+        // Priority 1: Authoritative coupon discount replaces customer & manual order discount
+        effectiveOrderDiscount = Math.min(subtotal, Math.max(0, roundMoney(evalResult.discountAmount)));
+        appliedCustomerDiscountType = null;
+        appliedCustomerDiscountPercent = null;
         appliedCouponCode = coupon.code;
+      } else if (savedCustomerDiscountValue > 0) {
+        // Priority 2: Backend-authoritative customer saved discount (Percentage % or Fixed Rs)
+        const computedCustomerDiscount =
+          savedCustomerDiscountType === "FIXED"
+            ? roundMoney(savedCustomerDiscountValue)
+            : roundMoney((subtotal * savedCustomerDiscountValue) / 100);
+        effectiveOrderDiscount = Math.min(subtotal, Math.max(0, computedCustomerDiscount));
+        appliedCustomerDiscountType = savedCustomerDiscountType;
+        appliedCustomerDiscountPercent = savedCustomerDiscountValue;
+      } else {
+        // Priority 3: Manual order discount (only when no coupon and customer has 0 saved discount)
+        effectiveOrderDiscount = Math.min(subtotal, Math.max(0, roundMoney(input.orderDiscount || 0)));
+        appliedCustomerDiscountType = null;
+        appliedCustomerDiscountPercent = null;
       }
 
       // Calculate final total preserving existing tax order: subtotal - orderDiscount + totalTax + shippingFee
@@ -470,6 +500,8 @@ export class PosService {
           channel: input.channel,
           subtotal: roundMoney(subtotal),
           discountAmount: roundMoney(effectiveOrderDiscount),
+          customerDiscountType: appliedCustomerDiscountType,
+          customerDiscountPercent: appliedCustomerDiscountPercent,
           taxAmount: roundMoney(totalTax),
           shippingFee: roundMoney(input.shippingFee || 0),
           totalAmount: finalTotal,
@@ -521,6 +553,8 @@ export class PosService {
         notes: sale.notes || "",
         subtotal: Number(sale.subtotal),
         discountAmount: Number(sale.discountAmount),
+        customerDiscountType: appliedCustomerDiscountType,
+        customerDiscountPercent: appliedCustomerDiscountPercent,
         taxAmount: Number(sale.taxAmount),
         shippingFee: Number(sale.shippingFee),
         totalAmount: Number(sale.totalAmount),

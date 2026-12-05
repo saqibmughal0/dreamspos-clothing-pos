@@ -11,9 +11,19 @@ import {
   getCustomerDetails,
   normalizeReceiptItems,
   normalizeReceiptTotals,
+  resolveReceiptBranding,
   safeTrim,
 } from "../../core/utils/receiptHelpers";
 import { ThermalReceiptModal } from "../../core/modals/pos-modal/ThermalReceiptModal";
+
+const PAYMENT_LABELS = {
+  CASH: "Cash",
+  CARD: "Card",
+  BANK_TRANSFER: "Online / Bank Transfer",
+  GIFT_CARD: "Gift Card",
+  POINTS: "Points",
+  SPLIT: "Split",
+};
 
 const Invoicedetails = () => {
   const route = all_routes;
@@ -72,50 +82,112 @@ const Invoicedetails = () => {
     };
   }, [saleId]);
 
-  const fmt = (val) => formatCurrency(val, settings?.currency);
-  const showCompanyDetails = settings?.invoice?.showCompanyDetails ?? true;
-  const rawTitle = safeTrim(settings?.shopName || settings?.brandName);
-  const displayTitle =
-    rawTitle && !/dreams\s*apparel/i.test(rawTitle) ? rawTitle.toUpperCase() : "M. BILAL";
+  const fmt = (val) =>
+    formatCurrency(Number(val || 0), settings?.currency, {
+      minimumFractionDigits: Number(val || 0) % 1 === 0 ? 0 : 2,
+      maximumFractionDigits: 2,
+    });
+  const receiptBranding = resolveReceiptBranding(settings);
+  const displayTitle = receiptBranding.heading;
+  const businessAddress = receiptBranding.address;
+  const businessWhatsapp = receiptBranding.whatsapp;
+  const businessEmail = receiptBranding.email;
+  const businessWebsite = receiptBranding.website;
+  const headerMessage = receiptBranding.headerMessage;
+  const businessTaxNumber = receiptBranding.taxNumber;
   const logoSrc = settings?.logo ? resolveMediaUrl(settings.logo) : "/assets/img/logo.png";
 
-  const dueDays = Number(settings?.invoice?.dueDays ?? 0);
   const createdDate = sale?.createdAt ? new Date(sale.createdAt) : null;
-  const dueDate = createdDate
-    ? new Date(createdDate.getTime() + dueDays * 24 * 60 * 60 * 1000)
-    : null;
+  const formattedInvoiceDate = createdDate
+    ? createdDate.toLocaleString("en-PK", {
+        day: "2-digit",
+        month: "short",
+        year: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: true,
+      })
+    : "";
 
   const customer = getCustomerDetails(sale);
   const cashierName = getCashierName(sale);
   const items = normalizeReceiptItems(sale?.items);
   const payments = Array.isArray(sale?.payments) ? sale.payments : [];
   const totals = normalizeReceiptTotals(sale, payments);
-  const lifecycleStatus = String(sale?.status || "COMPLETED").toUpperCase();
+  const totalQty = items.reduce((sum, it) => sum + Number(it.quantity || 0), 0);
+  const billRemarks = safeTrim(sale?.notes);
+  const displayInvoice = safeTrim(sale?.invoiceNumber);
+
+  const INVOICE_POLICY_LINE_1 =
+    "Garments eligible for return/exchange within 14 days of purchase with original receipt and hangtags intact.";
+  const INVOICE_POLICY_LINE_2 =
+    "Thank you for shopping with us! Returns within 14 days, exchanges within 30 days.";
 
   return (
     <div>
       <style>{`
+        @page {
+          size: A4 portrait;
+          margin: 0;
+        }
         @media print {
+          html,
+          body {
+            margin: 0 !important;
+            padding: 0 !important;
+            height: auto !important;
+            overflow: visible !important;
+            background: #fff !important;
+            -webkit-print-color-adjust: exact !important;
+            print-color-adjust: exact !important;
+          }
           body * {
             visibility: hidden !important;
+          }
+          .header,
+          .sidebar,
+          .two-col-bar,
+          .footer,
+          .page-header,
+          .no-print {
+            display: none !important;
+          }
+          .page-wrapper,
+          .page-wrapper .content,
+          .card,
+          .card-body {
+            margin: 0 !important;
+            padding: 0 !important;
+            border: none !important;
+            box-shadow: none !important;
+            min-height: 0 !important;
+            height: auto !important;
+            background: #fff !important;
           }
           #invoice-details-printable,
           #invoice-details-printable * {
             visibility: visible !important;
           }
           #invoice-details-printable {
-            position: fixed !important;
-            left: 0 !important;
-            top: 0 !important;
+            position: static !important;
             width: 100% !important;
+            max-width: none !important;
             margin: 0 !important;
-            padding: 12mm !important;
+            padding: 12mm 14mm !important;
             border: none !important;
             box-shadow: none !important;
             background: #fff !important;
+            box-sizing: border-box !important;
           }
-          .no-print {
-            display: none !important;
+          #invoice-details-printable table {
+            page-break-inside: auto !important;
+          }
+          #invoice-details-printable tr {
+            page-break-inside: avoid !important;
+            break-inside: avoid !important;
+          }
+          #invoice-details-printable thead {
+            display: table-header-group !important;
           }
         }
       `}</style>
@@ -191,237 +263,387 @@ const Invoicedetails = () => {
               </div>
             </div>
           ) : (
-            <div className="card" id="invoice-details-printable">
+            <div className="card">
               <div className="card-body">
-                <div className="row justify-content-between align-items-center border-bottom mb-3 pb-3">
-                  <div className="col-md-6">
-                    {showCompanyDetails && (
-                      <div>
-                        <div className="mb-2">
-                          <img
-                            src={logoSrc}
-                            alt="M. BILAL Logo"
-                            style={{ maxHeight: "54px", objectFit: "contain" }}
-                            onError={(e) => {
-                              e.currentTarget.style.display = "none";
-                            }}
-                          />
+                <div
+                  id="invoice-details-printable"
+                  style={{
+                    fontFamily: "'Segoe UI', Arial, Helvetica, sans-serif",
+                    fontSize: "13px",
+                    color: "#111",
+                    backgroundColor: "#fff",
+                    width: "100%",
+                    maxWidth: "820px",
+                    margin: "0 auto",
+                    lineHeight: 1.45,
+                    padding: "18px 22px",
+                    border: "1px solid #222",
+                  }}
+                >
+                  {/* HEADER: Logo on Left + Bold M. Bilal Collection + Business Contact Details + Sales Invoice Badge */}
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      borderBottom: "2px solid #111",
+                      paddingBottom: "10px",
+                      marginBottom: "12px",
+                      gap: "12px",
+                    }}
+                  >
+                    <div style={{ flex: "0 0 110px", textAlign: "left" }}>
+                      <img
+                        src={logoSrc}
+                        alt="M. BILAL Logo"
+                        style={{
+                          maxHeight: "64px",
+                          maxWidth: "120px",
+                          objectFit: "contain",
+                        }}
+                        onError={(e) => {
+                          e.currentTarget.style.display = "none";
+                        }}
+                      />
+                    </div>
+
+                    <div style={{ flex: 1, textAlign: "center" }}>
+                      <h2
+                        style={{
+                          margin: 0,
+                          fontWeight: 900,
+                          fontSize: "28px",
+                          letterSpacing: "1.2px",
+                          color: "#000",
+                          lineHeight: 1.15,
+                        }}
+                      >
+                        {displayTitle}
+                      </h2>
+                      {headerMessage && (
+                        <div style={{ fontSize: "12px", fontWeight: 500, marginTop: "2px" }}>
+                          {headerMessage}
                         </div>
-                        <h4 className="fw-bold mb-1">{displayTitle}</h4>
-                        {settings?.address && <p className="mb-1">{settings.address}</p>}
-                        {settings?.phone && <p className="mb-1">Phone: {settings.phone}</p>}
-                        {settings?.email && <p className="mb-1">Email: {settings.email}</p>}
-                        {settings?.taxNumber && <p className="mb-0">Tax / NTN: {settings.taxNumber}</p>}
-                      </div>
-                    )}
-                  </div>
-                  <div className="col-md-6">
-                    <div className="text-md-end mb-2">
-                      <h5 className="text-gray mb-1">
-                        Invoice No{" "}
-                        <span className="text-primary fw-bold">
-                          {sale.invoiceNumber}
-                        </span>
-                      </h5>
-                      {createdDate && (
-                        <p className="mb-1 fw-medium">
-                          Invoice Date:{" "}
-                          <span className="text-dark">
-                            {createdDate.toLocaleDateString("en-PK")}
-                          </span>
-                        </p>
                       )}
-                      {dueDate && (
-                        <p className="mb-1 fw-medium">
-                          Due Date:{" "}
-                          <span className="text-dark">{dueDate.toLocaleDateString("en-PK")}</span>
-                        </p>
+                      {businessAddress && (
+                        <div style={{ fontSize: "12px", marginTop: "2px" }}>{businessAddress}</div>
                       )}
-                      <div className="d-inline-flex gap-2 mt-1">
-                        <span
-                          className={`badge ${
-                            totals.paymentStatusLabel === "Paid"
-                              ? "bg-success"
-                              : totals.paymentStatusLabel === "Partial"
-                                ? "bg-warning text-dark"
-                                : "bg-danger"
-                          }`}
-                        >
-                          {totals.paymentStatusLabel}
-                        </span>
-                        <span
-                          className={`badge ${
-                            lifecycleStatus === "VOIDED" || lifecycleStatus === "CANCELLED"
-                              ? "bg-secondary"
-                              : "bg-primary"
-                          }`}
-                        >
-                          {lifecycleStatus}
-                        </span>
-                        {sale.channel && (
-                          <span className="badge bg-light text-dark border">{sale.channel}</span>
-                        )}
-                      </div>
+                      {(businessWhatsapp || businessEmail) && (
+                        <div style={{ fontSize: "12px", marginTop: "2px" }}>
+                          {businessWhatsapp && <span>WhatsApp: {businessWhatsapp}</span>}
+                          {businessWhatsapp && businessEmail && <span> &nbsp;|&nbsp; </span>}
+                          {businessEmail && <span>{businessEmail}</span>}
+                        </div>
+                      )}
+                      {(businessWebsite || businessTaxNumber) && (
+                        <div style={{ fontSize: "11px", color: "#333", marginTop: "2px" }}>
+                          {businessWebsite && <span>{businessWebsite}</span>}
+                          {businessWebsite && businessTaxNumber && <span> &nbsp;|&nbsp; </span>}
+                          {businessTaxNumber && <span>NTN / Tax: {businessTaxNumber}</span>}
+                        </div>
+                      )}
+                    </div>
+
+                    <div style={{ flex: "0 0 auto", textAlign: "right" }}>
+                      <span
+                        style={{
+                          display: "inline-block",
+                          border: "1.5px solid #111",
+                          padding: "4px 10px",
+                          fontWeight: 700,
+                          fontSize: "11px",
+                          letterSpacing: "0.8px",
+                          textTransform: "uppercase",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        Sales Invoice
+                      </span>
                     </div>
                   </div>
-                </div>
 
-                {settings?.invoice?.headerTerms && (
-                  <div className="alert alert-light border py-2 mb-3">
-                    {settings.invoice.headerTerms}
-                  </div>
-                )}
+                  {/* TOP INFORMATION BLOCK */}
+                  <div
+                    style={{
+                      display: "grid",
+                      gridTemplateColumns: "1fr 1fr",
+                      gap: "16px",
+                      border: "1px solid #333",
+                      padding: "8px 12px",
+                      marginBottom: "12px",
+                      fontSize: "12.5px",
+                    }}
+                  >
+                    <div>
+                      <div style={{ display: "flex", gap: "6px", marginBottom: "3px" }}>
+                        <strong style={{ minWidth: "98px" }}>Customer Name:</strong>
+                        <span>{customer.name}</span>
+                      </div>
+                      {customer.phone && (
+                        <div style={{ display: "flex", gap: "6px", marginBottom: "3px" }}>
+                          <strong style={{ minWidth: "98px" }}>Contact:</strong>
+                          <span>{customer.phone}</span>
+                        </div>
+                      )}
+                      {customer.address && (
+                        <div style={{ display: "flex", gap: "6px", marginBottom: "3px" }}>
+                          <strong style={{ minWidth: "98px" }}>Address:</strong>
+                          <span>{customer.address}</span>
+                        </div>
+                      )}
+                      {billRemarks && (
+                        <div style={{ display: "flex", gap: "6px" }}>
+                          <strong style={{ minWidth: "98px" }}>Bill Remarks:</strong>
+                          <span>{billRemarks}</span>
+                        </div>
+                      )}
+                    </div>
 
-                <div className="row border-bottom mb-3 pb-3">
-                  <div className="col-md-6">
-                    <p className="text-dark mb-1 fw-semibold">Billed To</p>
-                    <h5 className="mb-1">{customer.name}</h5>
-                    {customer.phone && <p className="mb-1">Phone: {customer.phone}</p>}
-                    {customer.address && <p className="mb-1">Address: {customer.address}</p>}
-                    {sale.customer?.email && <p className="mb-0">Email: {sale.customer.email}</p>}
+                    <div>
+                      <div style={{ display: "flex", justifyContent: "space-between", gap: "6px", marginBottom: "3px" }}>
+                        <strong>Invoice No:</strong>
+                        <span style={{ fontWeight: 700 }}>{displayInvoice}</span>
+                      </div>
+                      {formattedInvoiceDate && (
+                        <div style={{ display: "flex", justifyContent: "space-between", gap: "6px", marginBottom: "3px" }}>
+                          <strong>Invoice Date:</strong>
+                          <span>{formattedInvoiceDate}</span>
+                        </div>
+                      )}
+                      {cashierName && (
+                        <div style={{ display: "flex", justifyContent: "space-between", gap: "6px" }}>
+                          <strong>Cashier:</strong>
+                          <span>{cashierName}</span>
+                        </div>
+                      )}
+                    </div>
                   </div>
-                  <div className="col-md-6 text-md-end">
-                    {cashierName && (
-                      <p className="mb-1">
-                        <strong>Biller / Cashier:</strong> {cashierName}
-                      </p>
-                    )}
-                    {sale.store?.name && (
-                      <p className="mb-1">
-                        <strong>Store:</strong> {sale.store.name}
-                      </p>
-                    )}
-                    {sale.notes && (
-                      <p className="mb-0 text-muted small">
-                        <strong>Notes:</strong> {sale.notes}
-                      </p>
-                    )}
-                  </div>
-                </div>
 
-                <div className="table-responsive mb-3">
-                  <table className="table">
-                    <thead className="thead-light">
-                      <tr>
-                        <th>Item</th>
-                        <th className="text-end">Qty</th>
-                        <th className="text-end">Unit Price</th>
-                        <th className="text-end">Discount</th>
-                        <th className="text-end">Tax</th>
-                        <th className="text-end">Total</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {items.length === 0 ? (
-                        <tr>
-                          <td colSpan={6} className="text-center text-muted py-3">
-                            No line items available for this invoice.
-                          </td>
+                  {/* ITEM TABLE */}
+                  <div className="table-responsive">
+                    <table
+                      style={{
+                        width: "100%",
+                        borderCollapse: "collapse",
+                        marginBottom: "12px",
+                        fontSize: "12.5px",
+                      }}
+                    >
+                      <thead>
+                        <tr style={{ backgroundColor: "#f2f2f2", borderTop: "1.5px solid #111", borderBottom: "1.5px solid #111" }}>
+                          <th style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "center", width: "42px" }}>
+                            Sr #
+                          </th>
+                          <th style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "left" }}>
+                            Item Name
+                          </th>
+                          <th style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "right", width: "52px" }}>
+                            Qty
+                          </th>
+                          <th style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "right", width: "86px" }}>
+                            Rate
+                          </th>
+                          <th style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "right", width: "78px" }}>
+                            Discount
+                          </th>
+                          <th style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "right", width: "72px" }}>
+                            Tax
+                          </th>
+                          <th style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "right", width: "96px" }}>
+                            Amount
+                          </th>
                         </tr>
-                      ) : (
-                        sale.items.map((item, idx) => (
-                          <tr key={item.id || idx}>
-                            <td>
-                              <h6 className="mb-0">
-                                {item.product?.name || item.name || "Item"}
-                              </h6>
-                              {(item.color || item.size) && (
-                                <small className="text-muted">
-                                  {item.color || ""} {item.size ? `[${item.size}]` : ""}
-                                </small>
-                              )}
-                            </td>
-                            <td className="text-end">{Number(item.quantity || 0)}</td>
-                            <td className="text-end">{fmt(item.unitPrice)}</td>
-                            <td className="text-end">{fmt(item.discountAmount || 0)}</td>
-                            <td className="text-end">{fmt(item.taxAmount || 0)}</td>
-                            <td className="text-end fw-medium">
-                              {fmt(item.totalPrice ?? item.subtotal ?? 0)}
+                      </thead>
+                      <tbody>
+                        {items.length === 0 ? (
+                          <tr>
+                            <td colSpan={7} style={{ border: "1px solid #333", padding: "12px", textAlign: "center", color: "#666" }}>
+                              No line items available for this invoice.
                             </td>
                           </tr>
-                        ))
+                        ) : (
+                          sale.items.map((rawItem, idx) => {
+                            const qty = Number(rawItem.quantity || 0);
+                            const rate = Number(rawItem.unitPrice ?? rawItem.price ?? 0);
+                            const lineDisc = Number(rawItem.discountAmount || 0);
+                            const lineTax = Number(rawItem.taxAmount || 0);
+                            const amount = Number(rawItem.totalPrice ?? rawItem.subtotal ?? rate * qty);
+                            const itemName = rawItem.product?.name || rawItem.name || rawItem.productName || "Item";
+                            const variantLabel = [
+                              rawItem.color || rawItem.variant?.color,
+                              rawItem.size || rawItem.variant?.size,
+                            ]
+                              .filter(Boolean)
+                              .join(" / ");
+                            return (
+                              <tr key={rawItem.id || idx}>
+                                <td style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "center", verticalAlign: "top" }}>
+                                  {idx + 1}
+                                </td>
+                                <td style={{ border: "1px solid #333", padding: "5px 6px", verticalAlign: "top" }}>
+                                  <div style={{ fontWeight: 600 }}>{itemName}</div>
+                                  {variantLabel && (
+                                    <div style={{ fontSize: "11px", color: "#444" }}>
+                                      Variant: {variantLabel}
+                                    </div>
+                                  )}
+                                </td>
+                                <td style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "right", verticalAlign: "top" }}>
+                                  {qty}
+                                </td>
+                                <td style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "right", verticalAlign: "top" }}>
+                                  {fmt(rate)}
+                                </td>
+                                <td style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "right", verticalAlign: "top" }}>
+                                  {fmt(lineDisc)}
+                                </td>
+                                <td style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "right", verticalAlign: "top" }}>
+                                  {fmt(lineTax)}
+                                </td>
+                                <td style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "right", fontWeight: 600, verticalAlign: "top" }}>
+                                  {fmt(amount)}
+                                </td>
+                              </tr>
+                            );
+                          })
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  {/* TOTALS & PAYMENT SUMMARY SECTION */}
+                  <div
+                    style={{
+                      display: "grid",
+                      gridTemplateColumns: "1fr 290px",
+                      gap: "12px",
+                      alignItems: "start",
+                    }}
+                  >
+                    {/* Left: Payment & Tender Summary */}
+                    <div
+                      style={{
+                        border: "1px solid #333",
+                        padding: "8px 10px",
+                        fontSize: "12px",
+                      }}
+                    >
+                      <div style={{ fontWeight: 700, borderBottom: "1px solid #ccc", paddingBottom: "4px", marginBottom: "6px" }}>
+                        Payment Details
+                      </div>
+                      <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "3px" }}>
+                        <span>Total Qty:</span>
+                        <strong>{totalQty}</strong>
+                      </div>
+                      <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "3px" }}>
+                        <span>Payment Status:</span>
+                        <strong>{totals.paymentStatusLabel}</strong>
+                      </div>
+                      {payments.map((pm, pIdx) => {
+                        const label = PAYMENT_LABELS[String(pm.method || "").toUpperCase()] || pm.method;
+                        return (
+                          <div key={pm.id || pIdx} style={{ display: "flex", justifyContent: "space-between", marginBottom: "3px" }}>
+                            <span>{label}:</span>
+                            <span>{fmt(Number(pm.amount || 0))}</span>
+                          </div>
+                        );
+                      })}
+                      <div style={{ display: "flex", justifyContent: "space-between", marginTop: "4px", paddingTop: "4px", borderTop: "1px dashed #999" }}>
+                        <span>Paid Amount:</span>
+                        <strong>{fmt(totals.paidAmount)}</strong>
+                      </div>
+                      {totals.changeDue > 0 && totals.dueAmount <= 0 && (
+                        <div style={{ display: "flex", justifyContent: "space-between", fontWeight: 700, marginTop: "4px" }}>
+                          <span>Change Returned:</span>
+                          <span>{fmt(totals.changeDue)}</span>
+                        </div>
                       )}
-                    </tbody>
-                  </table>
-                </div>
+                      {totals.dueAmount > 0 && (
+                        <div style={{ display: "flex", justifyContent: "space-between", fontWeight: 700, color: "#b91c1c", marginTop: "4px" }}>
+                          <span>Balance Due:</span>
+                          <span>{fmt(totals.dueAmount)}</span>
+                        </div>
+                      )}
+                    </div>
 
-                <div className="row border-bottom mb-3 pb-3">
-                  <div className="col-md-6">
-                    <p className="text-dark mb-1 fw-semibold">Recorded Payments</p>
-                    {payments.length === 0 ? (
-                      <p className="text-muted small mb-0">No payments recorded yet.</p>
-                    ) : (
-                      <ul className="list-unstyled small mb-0">
-                        {payments.map((p, idx) => (
-                          <li key={p.id || idx} className="mb-1">
-                            <strong>{p.method}:</strong> {fmt(p.amount)}
-                            {(p.referenceNumber || p.referenceNo) && (
-                              <span className="text-muted">
-                                {" "}
-                                ({p.referenceNumber || p.referenceNo})
-                              </span>
-                            )}
-                          </li>
-                        ))}
-                      </ul>
-                    )}
+                    {/* Right: Invoice Totals Box */}
+                    <table
+                      style={{
+                        width: "100%",
+                        borderCollapse: "collapse",
+                        fontSize: "12.5px",
+                      }}
+                    >
+                      <tbody>
+                        <tr>
+                          <td style={{ border: "1px solid #333", padding: "5px 8px" }}>Gross Amount</td>
+                          <td style={{ border: "1px solid #333", padding: "5px 8px", textAlign: "right", fontWeight: 600 }}>
+                            {fmt(totals.subtotal)}
+                          </td>
+                        </tr>
+                        {totals.discountAmount > 0 && (
+                          <tr>
+                            <td style={{ border: "1px solid #333", padding: "5px 8px" }}>
+                              {Number(sale?.customerDiscountPercent || 0) > 0
+                                ? sale?.customerDiscountType === "FIXED"
+                                  ? `Customer Discount (Rs ${Number(sale.customerDiscountPercent)})`
+                                  : `Customer Discount (${Number(sale.customerDiscountPercent)}%)`
+                                : "Bill Adjustment / Discount"}
+                            </td>
+                            <td style={{ border: "1px solid #333", padding: "5px 8px", textAlign: "right", fontWeight: 600 }}>
+                              -{fmt(totals.discountAmount)}
+                            </td>
+                          </tr>
+                        )}
+                        {totals.taxAmount > 0 && (
+                          <tr>
+                            <td style={{ border: "1px solid #333", padding: "5px 8px" }}>
+                              Sales Tax{settings?.tax?.rate ? ` (${settings.tax.rate}%)` : ""}
+                            </td>
+                            <td style={{ border: "1px solid #333", padding: "5px 8px", textAlign: "right", fontWeight: 600 }}>
+                              {fmt(totals.taxAmount)}
+                            </td>
+                          </tr>
+                        )}
+                        {totals.shippingFee > 0 && (
+                          <tr>
+                            <td style={{ border: "1px solid #333", padding: "5px 8px" }}>Shipping</td>
+                            <td style={{ border: "1px solid #333", padding: "5px 8px", textAlign: "right", fontWeight: 600 }}>
+                              {fmt(totals.shippingFee)}
+                            </td>
+                          </tr>
+                        )}
+                        <tr style={{ backgroundColor: "#f2f2f2" }}>
+                          <td style={{ border: "1.5px solid #111", padding: "6px 8px", fontWeight: 800, fontSize: "14px" }}>
+                            Net Bill
+                          </td>
+                          <td style={{ border: "1.5px solid #111", padding: "6px 8px", textAlign: "right", fontWeight: 800, fontSize: "14px" }}>
+                            {fmt(totals.netBill)}
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
                   </div>
-                  <div className="col-md-5 ms-auto">
-                    <div className="d-flex justify-content-between mb-2">
-                      <span>Sub Total</span>
-                      <span className="fw-medium">{fmt(totals.subtotal)}</span>
+
+                  {/* FOOTER: Return / Exchange Policy */}
+                  <div
+                    style={{
+                      marginTop: "14px",
+                      paddingTop: "10px",
+                      borderTop: "1.5px solid #111",
+                      textAlign: "center",
+                      pageBreakInside: "avoid",
+                      breakInside: "avoid",
+                    }}
+                  >
+                    <div style={{ fontSize: "11px", color: "#222", marginBottom: "4px" }}>
+                      {INVOICE_POLICY_LINE_1}
                     </div>
-                    {totals.discountAmount > 0 && (
-                      <div className="d-flex justify-content-between mb-2">
-                        <span>Discount</span>
-                        <span className="fw-medium">-{fmt(totals.discountAmount)}</span>
-                      </div>
-                    )}
-                    {totals.taxAmount > 0 && (
-                      <div className="d-flex justify-content-between mb-2">
-                        <span>Tax</span>
-                        <span className="fw-medium">{fmt(totals.taxAmount)}</span>
-                      </div>
-                    )}
-                    {totals.shippingFee > 0 && (
-                      <div className="d-flex justify-content-between mb-2">
-                        <span>Shipping</span>
-                        <span className="fw-medium">{fmt(totals.shippingFee)}</span>
-                      </div>
-                    )}
-                    <div className="d-flex justify-content-between border-top pt-2 mb-2">
-                      <h5 className="mb-0">Grand Total</h5>
-                      <h5 className="mb-0">{fmt(totals.netBill)}</h5>
+                    <div style={{ fontSize: "12px", fontWeight: 700, color: "#111" }}>
+                      {INVOICE_POLICY_LINE_2}
                     </div>
-                    <div className="d-flex justify-content-between mb-1">
-                      <span>Paid Amount</span>
-                      <span className="fw-semibold text-success">{fmt(totals.paidAmount)}</span>
-                    </div>
-                    {totals.dueAmount > 0 && (
-                      <div className="d-flex justify-content-between text-danger fw-bold">
-                        <span>Balance Due</span>
-                        <span>{fmt(totals.dueAmount)}</span>
-                      </div>
-                    )}
                   </div>
                 </div>
-
-                {(settings?.invoice?.footerTerms || settings?.policies?.terms) && (
-                  <div className="mb-2">
-                    {settings?.invoice?.footerTerms && (
-                      <div className="mb-2">
-                        <h6 className="mb-1">Invoice Terms</h6>
-                        <p className="mb-0 text-muted">{settings.invoice.footerTerms}</p>
-                      </div>
-                    )}
-                    {settings?.policies?.terms && (
-                      <div>
-                        <h6 className="mb-1">Return &amp; Exchange Policy</h6>
-                        <p className="mb-0 text-muted">{settings.policies.terms}</p>
-                      </div>
-                    )}
-                  </div>
-                )}
               </div>
             </div>
           )}

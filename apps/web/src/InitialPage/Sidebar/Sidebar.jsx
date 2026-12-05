@@ -91,14 +91,14 @@ const Sidebar = () => {
           <div className="sidebar-logo">
             <Link to={route.newdashboard} className="logo logo-normal sidebar-brand-link">
               <span className="sidebar-brand-wrap">
-                <ImageWithBasePath src="assets/img/logo-sidebar-white.png" alt="M. BILAL" className="sidebar-brand-logo" />
-                <span className="sidebar-brand-text">M. BILAL</span>
+                <ImageWithBasePath src="assets/img/logo-sidebar-white.png" alt="M. BILAL COLLECTIONS" className="sidebar-brand-logo" />
+                <span className="sidebar-brand-text">M. BILAL COLLECTIONS</span>
               </span>
             </Link>
             <Link to={route.newdashboard} className="logo logo-white sidebar-brand-link">
               <span className="sidebar-brand-wrap">
-                <ImageWithBasePath src="assets/img/logo-sidebar-white.png" alt="M. BILAL" className="sidebar-brand-logo" />
-                <span className="sidebar-brand-text">M. BILAL</span>
+                <ImageWithBasePath src="assets/img/logo-sidebar-white.png" alt="M. BILAL COLLECTIONS" className="sidebar-brand-logo" />
+                <span className="sidebar-brand-text">M. BILAL COLLECTIONS</span>
               </span>
             </Link>
             <Link to={route.newdashboard} className="logo-small sidebar-brand-link-small">

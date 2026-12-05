@@ -40,13 +40,6 @@ export const SidebarData = [
         submenu: false,
       },
       {
-        label: "Expired Products",
-        link: "/expired-products",
-        icon: 'progress-alert',
-        showSubRoute: false,
-        submenu: false,
-      },
-      {
         label: "Low Stocks",
         link: "/low-stocks",
         icon: 'trending-up-2',
@@ -61,13 +54,6 @@ export const SidebarData = [
         submenu: false,
       },
       {
-        label: "Sub Category",
-        link: "/sub-categories",
-        icon: 'carousel-vertical',
-        showSubRoute: false,
-        submenu: false,
-      },
-      {
         label: "Brands",
         link: "/brand-list",
         icon: 'triangles',
@@ -78,13 +64,6 @@ export const SidebarData = [
         label: "Units",
         link: "/units",
         icon: 'brand-unity',
-        showSubRoute: false,
-        submenu: false,
-      },
-      {
-        label: "Variant Attributes",
-        link: "/variant-attributes",
-        icon: 'checklist',
         showSubRoute: false,
         submenu: false,
       },
@@ -147,7 +126,6 @@ export const SidebarData = [
         showSubRoute: false,
         submenu: true,
         submenuItems: [
-          { label: "Online Orders", link: route.onlineorder, showSubRoute: false },
           { label: "POS Orders", link: route.posorder, showSubRoute: false },
         ],
       },
@@ -178,38 +156,6 @@ export const SidebarData = [
         icon: 'device-laptop',
         showSubRoute: false,
         submenu: false,
-      },
-    ],
-  },
-  {
-    label: "Promo",
-    submenuOpen: true,
-    submenuHdr: "Promo",
-    showSubRoute: false,
-    submenuItems: [
-      {
-        label: "Coupons",
-        link: "/coupons",
-        icon: 'ticket',
-        showSubRoute: false,
-        submenu: false,
-      },
-      {
-        label: "Gift Cards",
-        link: route.GiftCard,
-        icon: 'cards',
-        showSubRoute: false,
-        submenu: false,
-      },
-      {
-        label: "Discount",
-        icon: 'file-percent',
-        showSubRoute: false,
-        submenu: true,
-        submenuItems: [
-          { label: "Discount Plan", link: route.discountPlan, showSubRoute: false },
-          { label: "Discount", link: route.discount, showSubRoute: false },
-        ]
       },
     ],
   },
@@ -589,10 +535,8 @@ export const SidebarData = [
         showSubRoute: false,
         icon: 'settings',
         submenuItems: [
-          { label: "Profile", link: "/general-settings" },
           { label: "Security", link: "/security-settings" },
           { label: "Notifications", link: "/notification" },
-          { label: "Connected Apps", link: "/connected-apps" },
         ],
       },
       {
@@ -601,11 +545,6 @@ export const SidebarData = [
         showSubRoute: false,
         icon: 'world',
         submenuItems: [
-          {
-            label: "System Settings",
-            link: "/system-settings",
-            showSubRoute: false,
-          },
           {
             label: "Company Settings",
             link: "/company-settings",
@@ -618,17 +557,6 @@ export const SidebarData = [
           },
           { label: "Prefixes", link: "/prefixes", showSubRoute: false },
           { label: "Preference", link: "/preference", showSubRoute: false },
-          { label: "Appearance", link: "/appearance", showSubRoute: false },
-          {
-            label: "Social Authentication",
-            link: "/social-authentication",
-            showSubRoute: false,
-          },
-          {
-            label: "Language",
-            link: "/language-settings",
-            showSubRoute: false,
-          },
         ],
       },
       {

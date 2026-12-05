@@ -36,6 +36,11 @@ export const ProductCreateSchema = z.object({
   taxRate: z.number().min(0).max(100).default(0),
   taxType: z.nativeEnum(TaxType).default(TaxType.EXCLUSIVE),
   alertQuantity: z.number().int().nonnegative().default(10),
+  openingStock: z
+    .number()
+    .int("Opening stock must be a whole number")
+    .nonnegative("Opening stock cannot be negative")
+    .optional(),
   description: z.string().optional(),
   image: z.string().optional(),
   images: z.array(z.string()).optional(),
@@ -234,3 +239,40 @@ export const JournalEntryCreateSchema = z.object({
 });
 
 export type JournalEntryCreateInput = z.infer<typeof JournalEntryCreateSchema>;
+
+export const QuotationItemInputSchema = z.object({
+  productId: z.string().trim().min(1, "Product is required"),
+  variantId: z.string().trim().min(1).optional().nullable(),
+  quantity: z.coerce.number().positive("Quantity must be greater than zero"),
+  unitPrice: z.coerce.number().nonnegative("Unit price cannot be negative"),
+  discountAmount: z.coerce.number().nonnegative("Item discount cannot be negative").default(0),
+  taxAmount: z.coerce.number().nonnegative("Item tax cannot be negative").default(0)
+});
+
+export const QuotationCreateSchema = z.object({
+  customerId: z.preprocess(
+    (val) => (typeof val === "string" && val.trim() === "" ? null : val),
+    z.string().trim().min(1).optional().nullable()
+  ),
+  storeId: z.string().trim().min(1).optional(),
+  items: z
+    .array(QuotationItemInputSchema)
+    .min(1, "At least one article is required")
+    .max(200, "A quotation cannot exceed 200 line items"),
+  discountAmount: z.coerce.number().nonnegative("Overall discount cannot be negative").default(0),
+  taxAmount: z.coerce.number().nonnegative("Tax amount cannot be negative").default(0),
+  validUntil: z.preprocess(
+    (val) => (typeof val === "string" && val.trim() === "" ? null : val),
+    z.string().optional().nullable()
+  ),
+  notes: z.preprocess(
+    (val) => (typeof val === "string" && val.trim() === "" ? null : val),
+    z.string().trim().max(2000, "Notes cannot exceed 2000 characters").optional().nullable()
+  )
+});
+
+export const QuotationUpdateSchema = QuotationCreateSchema;
+
+export type QuotationItemInput = z.infer<typeof QuotationItemInputSchema>;
+export type QuotationCreateInput = z.infer<typeof QuotationCreateSchema>;
+export type QuotationUpdateInput = z.infer<typeof QuotationUpdateSchema>;

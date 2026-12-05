@@ -34,6 +34,7 @@ const AddProduct = () => {
     taxRate: "0",
     taxType: "EXCLUSIVE",
     alertQuantity: "5",
+    openingStock: "0",
     description: "",
     image: "",
   });
@@ -49,11 +50,6 @@ const AddProduct = () => {
       if (localPreviewUrl) URL.revokeObjectURL(localPreviewUrl);
     };
   }, [localPreviewUrl]);
-
-  const [hasVariants, setHasVariants] = useState(true);
-  const [variants, setVariants] = useState([
-    { size: "M", color: "Black", sku: "", barcode: "", costPrice: "", priceDiff: "0", stockQty: "0" }
-  ]);
 
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState(null);
@@ -92,21 +88,6 @@ const AddProduct = () => {
   const generateCode = () => {
     const rand = Math.floor(100000000000 + Math.random() * 900000000000).toString();
     setForm((prev) => ({ ...prev, barcode: rand }));
-  };
-
-  const addVariantRow = () => {
-    setVariants((prev) => [
-      ...prev,
-      { size: "", color: "", sku: "", barcode: "", costPrice: form.costPrice || "0", priceDiff: "0", stockQty: "0" }
-    ]);
-  };
-
-  const removeVariantRow = (idx) => {
-    setVariants((prev) => prev.filter((_, i) => i !== idx));
-  };
-
-  const updateVariant = (idx, field, val) => {
-    setVariants((prev) => prev.map((v, i) => (i === idx ? { ...v, [field]: val } : v)));
   };
 
   const handleImageUpload = async (e) => {
@@ -188,6 +169,13 @@ const AddProduct = () => {
       return;
     }
 
+    const rawOpening = String(form.openingStock ?? "0").trim();
+    const openingStock = rawOpening === "" ? 0 : Number(rawOpening);
+    if (!Number.isFinite(openingStock) || !Number.isInteger(openingStock) || openingStock < 0) {
+      setSubmitError("Opening stock must be a non-negative whole number.");
+      return;
+    }
+
     const payload = {
       name: form.name.trim(),
       sku: form.sku.trim(),
@@ -204,26 +192,10 @@ const AddProduct = () => {
       taxRate: Number(form.taxRate || 0),
       taxType: form.taxType,
       alertQuantity: parseInt(form.alertQuantity || "5", 10),
+      openingStock,
       description: form.description.trim() || undefined,
       image: form.image.trim() || undefined,
     };
-
-    if (hasVariants && variants.length > 0) {
-      payload.variants = variants.map((v, idx) => {
-        const sizePart = (v.size || "STD").trim().toUpperCase();
-        const colorPart = (v.color || "DEF").trim().toUpperCase().slice(0, 3);
-        const autoSku = `${form.sku.trim()}-${sizePart}-${colorPart}-${idx + 1}`;
-        return {
-          size: v.size.trim() || "Standard",
-          color: v.color.trim() || "Standard",
-          sku: v.sku.trim() || autoSku,
-          barcode: v.barcode.trim() || v.sku.trim() || autoSku,
-          costPrice: v.costPrice !== "" ? Number(v.costPrice) : costPrice,
-          priceDiff: Number(v.priceDiff || 0),
-          stockQty: Number(v.stockQty || 0),
-        };
-      });
-    }
 
     setSubmitting(true);
     try {
@@ -429,7 +401,7 @@ const AddProduct = () => {
             </div>
             <div className="card-body">
               <div className="row">
-                <div className="col-lg-3 col-sm-6 mb-3">
+                <div className="col-lg col-sm-6 mb-3">
                   <label className="form-label">Cost Price (Rs)<span className="text-danger ms-1">*</span></label>
                   <input
                     type="number"
@@ -442,7 +414,7 @@ const AddProduct = () => {
                     required
                   />
                 </div>
-                <div className="col-lg-3 col-sm-6 mb-3">
+                <div className="col-lg col-sm-6 mb-3">
                   <label className="form-label">Selling Price (Rs)<span className="text-danger ms-1">*</span></label>
                   <input
                     type="number"
@@ -455,7 +427,7 @@ const AddProduct = () => {
                     required
                   />
                 </div>
-                <div className="col-lg-3 col-sm-6 mb-3">
+                <div className="col-lg col-sm-6 mb-3">
                   <label className="form-label">Tax Rate (%)</label>
                   <input
                     type="number"
@@ -467,14 +439,28 @@ const AddProduct = () => {
                     onChange={(e) => setForm({ ...form, taxRate: e.target.value })}
                   />
                 </div>
-                <div className="col-lg-3 col-sm-6 mb-3">
+                <div className="col-lg col-sm-6 mb-3">
                   <label className="form-label">Low Stock Alert Qty</label>
                   <input
                     type="number"
                     min="0"
+                    step="1"
                     className="form-control"
                     value={form.alertQuantity}
                     onChange={(e) => setForm({ ...form, alertQuantity: e.target.value })}
+                  />
+                </div>
+                <div className="col-lg col-sm-6 mb-3">
+                  <label className="form-label">Opening Stock</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="1"
+                    inputMode="numeric"
+                    className="form-control"
+                    placeholder="0"
+                    value={form.openingStock}
+                    onChange={(e) => setForm({ ...form, openingStock: e.target.value })}
                   />
                 </div>
               </div>
@@ -561,118 +547,6 @@ const AddProduct = () => {
                 </div>
               )}
             </div>
-          </div>
-
-          <div className="card mb-4">
-            <div className="card-header d-flex justify-content-between align-items-center">
-              <div className="form-check form-switch mb-0">
-                <input
-                  className="form-check-input"
-                  type="checkbox"
-                  id="hasVariantsSwitch"
-                  checked={hasVariants}
-                  onChange={(e) => setHasVariants(e.target.checked)}
-                />
-                <label className="form-check-label fw-bold" htmlFor="hasVariantsSwitch">
-                  Clothing Size &amp; Color Variants
-                </label>
-              </div>
-              {hasVariants && (
-                <button type="button" className="btn btn-sm btn-primary" onClick={addVariantRow}>
-                  <PlusCircle className="me-1" size={14} /> Add Variant
-                </button>
-              )}
-            </div>
-            {hasVariants && (
-              <div className="card-body">
-                <div className="table-responsive">
-                  <table className="table table-bordered align-middle mb-0">
-                    <thead className="table-light">
-                      <tr>
-                        <th>Size</th>
-                        <th>Color</th>
-                        <th>Variant SKU (optional)</th>
-                        <th>Barcode (optional)</th>
-                        <th>Price Diff (Rs)</th>
-                        <th>Opening Stock</th>
-                        <th></th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {variants.map((v, idx) => (
-                        <tr key={idx}>
-                          <td>
-                            <input
-                              type="text"
-                              className="form-control form-control-sm"
-                              placeholder="S, M, L, XL, 32"
-                              value={v.size}
-                              onChange={(e) => updateVariant(idx, "size", e.target.value)}
-                            />
-                          </td>
-                          <td>
-                            <input
-                              type="text"
-                              className="form-control form-control-sm"
-                              placeholder="Black, White, Navy"
-                              value={v.color}
-                              onChange={(e) => updateVariant(idx, "color", e.target.value)}
-                            />
-                          </td>
-                          <td>
-                            <input
-                              type="text"
-                              className="form-control form-control-sm"
-                              placeholder="Auto if blank"
-                              value={v.sku}
-                              onChange={(e) => updateVariant(idx, "sku", e.target.value)}
-                            />
-                          </td>
-                          <td>
-                            <input
-                              type="text"
-                              className="form-control form-control-sm"
-                              placeholder="Auto if blank"
-                              value={v.barcode}
-                              onChange={(e) => updateVariant(idx, "barcode", e.target.value)}
-                            />
-                          </td>
-                          <td>
-                            <input
-                              type="number"
-                              step="0.01"
-                              className="form-control form-control-sm"
-                              value={v.priceDiff}
-                              onChange={(e) => updateVariant(idx, "priceDiff", e.target.value)}
-                            />
-                          </td>
-                          <td>
-                            <input
-                              type="number"
-                              min="0"
-                              className="form-control form-control-sm"
-                              value={v.stockQty}
-                              onChange={(e) => updateVariant(idx, "stockQty", e.target.value)}
-                            />
-                          </td>
-                          <td>
-                            {variants.length > 1 && (
-                              <button
-                                type="button"
-                                className="btn btn-sm btn-outline-danger"
-                                onClick={() => removeVariantRow(idx)}
-                              >
-                                <Trash2 size={14} />
-                              </button>
-                            )}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            )}
           </div>
 
           <div className="d-flex justify-content-end gap-2 mb-4">

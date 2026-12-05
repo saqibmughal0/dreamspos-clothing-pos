@@ -51,6 +51,43 @@ function isValidPhone(phone) {
   return digitsOnly.length >= 7 && digitsOnly.length <= 15;
 }
 
+const DISCOUNT_DECIMALS_RE = /^\d+(\.\d{1,2})?$/;
+
+const DISCOUNT_TYPE_OPTIONS = [
+  { value: "PERCENTAGE", label: "Percentage (%)" },
+  { value: "FIXED", label: "Fixed (Rs)" },
+];
+
+function validateDiscountValue(raw, discountType = "PERCENTAGE") {
+  const str = String(raw ?? "").trim();
+  if (!str) return { value: 0 };
+  const num = Number(str);
+  if (!Number.isFinite(num) || num < 0) {
+    return {
+      error:
+        discountType === "FIXED"
+          ? "Fixed discount value cannot be negative."
+          : "Percentage discount must be between 0% and 100%.",
+    };
+  }
+  if (discountType === "PERCENTAGE" && num > 100) {
+    return { error: "Percentage discount must be between 0% and 100%." };
+  }
+  if (!DISCOUNT_DECIMALS_RE.test(str)) {
+    return { error: "Discount value can have at most two decimal places." };
+  }
+  return { value: Math.round(num * 100) / 100 };
+}
+
+function formatCustomerDiscount(value, type = "PERCENTAGE") {
+  const num = Number(value || 0);
+  if (num <= 0) return type === "FIXED" ? "Rs 0" : "0%";
+  if (type === "FIXED") {
+    return `Rs ${num.toLocaleString("en-PK", { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
+  }
+  return `${num}%`;
+}
+
 const MODAL_CLOSE_BTN_STYLE = {
   width: 28,
   height: 28,
@@ -116,6 +153,8 @@ function mapCustomerRow(c, idx) {
     loyaltyTier: c.loyaltyTier || "BRONZE",
     creditLimit: Number(c.creditLimit ?? 0),
     currentBalance: Number(c.currentBalance ?? 0),
+    discountType: c.discountType === "FIXED" ? "FIXED" : "PERCENTAGE",
+    discountPercent: Number(c.discountValue ?? c.discountPercent ?? 0),
     totalPurchases: Number(c.totalPurchases ?? 0),
     totalOrders: Number(c.totalOrders ?? 0),
     createdAt: c.createdAt,
@@ -131,6 +170,8 @@ const EMPTY_ADD_FORM = {
   taxNumber: "",
   creditLimit: "",
   openingBalance: "",
+  discountType: "PERCENTAGE",
+  discountPercent: "0",
 };
 
 const Customers = () => {
@@ -167,6 +208,8 @@ const Customers = () => {
     address: "",
     taxNumber: "",
     creditLimit: "",
+    discountType: "PERCENTAGE",
+    discountPercent: "0",
   });
   const [editLoading, setEditLoading] = useState(false);
   const [editError, setEditError] = useState("");
@@ -321,11 +364,17 @@ const Customers = () => {
       setAddError("Credit limit cannot be negative.");
       return;
     }
+    const discountType = addForm.discountType === "FIXED" ? "FIXED" : "PERCENTAGE";
+    const parsedDiscount = validateDiscountValue(addForm.discountPercent, discountType);
+    if (parsedDiscount.error) {
+      setAddError(parsedDiscount.error);
+      return;
+    }
 
     setAdding(true);
     setAddError("");
     try {
-      await apiClient.post("/customers", {
+      const res = await apiClient.post("/customers", {
         name: trimmedName,
         customerType: addForm.customerType,
         email: trimmedEmail || undefined,
@@ -334,11 +383,27 @@ const Customers = () => {
         taxNumber: addForm.taxNumber.trim() || undefined,
         creditLimit: addForm.creditLimit !== "" ? Number(addForm.creditLimit) : 0,
         openingBalance: addForm.openingBalance !== "" ? Number(addForm.openingBalance) : 0,
+        discountType,
+        discountValue: parsedDiscount.value,
+        discountPercent: parsedDiscount.value,
       });
+      const savedData = res.data?.data;
+      const discountPersisted =
+        parsedDiscount.value === 0 ||
+        (savedData &&
+          (savedData.discountValue !== undefined || savedData.discountPercent !== undefined) &&
+          Number(savedData.discountValue ?? savedData.discountPercent) === parsedDiscount.value);
       setAddOpen(false);
       setAddForm(EMPTY_ADD_FORM);
       await fetchCustomers({ refresh: true, keepNotice: true });
-      setNotice({ type: "success", msg: `Customer "${trimmedName}" added successfully.` });
+      setNotice(
+        discountPersisted
+          ? { type: "success", msg: `Customer "${trimmedName}" added successfully.` }
+          : {
+              type: "warning",
+              msg: `Customer "${trimmedName}" was created, but the running API server did not persist the discount. Please apply the pending Prisma migration and restart the backend API server.`,
+            }
+      );
     } catch (err) {
       setAddError(extractApiError(err));
     } finally {
@@ -382,6 +447,8 @@ const Customers = () => {
       address: record.rawAddress || "",
       taxNumber: record.taxNumber || "",
       creditLimit: String(record.creditLimit ?? 0),
+      discountType: record.discountType === "FIXED" ? "FIXED" : "PERCENTAGE",
+      discountPercent: String(record.discountPercent ?? 0),
     });
     try {
       const res = await apiClient.get(`/customers/${record.id}`);
@@ -396,6 +463,8 @@ const Customers = () => {
           address: d.address || "",
           taxNumber: d.taxNumber || "",
           creditLimit: String(d.creditLimit ?? 0),
+          discountType: d.discountType === "FIXED" ? "FIXED" : "PERCENTAGE",
+          discountPercent: String(d.discountValue ?? d.discountPercent ?? 0),
         });
       }
     } catch (err) {
@@ -441,11 +510,17 @@ const Customers = () => {
       setEditError("Credit limit cannot be negative.");
       return;
     }
+    const discountType = editForm.discountType === "FIXED" ? "FIXED" : "PERCENTAGE";
+    const parsedDiscount = validateDiscountValue(editForm.discountPercent, discountType);
+    if (parsedDiscount.error) {
+      setEditError(parsedDiscount.error);
+      return;
+    }
 
     setEditing(true);
     setEditError("");
     try {
-      await apiClient.put(`/customers/${editTarget.id}`, {
+      const res = await apiClient.put(`/customers/${editTarget.id}`, {
         name: trimmedName,
         ...(editForm.customerType ? { customerType: editForm.customerType } : {}),
         email: trimmedEmail || null,
@@ -453,10 +528,26 @@ const Customers = () => {
         address: editForm.address.trim() || null,
         taxNumber: editForm.taxNumber.trim() || null,
         creditLimit: editForm.creditLimit !== "" ? Number(editForm.creditLimit) : 0,
+        discountType,
+        discountValue: parsedDiscount.value,
+        discountPercent: parsedDiscount.value,
       });
+      const savedData = res.data?.data;
+      const discountPersisted =
+        parsedDiscount.value === 0 ||
+        (savedData &&
+          (savedData.discountValue !== undefined || savedData.discountPercent !== undefined) &&
+          Number(savedData.discountValue ?? savedData.discountPercent) === parsedDiscount.value);
       setEditTarget(null);
       await fetchCustomers({ refresh: true, keepNotice: true });
-      setNotice({ type: "success", msg: `Customer "${trimmedName}" updated successfully.` });
+      setNotice(
+        discountPersisted
+          ? { type: "success", msg: `Customer "${trimmedName}" updated successfully.` }
+          : {
+              type: "warning",
+              msg: `Customer "${trimmedName}" was saved, but the running API server did not persist the discount. Please apply the pending Prisma migration and restart the backend API server.`,
+            }
+      );
     } catch (err) {
       setEditError(extractApiError(err));
     } finally {
@@ -556,6 +647,20 @@ const Customers = () => {
       title: "Phone",
       dataIndex: "Phone",
       sorter: (a, b) => (a.Phone || "").localeCompare(b.Phone || ""),
+    },
+    {
+      title: "Discount",
+      dataIndex: "discountPercent",
+      render: (val, record) => {
+        const num = Number(val || 0);
+        const label = formatCustomerDiscount(num, record.discountType);
+        return num > 0 ? (
+          <span className="badge badge-soft-success badge-xs fw-semibold">{label}</span>
+        ) : (
+          <span className="text-muted">0%</span>
+        );
+      },
+      sorter: (a, b) => Number(a.discountPercent || 0) - Number(b.discountPercent || 0),
     },
     {
       title: "Country",
@@ -942,6 +1047,36 @@ const Customers = () => {
                         onChange={(e) => setAddForm({ ...addForm, openingBalance: e.target.value })}
                       />
                     </div>
+                    <div className="col-md-6 mb-3">
+                      <label className="form-label">Type</label>
+                      <select
+                        className="form-select"
+                        value={addForm.discountType}
+                        onChange={(e) => setAddForm({ ...addForm, discountType: e.target.value })}
+                      >
+                        {DISCOUNT_TYPE_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="col-md-6 mb-3">
+                      <label className="form-label">
+                        Value <span className="text-danger">*</span>
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        max={addForm.discountType === "PERCENTAGE" ? "100" : undefined}
+                        step="0.01"
+                        className="form-control"
+                        placeholder="0"
+                        value={addForm.discountPercent}
+                        onChange={(e) => setAddForm({ ...addForm, discountPercent: e.target.value })}
+                        required
+                      />
+                    </div>
                   </div>
                 </div>
                 <div className="modal-footer">
@@ -1000,6 +1135,17 @@ const Customers = () => {
                       <tr><th className="text-muted">Status</th><td>{viewTarget.isActive === false ? "Inactive" : "Active"}</td></tr>
                       <tr><th className="text-muted">Tax / NTN</th><td>{viewTarget.taxNumber || "—"}</td></tr>
                       <tr><th className="text-muted">Loyalty</th><td>{viewTarget.loyaltyTier || "BRONZE"} ({viewTarget.loyaltyPoints ?? 0} pts)</td></tr>
+                      <tr>
+                        <th className="text-muted">Customer Discount</th>
+                        <td>
+                          <span className="fw-semibold">
+                            {formatCustomerDiscount(viewTarget.discountValue ?? viewTarget.discountPercent, viewTarget.discountType)}
+                          </span>{" "}
+                          <span className="text-muted small">
+                            ({viewTarget.discountType === "FIXED" ? "Fixed (Rs)" : "Percentage (%)"})
+                          </span>
+                        </td>
+                      </tr>
                       <tr><th className="text-muted">Credit Limit</th><td>{fmtPkr(viewTarget.creditLimit)}</td></tr>
                       <tr><th className="text-muted">Current Balance</th><td>{fmtPkr(viewTarget.currentBalance)}</td></tr>
                       <tr><th className="text-muted">Linked Sales</th><td>{viewTarget.totalOrders ?? 0} ({fmtPkr(viewTarget.totalPurchases)})</td></tr>
@@ -1133,6 +1279,36 @@ const Customers = () => {
                         className="form-control"
                         value={editForm.creditLimit}
                         onChange={(e) => setEditForm({ ...editForm, creditLimit: e.target.value })}
+                      />
+                    </div>
+                    <div className="col-md-6 mb-3">
+                      <label className="form-label">Type</label>
+                      <select
+                        className="form-select"
+                        value={editForm.discountType || "PERCENTAGE"}
+                        onChange={(e) => setEditForm({ ...editForm, discountType: e.target.value })}
+                      >
+                        {DISCOUNT_TYPE_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="col-md-6 mb-3">
+                      <label className="form-label">
+                        Value <span className="text-danger">*</span>
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        max={(editForm.discountType || "PERCENTAGE") === "PERCENTAGE" ? "100" : undefined}
+                        step="0.01"
+                        className="form-control"
+                        placeholder="0"
+                        value={editForm.discountPercent}
+                        onChange={(e) => setEditForm({ ...editForm, discountPercent: e.target.value })}
+                        required
                       />
                     </div>
                   </div>

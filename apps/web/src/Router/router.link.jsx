@@ -1067,7 +1067,7 @@ export const publicRoutes = [
     id: 71,
     path: routes.appearance,
     name: "appearance",
-    element: <Appearance />,
+    element: <Navigate to={routes.companysettings} replace />,
     route: Route,
   },
   {
@@ -1270,7 +1270,7 @@ export const publicRoutes = [
     id: 89,
     path: routes.generalsettings,
     name: "generalsettings",
-    element: <GeneralSettings />,
+    element: <Navigate to={routes.securitysettings} replace />,
     route: Route,
   },
   {
@@ -1298,7 +1298,7 @@ export const publicRoutes = [
     id: 93,
     path: routes.systemsettings,
     name: "systemsettings",
-    element: <SystemSettings />,
+    element: <Navigate to={routes.companysettings} replace />,
     route: Route,
   },
   {

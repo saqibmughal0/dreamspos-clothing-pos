@@ -24,6 +24,65 @@ function normalizeCustomerType(val: unknown): CustomerTypeValue | null {
   return CUSTOMER_TYPE_ALIASES[key] || null;
 }
 
+const DISCOUNT_DECIMALS_RE = /^\d+(\.\d{1,2})?$/;
+
+export const CUSTOMER_DISCOUNT_TYPES = ["PERCENTAGE", "FIXED"] as const;
+export type CustomerDiscountTypeValue = (typeof CUSTOMER_DISCOUNT_TYPES)[number];
+
+function normalizeDiscountType(
+  val: unknown,
+  fallback: CustomerDiscountTypeValue = "PERCENTAGE"
+): { value: CustomerDiscountTypeValue; error?: string } {
+  if (val === undefined || val === null || String(val).trim() === "") {
+    return { value: fallback };
+  }
+  const key = String(val).trim().toUpperCase();
+  if (key === "PERCENTAGE" || key === "PERCENT" || key === "%") {
+    return { value: "PERCENTAGE" };
+  }
+  if (key === "FIXED" || key === "RS" || key === "PKR" || key === "AMOUNT") {
+    return { value: "FIXED" };
+  }
+  return {
+    value: fallback,
+    error: "Discount type must be Percentage (%) or Fixed (Rs).",
+  };
+}
+
+function parseCustomerDiscountValue(
+  val: unknown,
+  discountType: CustomerDiscountTypeValue,
+  fallback = 0
+): { value: number; error?: string } {
+  if (val === undefined || val === null || String(val).trim() === "") {
+    return { value: fallback };
+  }
+  const str = String(val).trim();
+  const num = Number(str);
+  if (!Number.isFinite(num) || num < 0) {
+    return {
+      value: fallback,
+      error:
+        discountType === "FIXED"
+          ? "Fixed discount value cannot be negative."
+          : "Percentage discount must be between 0% and 100%.",
+    };
+  }
+  if (discountType === "PERCENTAGE" && num > 100) {
+    return {
+      value: fallback,
+      error: "Percentage discount must be between 0% and 100%.",
+    };
+  }
+  if (!DISCOUNT_DECIMALS_RE.test(str)) {
+    return {
+      value: fallback,
+      error: "Discount value can have at most two decimal places.",
+    };
+  }
+  return { value: Math.round(num * 100) / 100 };
+}
+
 function normalizePhone(raw: unknown): string {
   return String(raw ?? "")
     .trim()
@@ -118,6 +177,9 @@ export class CustomerController {
           creditLimit: Number(c.creditLimit),
           openingBalance: Number(c.openingBalance),
           currentBalance: Number(c.currentBalance),
+          discountType: ((c as any).discountType === "FIXED" ? "FIXED" : "PERCENTAGE") as CustomerDiscountTypeValue,
+          discountPercent: Number((c as any).discountPercent || 0),
+          discountValue: Number((c as any).discountPercent || 0),
           totalPurchases,
           totalOrders: c.sales.length,
           createdAt: c.createdAt.toISOString(),
@@ -192,6 +254,9 @@ export class CustomerController {
           creditLimit: Number(customer.creditLimit),
           openingBalance: Number(customer.openingBalance),
           currentBalance: Number(customer.currentBalance),
+          discountType: ((customer as any).discountType === "FIXED" ? "FIXED" : "PERCENTAGE") as CustomerDiscountTypeValue,
+          discountPercent: Number((customer as any).discountPercent || 0),
+          discountValue: Number((customer as any).discountPercent || 0),
           totalPurchases,
           totalPaid,
           outstandingBalance,
@@ -221,7 +286,7 @@ export class CustomerController {
   async create(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const companyId = req.user!.companyId;
-      const { name, customerType, email, phone, address, taxNumber, creditLimit, openingBalance } = req.body;
+      const { name, customerType, email, phone, address, taxNumber, creditLimit, openingBalance, discountType, discountValue, discountPercent } = req.body;
 
       const trimmedName = String(name || "").trim();
       if (!trimmedName || trimmedName.length < 2) {
@@ -271,6 +336,19 @@ export class CustomerController {
         return;
       }
 
+      const parsedType = normalizeDiscountType(discountType, "PERCENTAGE");
+      if (parsedType.error) {
+        res.status(400).json({ success: false, message: parsedType.error });
+        return;
+      }
+
+      const rawDiscountVal = discountValue !== undefined ? discountValue : discountPercent;
+      const parsedDiscount = parseCustomerDiscountValue(rawDiscountVal, parsedType.value, 0);
+      if (parsedDiscount.error) {
+        res.status(400).json({ success: false, message: parsedDiscount.error });
+        return;
+      }
+
       const customer = await prisma.customer.create({
         data: {
           companyId,
@@ -283,14 +361,22 @@ export class CustomerController {
           creditLimit: numCredit,
           openingBalance: numOpening,
           currentBalance: numOpening,
+          discountType: parsedType.value,
+          discountPercent: parsedDiscount.value,
           loyaltyPoints: 0,
           loyaltyTier: "BRONZE",
-        },
+        } as any,
       });
 
+      const outDiscount = Number((customer as any).discountPercent ?? parsedDiscount.value);
       res.status(201).json({
         success: true,
-        data: customer,
+        data: {
+          ...customer,
+          discountType: ((customer as any).discountType === "FIXED" ? "FIXED" : parsedType.value),
+          discountPercent: outDiscount,
+          discountValue: outDiscount,
+        },
       });
     } catch (err) {
       next(err);
@@ -308,7 +394,7 @@ export class CustomerController {
         return;
       }
 
-      const { name, customerType, email, phone, address, taxNumber, creditLimit } = req.body;
+      const { name, customerType, email, phone, address, taxNumber, creditLimit, discountType, discountValue, discountPercent } = req.body;
 
       const trimmedName = name !== undefined ? String(name).trim() : existing.name;
       if (!trimmedName || trimmedName.length < 2) {
@@ -363,6 +449,32 @@ export class CustomerController {
         return;
       }
 
+      const existingDiscountType: CustomerDiscountTypeValue =
+        (existing as any).discountType === "FIXED" ? "FIXED" : "PERCENTAGE";
+      const parsedType =
+        discountType !== undefined
+          ? normalizeDiscountType(discountType, existingDiscountType)
+          : { value: existingDiscountType };
+      if (parsedType.error) {
+        res.status(400).json({ success: false, message: parsedType.error });
+        return;
+      }
+
+      const existingDiscount = Number((existing as any).discountPercent || 0);
+      const rawDiscountVal = discountValue !== undefined ? discountValue : discountPercent;
+      const hasDiscountChange = rawDiscountVal !== undefined || discountType !== undefined;
+      const parsedDiscount = hasDiscountChange
+        ? parseCustomerDiscountValue(
+            rawDiscountVal !== undefined ? rawDiscountVal : existingDiscount,
+            parsedType.value,
+            0
+          )
+        : { value: existingDiscount };
+      if (parsedDiscount.error) {
+        res.status(400).json({ success: false, message: parsedDiscount.error });
+        return;
+      }
+
       const customer = await prisma.customer.update({
         where: { id: existing.id },
         data: {
@@ -373,12 +485,21 @@ export class CustomerController {
           address: address !== undefined ? (address ? String(address).trim() : null) : existing.address,
           taxNumber: taxNumber !== undefined ? (taxNumber ? String(taxNumber).trim() : null) : existing.taxNumber,
           creditLimit: numCredit,
-        },
+          ...(hasDiscountChange
+            ? { discountType: parsedType.value, discountPercent: parsedDiscount.value }
+            : {}),
+        } as any,
       });
 
+      const outDiscount = Number((customer as any).discountPercent ?? parsedDiscount.value);
       res.status(200).json({
         success: true,
-        data: customer,
+        data: {
+          ...customer,
+          discountType: ((customer as any).discountType === "FIXED" ? "FIXED" : parsedType.value),
+          discountPercent: outDiscount,
+          discountValue: outDiscount,
+        },
       });
     } catch (err) {
       next(err);
