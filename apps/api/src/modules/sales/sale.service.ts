@@ -2,6 +2,7 @@ import { prisma } from "@dreamspos/database";
 import { PosCheckoutInput } from "@dreamspos/shared";
 import { addMoney, subMoney, mulMoney, roundMoney } from "../../utils/decimal";
 import { AppError, ForbiddenError } from "../../utils/errors";
+import { postLedgerEntryTx, deriveInvoicePaymentStatus } from "../customer-credit/customerCredit.service";
 
 export interface SalesReturnItemInput {
   saleItemId: string;
@@ -325,6 +326,26 @@ export class SaleService {
             }
           });
         }
+      }
+
+      // Reverse customer receivable if this voided sale belonged to a registered customer with due balance
+      const voidedDue = roundMoney(Number(sale.dueAmount || 0));
+      if (sale.customerId && voidedDue > 0) {
+        await postLedgerEntryTx(tx, {
+          companyId,
+          storeId: sale.storeId,
+          customerId: sale.customerId,
+          createdById: userId,
+          entryType: "INVOICE_REVERSAL",
+          sourceType: "SALE",
+          sourceId: sale.id,
+          referenceNumber: sale.invoiceNumber,
+          idempotencyKey: `SALE-VOID-${sale.id}`,
+          description: `Invoice Reversal (Voided ${sale.invoiceNumber}): ${reason}`,
+          debit: 0,
+          credit: voidedDue,
+          effectiveDate: new Date(),
+        });
       }
 
       if (tx.auditLog?.create) {
@@ -665,6 +686,51 @@ export class SaleService {
             }
           });
         }
+      }
+
+      // Integrate sales return with customer credit balance, invoice due, advance & lifetime ledger
+      if (sale.customerId && finalRefundAmount > 0) {
+        const currentSaleDue = roundMoney(Number(sale.dueAmount || 0));
+        const dueReduction = roundMoney(Math.min(currentSaleDue, finalRefundAmount));
+        const excessCredit = roundMoney(Math.max(0, subMoney(finalRefundAmount, dueReduction)));
+
+        if (dueReduction > 0 && tx.sale?.update) {
+          const newDue = roundMoney(Math.max(0, subMoney(currentSaleDue, dueReduction)));
+          const newEffectivePaid = roundMoney(subMoney(Number(sale.totalAmount || 0), newDue));
+          await tx.sale.update({
+            where: { id: sale.id },
+            data: {
+              dueAmount: newDue,
+              paymentStatus: deriveInvoicePaymentStatus(Number(sale.totalAmount || 0), newEffectivePaid, sale.status),
+            },
+          });
+        }
+
+        const advanceCredit = refundMethod === "STORE_CREDIT" ? excessCredit : 0;
+        if (advanceCredit > 0 && tx.customer?.update) {
+          await tx.customer.update({
+            where: { id: sale.customerId },
+            data: { advanceBalance: { increment: advanceCredit } },
+          });
+        }
+
+        await postLedgerEntryTx(tx, {
+          companyId,
+          storeId: resolvedStoreId,
+          customerId: sale.customerId,
+          createdById: cashierId || null,
+          entryType: "SALES_RETURN_CREDIT",
+          sourceType: "SALES_RETURN",
+          sourceId: salesReturn.id,
+          referenceNumber: returnNumber,
+          idempotencyKey: `SALE-RET-${salesReturn.id}`,
+          paymentMethod: refundMethod,
+          description: `Sales Return ${returnNumber} against Invoice ${sale.invoiceNumber} (${refundMethod})`,
+          debit: 0,
+          credit: dueReduction,
+          advanceDelta: advanceCredit,
+          effectiveDate: new Date(),
+        });
       }
 
       if (tx.auditLog?.create && cashierId) {

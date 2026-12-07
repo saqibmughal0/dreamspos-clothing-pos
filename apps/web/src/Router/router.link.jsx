@@ -1,6 +1,8 @@
 import React from "react";
 import { Route, Navigate } from "react-router-dom";
 import ProductList from "../feature-module/inventory/productlist";
+import CustomerCreditDashboard from "../feature-module/people/CustomerCreditDashboard";
+import CustomerDetailPage from "../feature-module/people/CustomerDetailPage";
 import Dashboard from "../feature-module/dashboard/Dashboard";
 import AddProduct from "../feature-module/inventory/addproduct";
 import SalesDashbaord from "../feature-module/dashboard/salesdashbaord";
@@ -1398,6 +1400,20 @@ export const publicRoutes = [
     path: routes.salesreturn,
     name: "salesreturn",
     element: <SalesReturn />,
+    route: Route,
+  },
+  {
+    id: 1021,
+    path: routes.customercredit,
+    name: "customercredit",
+    element: <CustomerCreditDashboard />,
+    route: Route,
+  },
+  {
+    id: 1022,
+    path: routes.customerdetail,
+    name: "customerdetail",
+    element: <CustomerDetailPage />,
     route: Route,
   },
   {

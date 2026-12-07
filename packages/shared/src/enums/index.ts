@@ -11,8 +11,13 @@ export enum PaymentMethod {
   CASH = "CASH",
   CARD = "CARD",
   BANK_TRANSFER = "BANK_TRANSFER",
+  CHEQUE = "CHEQUE",
+  JAZZCASH = "JAZZCASH",
+  EASYPAISA = "EASYPAISA",
   GIFT_CARD = "GIFT_CARD",
   POINTS = "POINTS",
+  CUSTOMER_ADVANCE = "CUSTOMER_ADVANCE",
+  CREDIT = "CREDIT",
   SPLIT = "SPLIT"
 }
 
@@ -63,7 +68,16 @@ export const RolePermissions: Record<UserRole, string[]> = {
     "inventory.view",
     "inventory.adjust",
     "customers.manage",
+    "customers.credit.view",
+    "customers.ledger.view",
+    "customers.credit.sale",
+    "customers.payment.receive",
+    "customers.payment.allocate_manual",
+    "customers.credit.override_limit",
+    "customers.advance.manage",
+    "customers.statement.export",
     "reports.store",
+    "reports.receivables.view",
     "cash_register.manage"
   ],
   [UserRole.CASHIER]: [
@@ -73,6 +87,9 @@ export const RolePermissions: Record<UserRole, string[]> = {
     "pos.returns",
     "pos.receipt",
     "customers.view",
+    "customers.credit.view",
+    "customers.credit.sale",
+    "customers.payment.receive",
     "cash_register.own_session"
   ],
   [UserRole.WAREHOUSE_STAFF]: [

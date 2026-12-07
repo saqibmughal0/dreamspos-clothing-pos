@@ -93,7 +93,12 @@ export const PosCheckoutSchema = z.object({
     z.string().max(64).nullable().optional()
   ),
   shippingFee: z.number().nonnegative().default(0),
-  payments: z.array(PosPaymentSchema).min(1, "At least one payment tender is required"),
+  payments: z.array(PosPaymentSchema).default([]),
+  dueDate: z.string().nullable().optional(),
+  useAdvanceAmount: z.number().nonnegative().default(0),
+  allowCreditOverride: z.boolean().optional(),
+  overrideReason: z.string().max(300).optional(),
+  isCreditSale: z.boolean().optional(),
   notes: z.string().optional()
 });
 

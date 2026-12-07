@@ -685,6 +685,13 @@ const Customers = () => {
         <div className="action-table-data">
           <div className="edit-delete-action">
             <Link
+              className="me-2 p-2 text-primary"
+              to={`/customers/${record.id}`}
+              title="Credit & Lifetime Ledger"
+            >
+              <i className="ti ti-book" />
+            </Link>
+            <Link
               className="me-2 p-2"
               to="#"
               title="View Customer"

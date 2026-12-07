@@ -1,9 +1,10 @@
 import { prisma } from "@dreamspos/database";
-import { PosCheckoutInput, UserRole } from "@dreamspos/shared";
+import { PosCheckoutInput, UserRole, hasPermission } from "@dreamspos/shared";
 import Decimal from "decimal.js";
 import { addMoney, subMoney, mulMoney, roundMoney } from "../../utils/decimal";
 import { AppError, BadRequestError, ForbiddenError, NotFoundError } from "../../utils/errors";
 import { evaluateCouponForSubtotal } from "../promotions/promotions.routes";
+import { postLedgerEntryTx, isInvoiceOverdue } from "../customer-credit/customerCredit.service";
 
 export interface PosSummaryScope {
   companyId: string;
@@ -213,7 +214,7 @@ export class PosService {
     return roundMoney(Number(agg._sum.refundAmount || 0));
   }
 
-  async checkout(companyId: string, cashierId: string, input: PosCheckoutInput) {
+  async checkout(companyId: string, cashierId: string, input: PosCheckoutInput, userRole: UserRole = UserRole.CASHIER) {
     return await prisma.$transaction(async (tx) => {
       // MANDATORY ACTIVE CASH REGISTER SESSION CHECK (Company & Cashier Scoped)
       const activeSession = await tx.cashRegisterSession.findFirst({
@@ -242,14 +243,29 @@ export class PosService {
       const normalizedCustomerId = input.customerId || null;
       let savedCustomerDiscountType: "PERCENTAGE" | "FIXED" = "PERCENTAGE";
       let savedCustomerDiscountValue = 0;
+      let customerCreditRecord: any = null;
       if (normalizedCustomerId) {
         const existingCustomer = await tx.customer.findFirst({
           where: { id: normalizedCustomerId, companyId },
-          select: { id: true, discountType: true, discountPercent: true } as any,
+          select: {
+            id: true,
+            name: true,
+            discountType: true,
+            discountPercent: true,
+            currentBalance: true,
+            advanceBalance: true,
+            creditLimit: true,
+            allowCredit: true,
+            defaultDueDays: true,
+            blockCreditIfOverdue: true,
+            allowCreditOverride: true,
+            creditAccountStatus: true,
+          } as any,
         });
         if (!existingCustomer) {
           throw new BadRequestError("Selected customer was not found for your company.");
         }
+        customerCreditRecord = existingCustomer;
         savedCustomerDiscountType =
           (existingCustomer as any).discountType === "FIXED" ? "FIXED" : "PERCENTAGE";
         const rawVal = Number((existingCustomer as any).discountPercent || 0);
@@ -448,21 +464,100 @@ export class PosService {
       const afterTax = addMoney(afterDiscount, roundMoney(totalTax));
       const finalTotal = roundMoney(addMoney(afterTax, input.shippingFee || 0));
 
-      // Calculate total paid across split or single tenders
-      const totalPaid = input.payments.reduce((sum, p) => addMoney(sum, p.amount), 0);
-      const hasOnlyCashPayment =
-        input.payments.length > 0 && input.payments.every((p) => p.method === "CASH");
-      if (hasOnlyCashPayment && totalPaid < finalTotal) {
+      // Calculate total paid across split or single tenders + optional Customer Advance utilization
+      const paymentsList = Array.isArray(input.payments) ? input.payments : [];
+      const totalPaid = paymentsList.reduce((sum, p) => addMoney(sum, p.amount), 0);
+
+      // Customer Advance Utilization (not recorded as new cash tendered)
+      const requestedAdvance = roundMoney(Math.max(0, Number((input as any).useAdvanceAmount || 0)));
+      let advanceUsed = 0;
+      if (requestedAdvance > 0) {
+        if (!normalizedCustomerId || !customerCreditRecord) {
+          throw new BadRequestError("Customer advance can only be applied to a registered customer.");
+        }
+        const availableAdvance = roundMoney(Number(customerCreditRecord.advanceBalance || 0));
+        if (requestedAdvance > availableAdvance) {
+          throw new BadRequestError(
+            `Requested advance (Rs ${requestedAdvance}) exceeds available customer advance (Rs ${availableAdvance}).`
+          );
+        }
+        advanceUsed = roundMoney(Math.min(requestedAdvance, finalTotal));
+      }
+
+      const appliedCashPaid = roundMoney(Math.min(totalPaid, Math.max(0, subMoney(finalTotal, advanceUsed))));
+      const totalSettledAtCheckout = roundMoney(addMoney(appliedCashPaid, advanceUsed));
+      const dueAmount = roundMoney(Math.max(0, subMoney(finalTotal, totalSettledAtCheckout)));
+
+      // Walk-in customers without a registered account cannot create unpaid credit sales
+      if (!normalizedCustomerId && dueAmount > 0) {
         throw new BadRequestError(
-          "Insufficient cash tendered. Cash payment must cover the total payable amount."
+          "Insufficient cash tendered. Walk-in customer payment must cover the total payable amount; credit sales require a registered customer."
         );
       }
-      if (!normalizedCustomerId && totalPaid < finalTotal) {
-        throw new BadRequestError(
-          "Walk-in customer payment is insufficient to cover the total payable amount."
-        );
+
+      const previousOutstanding = customerCreditRecord
+        ? roundMoney(Number(customerCreditRecord.currentBalance || 0))
+        : 0;
+
+      // Credit limit, account status, and overdue enforcement for registered credit / partial sales
+      let creditOverrideApplied = false;
+      if (normalizedCustomerId && customerCreditRecord && dueAmount > 0) {
+        const wantsOverride = Boolean((input as any).allowCreditOverride);
+        const canOverride =
+          wantsOverride &&
+          customerCreditRecord.allowCreditOverride !== false &&
+          hasPermission(userRole, "customers.credit.override_limit");
+
+        if (customerCreditRecord.creditAccountStatus === "BLOCKED") {
+          throw new ForbiddenError("This customer's credit account is BLOCKED. Credit sales are not permitted.");
+        }
+        if (customerCreditRecord.allowCredit === false && !canOverride) {
+          throw new ForbiddenError(
+            "Credit sales are disabled for this customer. Collect full payment or use an authorized override."
+          );
+        }
+        if (customerCreditRecord.blockCreditIfOverdue && tx.sale?.findMany) {
+          const openSales = await tx.sale.findMany({
+            where: {
+              companyId,
+              customerId: normalizedCustomerId,
+              status: { notIn: ["CANCELLED", "VOIDED"] },
+              dueAmount: { gt: 0 },
+              dueDate: { not: null },
+            },
+            select: { dueDate: true, dueAmount: true },
+          });
+          const hasOverdue = openSales.some((os: any) => isInvoiceOverdue(os.dueDate, Number(os.dueAmount || 0)));
+          if (hasOverdue && !canOverride) {
+            throw new ForbiddenError(
+              "Customer has overdue invoices and credit is blocked until overdue balances are cleared."
+            );
+          }
+          if (hasOverdue && canOverride) creditOverrideApplied = true;
+        }
+        const creditLimit = roundMoney(Number(customerCreditRecord.creditLimit || 0));
+        const projectedOutstanding = roundMoney(addMoney(previousOutstanding, dueAmount));
+        if (creditLimit > 0 && projectedOutstanding > creditLimit) {
+          if (!canOverride) {
+            throw new ForbiddenError(
+              `Credit limit exceeded. Credit limit: Rs ${creditLimit}, Projected outstanding: Rs ${projectedOutstanding}.`
+            );
+          }
+          creditOverrideApplied = true;
+        }
       }
-      const dueAmount = roundMoney(Math.max(0, subMoney(finalTotal, totalPaid)));
+
+      // Compute invoice due date when dueAmount > 0
+      let resolvedDueDate: Date | null = null;
+      if ((input as any).dueDate) {
+        const parsedDue = new Date((input as any).dueDate);
+        if (!Number.isNaN(parsedDue.getTime())) resolvedDueDate = parsedDue;
+      } else if (dueAmount > 0 && customerCreditRecord) {
+        const defaultDays = Number(customerCreditRecord.defaultDueDays ?? 30);
+        if (Number.isFinite(defaultDays) && defaultDays >= 0) {
+          resolvedDueDate = new Date(Date.now() + defaultDays * 24 * 60 * 60 * 1000);
+        }
+      }
 
       // Generate invoice number using company configured prefix (defaults to "INV-")
       let invoicePrefix = "INV-";
@@ -505,10 +600,11 @@ export class PosService {
           taxAmount: roundMoney(totalTax),
           shippingFee: roundMoney(input.shippingFee || 0),
           totalAmount: finalTotal,
-          paidAmount: roundMoney(totalPaid),
+          paidAmount: roundMoney(totalSettledAtCheckout),
           dueAmount,
           status: "COMPLETED",
-          paymentStatus: dueAmount === 0 ? "PAID" : totalPaid > 0 ? "PARTIAL" : "DUE",
+          paymentStatus: dueAmount === 0 ? "PAID" : totalSettledAtCheckout > 0 ? "PARTIAL" : "DUE",
+          ...(resolvedDueDate ? { dueDate: resolvedDueDate } : {}),
           notes: appliedCouponCode
             ? [input.notes?.trim(), `Coupon: ${appliedCouponCode}`].filter(Boolean).join(" | ")
             : input.notes,
@@ -526,7 +622,7 @@ export class PosService {
             })),
           },
           payments: {
-            create: input.payments.map((p) => ({
+            create: paymentsList.map((p) => ({
               method: p.method,
               amount: roundMoney(p.amount),
               referenceNumber: p.referenceNumber,
@@ -540,6 +636,93 @@ export class PosService {
           cashier: { select: { id: true, name: true, email: true } },
         },
       });
+
+      // Atomic customer advance deduction + continuous lifetime ledger posting for registered customers
+      const totalOutstandingAfter = roundMoney(addMoney(previousOutstanding, dueAmount));
+      if (normalizedCustomerId) {
+        if (advanceUsed > 0 && tx.customer?.update) {
+          await tx.customer.update({
+            where: { id: normalizedCustomerId },
+            data: { advanceBalance: { decrement: advanceUsed } },
+          });
+        }
+
+        const saleTime = sale.createdAt instanceof Date ? sale.createdAt : new Date();
+        await postLedgerEntryTx(tx, {
+          companyId,
+          storeId: resolvedStoreId,
+          customerId: normalizedCustomerId,
+          createdById: cashierId,
+          entryType: "SALE_INVOICE",
+          sourceType: "SALE",
+          sourceId: sale.id,
+          referenceNumber: sale.invoiceNumber,
+          idempotencyKey: `SALE-INV-${sale.id}`,
+          description: `Sales Invoice ${sale.invoiceNumber}`,
+          debit: finalTotal,
+          credit: 0,
+          effectiveDate: saleTime,
+        });
+
+        if (appliedCashPaid > 0) {
+          const primaryMethod = paymentsList.length > 1 ? "SPLIT" : paymentsList[0]?.method || "CASH";
+          await postLedgerEntryTx(tx, {
+            companyId,
+            storeId: resolvedStoreId,
+            customerId: normalizedCustomerId,
+            createdById: cashierId,
+            entryType: "CHECKOUT_PAYMENT",
+            sourceType: "SALE",
+            sourceId: sale.id,
+            referenceNumber: sale.invoiceNumber,
+            idempotencyKey: `SALE-PAY-${sale.id}`,
+            paymentMethod: primaryMethod,
+            description: `Payment against Invoice ${sale.invoiceNumber} (${primaryMethod})`,
+            debit: 0,
+            credit: appliedCashPaid,
+            effectiveDate: new Date(saleTime.getTime() + 1000),
+          });
+        }
+
+        if (advanceUsed > 0) {
+          await postLedgerEntryTx(tx, {
+            companyId,
+            storeId: resolvedStoreId,
+            customerId: normalizedCustomerId,
+            createdById: cashierId,
+            entryType: "ADVANCE_UTILIZATION",
+            sourceType: "SALE",
+            sourceId: sale.id,
+            referenceNumber: sale.invoiceNumber,
+            idempotencyKey: `SALE-ADV-${sale.id}`,
+            paymentMethod: "CUSTOMER_ADVANCE",
+            description: `Customer Advance applied to Invoice ${sale.invoiceNumber}`,
+            debit: 0,
+            credit: advanceUsed,
+            advanceDelta: -advanceUsed,
+            effectiveDate: new Date(saleTime.getTime() + 2000),
+          });
+        }
+
+        if (creditOverrideApplied && tx.auditLog?.create) {
+          await tx.auditLog.create({
+            data: {
+              userId: cashierId,
+              action: "CUSTOMER_CREDIT_LIMIT_OVERRIDE",
+              entityType: "SALE",
+              entityId: sale.id,
+              newValues: JSON.stringify({
+                invoiceNumber: sale.invoiceNumber,
+                customerId: normalizedCustomerId,
+                previousOutstanding,
+                dueAmount,
+                totalOutstandingAfter,
+                reason: (input as any).overrideReason || "Authorized credit override",
+              }),
+            },
+          });
+        }
+      }
 
       return {
         saleId: sale.id,
@@ -560,7 +743,19 @@ export class PosService {
         totalAmount: Number(sale.totalAmount),
         paidAmount: Number(sale.paidAmount),
         dueAmount: Number(sale.dueAmount),
-        changeDue: Math.max(0, roundMoney(subMoney(totalPaid, finalTotal))),
+        advanceUsed,
+        dueDate: resolvedDueDate ? resolvedDueDate.toISOString() : null,
+        customerCreditSummary: normalizedCustomerId
+          ? {
+              previousOutstanding,
+              newInvoiceAmount: finalTotal,
+              paymentReceived: appliedCashPaid,
+              advanceUsed,
+              newInvoiceDue: dueAmount,
+              totalOutstandingAfter,
+            }
+          : null,
+        changeDue: Math.max(0, roundMoney(subMoney(totalPaid, Math.max(0, subMoney(finalTotal, advanceUsed))))),
         status: sale.status,
         paymentStatus: sale.paymentStatus,
         createdAt: sale.createdAt.toISOString(),

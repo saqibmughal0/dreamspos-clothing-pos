@@ -19,7 +19,7 @@ export class PosController {
       const companyId = req.user!.companyId;
       const cashierId = req.user!.id;
 
-      const result = await posService.checkout(companyId, cashierId, req.body);
+      const result = await posService.checkout(companyId, cashierId, req.body, req.user!.role);
       res.status(201).json({ success: true, data: result });
     } catch (err) {
       next(err);

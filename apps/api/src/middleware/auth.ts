@@ -2,7 +2,7 @@ import { Request, Response, NextFunction } from "express";
 import jwt from "jsonwebtoken";
 import { prisma } from "@dreamspos/database";
 import { config } from "../config";
-import { UserRole } from "@dreamspos/shared";
+import { UserRole, hasPermission } from "@dreamspos/shared";
 
 export const PRIMARY_SUPER_ADMIN_EMAIL = "hmsaqibmughal@gmail.com";
 
@@ -96,6 +96,25 @@ export const requireRoles = (allowedRoles: UserRole[]) => {
       res.status(403).json({
         success: false,
         message: "Forbidden: You lack necessary permissions to perform this action"
+      });
+      return;
+    }
+
+    next();
+  };
+};
+
+export const requirePermission = (permission: string) => {
+  return (req: Request, res: Response, next: NextFunction): void => {
+    if (!req.user) {
+      res.status(401).json({ success: false, message: "Unauthorized" });
+      return;
+    }
+
+    if (!hasPermission(req.user.role, permission)) {
+      res.status(403).json({
+        success: false,
+        message: `Forbidden: Missing required permission (${permission})`
       });
       return;
     }

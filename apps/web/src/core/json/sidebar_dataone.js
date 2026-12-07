@@ -859,6 +859,13 @@ export const SidebarData1 = [
             subRoutes: [],
           },
           {
+            tittle: 'Customer Credit',
+            hasSubRoute: false,
+            showSubRoute: false,
+            route: "/customer-credit",
+            subRoutes: [],
+          },
+          {
             tittle: 'Billers',
             hasSubRoute: false,
             showSubRoute: false,

@@ -53,8 +53,11 @@ model Company {
   leaveTypes        LeaveType[]
   leaveRequests     LeaveRequest[]
   holidays          Holiday[]
-  payrolls          Payroll[]
-  billers           Biller[]
+  payrolls                  Payroll[]
+  billers                   Biller[]
+  customerPayments          CustomerPayment[]
+  customerPaymentAllocations CustomerPaymentAllocation[]
+  customerLedgerEntries     CustomerLedgerEntry[]
 
   @@map("companies")
 }
@@ -72,8 +75,10 @@ model Store {
   company      Company        @relation(fields: [companyId], references: [id])
   users        User[]
   registers    CashRegister[]
-  sales        Sale[]
-  salesReturns SalesReturn[]
+  sales                 Sale[]
+  salesReturns          SalesReturn[]
+  customerPayments      CustomerPayment[]
+  customerLedgerEntries CustomerLedgerEntry[]
 
   @@map("stores")
 }
@@ -130,8 +135,11 @@ model User {
   role          Role                  @relation(fields: [roleId], references: [id])
   sessions      CashRegisterSession[]
   sales         Sale[]
-  refreshTokens RefreshToken[]
-  auditLogs     AuditLog[]
+  refreshTokens             RefreshToken[]
+  auditLogs                 AuditLog[]
+  receivedCustomerPayments  CustomerPayment[]     @relation("CustomerPaymentReceiver")
+  reversedCustomerPayments  CustomerPayment[]     @relation("CustomerPaymentReverser")
+  customerLedgerEntries     CustomerLedgerEntry[]
 
   @@map("users")
 }
@@ -418,14 +426,25 @@ model Customer {
   loyaltyTier    String   @default("BRONZE") @map("loyalty_tier")
   creditLimit    Decimal  @default(0.0000) @map("credit_limit") @db.Decimal(14, 4)
   taxNumber      String?  @map("tax_number")
-  openingBalance  Decimal  @default(0.0000) @map("opening_balance") @db.Decimal(14, 4)
-  currentBalance  Decimal  @default(0.0000) @map("current_balance") @db.Decimal(14, 4)
-  discountType    String   @default("PERCENTAGE") @map("discount_type")
-  discountPercent Decimal  @default(0.00) @map("discount_percent") @db.Decimal(14, 2)
-  createdAt       DateTime @default(now()) @map("created_at")
+  openingBalance          Decimal  @default(0.0000) @map("opening_balance") @db.Decimal(14, 4)
+  currentBalance          Decimal  @default(0.0000) @map("current_balance") @db.Decimal(14, 4)
+  advanceBalance          Decimal  @default(0.0000) @map("advance_balance") @db.Decimal(14, 4)
+  discountType            String   @default("PERCENTAGE") @map("discount_type")
+  discountPercent         Decimal  @default(0.00) @map("discount_percent") @db.Decimal(14, 2)
+  allowCredit             Boolean  @default(true) @map("allow_credit")
+  paymentTerms            String?  @map("payment_terms")
+  defaultDueDays          Int      @default(30) @map("default_due_days")
+  blockCreditIfOverdue    Boolean  @default(false) @map("block_credit_if_overdue")
+  allowCreditOverride     Boolean  @default(true) @map("allow_credit_override")
+  defaultAllocationMethod String   @default("FIFO") @map("default_allocation_method")
+  creditAccountStatus     String   @default("ACTIVE") @map("credit_account_status")
+  creditNotes             String?  @map("credit_notes") @db.Text
+  createdAt               DateTime @default(now()) @map("created_at")
 
-  company        Company  @relation(fields: [companyId], references: [id])
-  sales          Sale[]
+  company          Company               @relation(fields: [companyId], references: [id])
+  sales            Sale[]
+  customerPayments CustomerPayment[]
+  ledgerEntries    CustomerLedgerEntry[]
 
   @@map("customers")
 }
@@ -505,19 +524,21 @@ model Sale {
   totalAmount       Decimal  @map("total_amount") @db.Decimal(14, 4)
   paidAmount        Decimal  @default(0.0000) @map("paid_amount") @db.Decimal(14, 4)
   dueAmount         Decimal  @default(0.0000) @map("due_amount") @db.Decimal(14, 4)
-  status            String   @default("COMPLETED")
-  paymentStatus     String   @default("PAID") @map("payment_status")
-  notes             String?  @db.Text
-  createdAt         DateTime @default(now()) @map("created_at")
+  status            String    @default("COMPLETED")
+  paymentStatus     String    @default("PAID") @map("payment_status")
+  dueDate           DateTime? @map("due_date")
+  notes             String?   @db.Text
+  createdAt         DateTime  @default(now()) @map("created_at")
 
-  company         Company              @relation(fields: [companyId], references: [id])
-  store           Store                @relation(fields: [storeId], references: [id])
-  registerSession CashRegisterSession? @relation(fields: [registerSessionId], references: [id])
-  customer        Customer?            @relation(fields: [customerId], references: [id])
-  cashier         User                 @relation(fields: [cashierId], references: [id])
-  items           SaleItem[]
-  payments        Payment[]
-  returns         SalesReturn[]
+  company            Company                     @relation(fields: [companyId], references: [id])
+  store              Store                       @relation(fields: [storeId], references: [id])
+  registerSession    CashRegisterSession?        @relation(fields: [registerSessionId], references: [id])
+  customer           Customer?                   @relation(fields: [customerId], references: [id])
+  cashier            User                        @relation(fields: [cashierId], references: [id])
+  items              SaleItem[]
+  payments           Payment[]
+  returns            SalesReturn[]
+  paymentAllocations CustomerPaymentAllocation[]
 
   @@map("sales")
 }
@@ -1168,4 +1189,94 @@ model Biller {
   company Company @relation(fields: [companyId], references: [id])
 
   @@map("billers")
+}
+
+model CustomerPayment {
+  id               String    @id @default(uuid())
+  companyId        String    @map("company_id")
+  storeId          String?   @map("store_id")
+  customerId       String    @map("customer_id")
+  receivedById     String    @map("received_by_id")
+  receiptNumber    String    @unique @map("receipt_number")
+  idempotencyKey   String?   @map("idempotency_key")
+  amount           Decimal   @db.Decimal(14, 4)
+  allocatedAmount  Decimal   @default(0.0000) @map("allocated_amount") @db.Decimal(14, 4)
+  advanceAmount    Decimal   @default(0.0000) @map("advance_amount") @db.Decimal(14, 4)
+  paymentMethod    String    @map("payment_method")
+  allocationMethod String    @default("FIFO") @map("allocation_method")
+  paymentDate      DateTime  @default(now()) @map("payment_date")
+  referenceNumber  String?   @map("reference_number")
+  chequeNumber     String?   @map("cheque_number")
+  chequeStatus     String?   @map("cheque_status")
+  status           String    @default("POSTED")
+  previousBalance  Decimal   @default(0.0000) @map("previous_balance") @db.Decimal(14, 4)
+  newBalance       Decimal   @default(0.0000) @map("new_balance") @db.Decimal(14, 4)
+  notes            String?   @db.Text
+  reversedAt       DateTime? @map("reversed_at")
+  reversedById     String?   @map("reversed_by_id")
+  reversalReason   String?   @map("reversal_reason") @db.Text
+  createdAt        DateTime  @default(now()) @map("created_at")
+
+  company     Company                     @relation(fields: [companyId], references: [id])
+  store       Store?                      @relation(fields: [storeId], references: [id])
+  customer    Customer                    @relation(fields: [customerId], references: [id])
+  receivedBy  User                        @relation("CustomerPaymentReceiver", fields: [receivedById], references: [id])
+  reversedBy  User?                       @relation("CustomerPaymentReverser", fields: [reversedById], references: [id])
+  allocations CustomerPaymentAllocation[]
+
+  @@unique([companyId, idempotencyKey])
+  @@index([companyId, customerId, paymentDate])
+  @@index([companyId, status, paymentDate])
+  @@map("customer_payments")
+}
+
+model CustomerPaymentAllocation {
+  id                String   @id @default(uuid())
+  companyId         String   @map("company_id")
+  customerPaymentId String   @map("customer_payment_id")
+  saleId            String   @map("sale_id")
+  amount            Decimal  @db.Decimal(14, 4)
+  status            String   @default("ACTIVE")
+  createdAt         DateTime @default(now()) @map("created_at")
+
+  company         Company         @relation(fields: [companyId], references: [id])
+  customerPayment CustomerPayment @relation(fields: [customerPaymentId], references: [id])
+  sale            Sale            @relation(fields: [saleId], references: [id])
+
+  @@index([companyId, saleId])
+  @@index([customerPaymentId])
+  @@map("customer_payment_allocations")
+}
+
+model CustomerLedgerEntry {
+  id              String   @id @default(uuid())
+  companyId       String   @map("company_id")
+  storeId         String?  @map("store_id")
+  customerId      String   @map("customer_id")
+  createdById     String?  @map("created_by_id")
+  entryNumber     String   @unique @map("entry_number")
+  entryType       String   @map("entry_type")
+  sourceType      String   @map("source_type")
+  sourceId        String   @map("source_id")
+  referenceNumber String   @map("reference_number")
+  idempotencyKey  String?  @map("idempotency_key")
+  paymentMethod   String?  @map("payment_method")
+  description     String   @db.Text
+  debit           Decimal  @default(0.0000) @db.Decimal(14, 4)
+  credit          Decimal  @default(0.0000) @db.Decimal(14, 4)
+  runningBalance  Decimal  @default(0.0000) @map("running_balance") @db.Decimal(14, 4)
+  advanceDelta    Decimal  @default(0.0000) @map("advance_delta") @db.Decimal(14, 4)
+  effectiveDate   DateTime @default(now()) @map("effective_date")
+  reversedEntryId String?  @map("reversed_entry_id")
+  createdAt       DateTime @default(now()) @map("created_at")
+
+  company   Company  @relation(fields: [companyId], references: [id])
+  store     Store?   @relation(fields: [storeId], references: [id])
+  customer  Customer @relation(fields: [customerId], references: [id])
+  createdBy User?    @relation(fields: [createdById], references: [id])
+
+  @@unique([companyId, idempotencyKey])
+  @@index([companyId, customerId, effectiveDate, createdAt])
+  @@index([companyId, sourceType, sourceId])
+  @@map("customer_ledger_entries")
 }
