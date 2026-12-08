@@ -51,7 +51,6 @@ const EditProduct = () => {
     };
   }, [localPreviewUrl]);
 
-  const [variants, setVariants] = useState([]);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState(null);
 
@@ -96,18 +95,6 @@ const EditProduct = () => {
           description: p.description || "",
           image: p.image || "",
         });
-        setVariants(
-          (p.variants || []).map((v) => ({
-            id: v.id,
-            size: v.size || "",
-            color: v.color || "",
-            sku: v.sku || "",
-            barcode: v.barcode || "",
-            costPrice: String(v.costPrice ?? p.costPrice ?? 0),
-            priceDiff: String(v.priceDiff ?? 0),
-            stockQty: String(v.stockQty ?? 0),
-          }))
-        );
       }
     } catch (err) {
       setError(err?.response?.data?.message || err?.message || "Failed to load product details.");
@@ -119,21 +106,6 @@ const EditProduct = () => {
   useEffect(() => {
     loadData();
   }, [productId]);
-
-  const addVariantRow = () => {
-    setVariants((prev) => [
-      ...prev,
-      { size: "", color: "", sku: "", barcode: "", costPrice: form.costPrice || "0", priceDiff: "0", stockQty: "0" }
-    ]);
-  };
-
-  const removeVariantRow = (idx) => {
-    setVariants((prev) => prev.filter((_, i) => i !== idx));
-  };
-
-  const updateVariant = (idx, field, val) => {
-    setVariants((prev) => prev.map((v, i) => (i === idx ? { ...v, [field]: val } : v)));
-  };
 
   const handleImageUpload = async (e) => {
     const file = e.target.files?.[0];
@@ -225,16 +197,6 @@ const EditProduct = () => {
       alertQuantity: parseInt(form.alertQuantity || "5", 10),
       description: form.description.trim() || undefined,
       image: form.image.trim() || null,
-      variants: variants.map((v, idx) => ({
-        ...(v.id ? { id: v.id } : {}),
-        size: v.size.trim() || "Standard",
-        color: v.color.trim() || "Standard",
-        sku: v.sku.trim() || `${form.sku.trim()}-${idx + 1}`,
-        barcode: v.barcode.trim() || v.sku.trim() || `${form.sku.trim()}-${idx + 1}`,
-        costPrice: Number(v.costPrice || form.costPrice || 0),
-        priceDiff: Number(v.priceDiff || 0),
-        stockQty: Number(v.stockQty || 0),
-      })),
     };
 
     setSubmitting(true);
@@ -255,7 +217,7 @@ const EditProduct = () => {
           <div className="add-item d-flex">
             <div className="page-title">
               <h4>Edit Product</h4>
-              <h6>Update clothing product details and variants</h6>
+              <h6>Update clothing product details</h6>
             </div>
           </div>
           <ul className="table-top-head">
@@ -422,55 +384,6 @@ const EditProduct = () => {
                       )}
                     </label>
                     <p className="text-muted fs-12 mt-2 mb-0">Accepted: JPG, JPEG, PNG, WebP (max 5MB).</p>
-                  </div>
-                )}
-              </div>
-            </div>
-
-            <div className="card mb-4">
-              <div className="card-header d-flex justify-content-between align-items-center">
-                <h5 className="card-title mb-0">Variants</h5>
-                <button type="button" className="btn btn-sm btn-primary" onClick={addVariantRow}>
-                  <PlusCircle className="me-1" size={14} /> Add Variant
-                </button>
-              </div>
-              <div className="card-body">
-                {variants.length === 0 ? (
-                  <p className="text-muted mb-0">No variants added.</p>
-                ) : (
-                  <div className="table-responsive">
-                    <table className="table table-bordered align-middle mb-0">
-                      <thead className="table-light">
-                        <tr>
-                          <th>Size</th>
-                          <th>Color</th>
-                          <th>SKU</th>
-                          <th>Barcode</th>
-                          <th>Price Diff (Rs)</th>
-                          <th>Stock</th>
-                          <th></th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {variants.map((v, idx) => (
-                          <tr key={v.id || idx}>
-                            <td><input type="text" className="form-control form-control-sm" value={v.size} onChange={(e) => updateVariant(idx, "size", e.target.value)} /></td>
-                            <td><input type="text" className="form-control form-control-sm" value={v.color} onChange={(e) => updateVariant(idx, "color", e.target.value)} /></td>
-                            <td><input type="text" className="form-control form-control-sm" value={v.sku} onChange={(e) => updateVariant(idx, "sku", e.target.value)} /></td>
-                            <td><input type="text" className="form-control form-control-sm" value={v.barcode} onChange={(e) => updateVariant(idx, "barcode", e.target.value)} /></td>
-                            <td><input type="number" step="0.01" className="form-control form-control-sm" value={v.priceDiff} onChange={(e) => updateVariant(idx, "priceDiff", e.target.value)} /></td>
-                            <td><input type="number" min="0" className="form-control form-control-sm" value={v.stockQty} onChange={(e) => updateVariant(idx, "stockQty", e.target.value)} /></td>
-                            <td>
-                              {!v.id && (
-                                <button type="button" className="btn btn-sm btn-outline-danger" onClick={() => removeVariantRow(idx)}>
-                                  <Trash2 size={14} />
-                                </button>
-                              )}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
                   </div>
                 )}
               </div>
