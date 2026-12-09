@@ -73,6 +73,7 @@ const Pos = () => {
     addItem,
     removeItem,
     updateQuantity,
+    updateUnitDiscount,
     clearCart,
     setCustomer,
     setLastCompletedSale,
@@ -82,6 +83,8 @@ const Pos = () => {
     holdCurrentOrder,
     recallOrder,
     deleteHeldOrder,
+    getGrossSubtotal,
+    getTotalItemDiscount,
     getSubtotal,
     getTotalTax,
     getCustomerDiscountType,
@@ -92,6 +95,8 @@ const Pos = () => {
     getItemCount
   } = usePosStore();
 
+  const grossSubtotal = getGrossSubtotal();
+  const totalItemDiscount = getTotalItemDiscount();
   const effectiveOrderDiscount = getEffectiveOrderDiscount();
   const activeCustomerDiscountType = getCustomerDiscountType();
   const activeCustomerDiscountPct = getCustomerDiscountPercent();
@@ -297,6 +302,8 @@ const Pos = () => {
             id: item.id,
             variantId: item.variantId || null,
             name: item.name,
+            articleCode: item.articleCode || null,
+            unitName: item.unitName || "Pcs",
             size: item.size || null,
             color: item.color || null,
             sku: item.sku,
@@ -342,6 +349,8 @@ const Pos = () => {
         id: prod.id,
         variantId: selectedVariant.id,
         name: `${prod.name} (${selectedVariant.color} - ${selectedVariant.size})`,
+        articleCode: prod.articleCode || null,
+        unitName: prod.unitName || prod.unit?.shortName || "Pcs",
         size: selectedVariant.size,
         color: selectedVariant.color,
         sku: selectedVariant.sku,
@@ -355,6 +364,8 @@ const Pos = () => {
       addItem({
         id: prod.id,
         name: prod.name,
+        articleCode: prod.articleCode || null,
+        unitName: prod.unitName || prod.unit?.shortName || "Pcs",
         sku: prod.sku,
         sellingPrice: prod.sellingPrice,
         taxRate: effectiveTaxRate,
@@ -596,56 +607,37 @@ const Pos = () => {
       <div className="page-wrapper pos-pg-wrapper ms-0">
         <div className="content pos-design p-0">
           <div className="row pos-wrapper">
-            {/* Products Main Column */}
-            <div className="col-md-12 col-lg-7 col-xl-8 d-flex">
+            {/* Products Main Column (~60% desktop) */}
+            <div className="col-12 pos-five-products-col d-flex">
               <div className="pos-categories tabs_wrapper p-0 flex-fill">
                 <div className="content-wrap">
-                  {/* Category Tabs (Dynamic from Database) */}
-                  <div className="tab-wrap">
-                    <ul className="tabs pos-category5 d-flex list-unstyled gap-2 p-2 overflow-auto mb-0">
-                      <li
-                        id="all"
-                        onClick={() => setActiveTab('all')}
-                        className={`cursor-pointer ${activeTab === 'all' ? 'active' : ''}`}
-                      >
-                        <Link to="#" onClick={(e) => { e.preventDefault(); setActiveTab('all'); }}>
-                          <img src="assets/img/categories/category-01.svg" alt="All" />
-                        </Link>
-                        <h6><Link to="#" onClick={(e) => { e.preventDefault(); setActiveTab('all'); }}>All Items</Link></h6>
-                      </li>
-                      {categories.map((cat) => {
-                        const tabKey = cat.slug || cat.code || cat.name;
-                        return (
-                          <li
-                            key={cat.id}
-                            id={tabKey}
-                            onClick={() => setActiveTab(tabKey)}
-                            className={`cursor-pointer ${activeTab === tabKey ? 'active' : ''}`}
-                          >
-                            <Link to="#" onClick={(e) => { e.preventDefault(); setActiveTab(tabKey); }}>
-                              <img src="assets/img/categories/category-01.svg" alt={cat.name} />
-                            </Link>
-                            <h6>
-                              <Link to="#" onClick={(e) => { e.preventDefault(); setActiveTab(tabKey); }}>
-                                {cat.name}
-                              </Link>
-                            </h6>
-                          </li>
-                        );
-                      })}
-                    </ul>
-                  </div>
-
                   {/* Sub Header & Search Bar */}
                   <div className="tab-content-wrap">
-                    <div className="d-flex align-items-center justify-content-between flex-wrap mb-2 p-3 bg-white border-bottom">
-                      <div className="mb-2">
+                    <div className="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-2 p-3 bg-white border-bottom">
+                      <div className="mb-1">
                         <h5 className="mb-1 fw-bold">Point of Sale</h5>
                         <p className="text-muted fs-12 mb-0">
                           {new Date().toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })}
                         </p>
                       </div>
                       <div className="d-flex align-items-center flex-wrap gap-2">
+                        <button
+                          type="button"
+                          id="all"
+                          className={`btn btn-sm d-inline-flex align-items-center gap-1 ${activeTab === 'all' ? 'btn-primary' : 'btn-outline-secondary'}`}
+                          onClick={() => setActiveTab('all')}
+                        >
+                          <img
+                            src="assets/img/categories/category-01.svg"
+                            alt="All"
+                            style={{
+                              width: '15px',
+                              height: '15px',
+                              filter: activeTab === 'all' ? 'brightness(0) invert(1)' : 'none',
+                            }}
+                          />
+                          <span>All Items</span>
+                        </button>
                         <div className="input-icon-start search-pos position-relative">
                           <span className="input-icon-addon">
                             <i className="ti ti-search" />
@@ -831,8 +823,8 @@ const Pos = () => {
               </div>
             </div>
 
-            {/* Right-Hand Cart & Checkout Sidebar */}
-            <div className="col-md-12 col-lg-5 col-xl-4 ps-0 theiaStickySidebar d-lg-flex">
+            {/* Right-Hand Cart & Checkout Sidebar (~40% desktop) */}
+            <div className="col-12 pos-five-cart-col ps-lg-0 theiaStickySidebar d-lg-flex">
               <aside className="product-order-list bg-secondary-transparent flex-fill">
                 <div className="card h-100 mb-0 d-flex flex-column justify-content-between">
                   <div className="card-body p-3">
@@ -933,61 +925,109 @@ const Pos = () => {
                                   <tr>
                                     <th className="fw-bold bg-light fs-12 py-2">Item</th>
                                     <th className="fw-bold bg-light fs-12 py-2 text-center">QTY</th>
-                                    <th className="fw-bold bg-light fs-12 py-2 text-end">Cost</th>
+                                    <th
+                                      className="fw-bold bg-light fs-12 py-2 text-end"
+                                      style={{ whiteSpace: "nowrap" }}
+                                      title="Discount amount applied to each individual piece. Total item discount = Quantity × Item Disc / Pcs."
+                                    >
+                                      Item Disc / Pcs
+                                    </th>
+                                    <th className="fw-bold bg-light fs-12 py-2 text-end">Price</th>
                                   </tr>
                                 </thead>
                                 <tbody>
-                                  {cart.map((item) => (
-                                    <tr key={item.cartKey} className="border-bottom">
-                                      <td className="py-2">
-                                        <div className="d-flex align-items-start">
-                                          <button
-                                            type="button"
-                                            className="btn btn-link text-danger p-0 me-2 delete-icon border-0"
-                                            onClick={() => removeItem(item.cartKey)}
-                                            title="Remove line"
-                                          >
-                                            <i className="ti ti-trash-x-filled" />
-                                          </button>
-                                          <div>
-                                            <h6 className="fs-13 fw-semibold mb-0 text-truncate" style={{ maxWidth: "140px" }}>
-                                              {item.name}
-                                            </h6>
-                                            {(item.size || item.color) && (
-                                              <small className="text-muted d-block" style={{ fontSize: "11px" }}>
-                                                {item.color} {item.size ? `[${item.size}]` : ""}
+                                  {cart.map((item) => {
+                                    const displayArticle =
+                                      item.articleCode && String(item.articleCode).trim()
+                                        ? String(item.articleCode).trim()
+                                        : item.name;
+                                    const unitPriceLabel = formatCurrency(item.price, businessSettings?.currency, { minimumFractionDigits: 0, maximumFractionDigits: 2 });
+                                    const lineNet = Math.max(0, Math.round((item.price * item.quantity - Number(item.discount || 0)) * 100) / 100);
+                                    return (
+                                      <tr key={item.cartKey} className="border-bottom">
+                                        <td className="py-2">
+                                          <div className="d-flex align-items-start">
+                                            <button
+                                              type="button"
+                                              className="btn btn-link text-danger p-0 me-2 delete-icon border-0"
+                                              onClick={() => removeItem(item.cartKey)}
+                                              title="Remove line"
+                                            >
+                                              <i className="ti ti-trash-x-filled" />
+                                            </button>
+                                            <div className="min-w-0">
+                                              <h6
+                                                className="fs-13 fw-semibold mb-0 text-truncate"
+                                                style={{ maxWidth: "175px" }}
+                                                title={item.name}
+                                              >
+                                                {displayArticle}
+                                              </h6>
+                                              {(item.size || item.color) && (
+                                                <small className="text-muted d-block" style={{ fontSize: "10px" }}>
+                                                  {item.color} {item.size ? `[${item.size}]` : ""}
+                                                </small>
+                                              )}
+                                              <small className="text-muted d-block fw-medium" style={{ fontSize: "11px" }}>
+                                                {unitPriceLabel}
                                               </small>
-                                            )}
-                                            <small className="badge bg-light text-muted" style={{ fontSize: "10px" }}>
-                                              {item.sku}
-                                            </small>
+                                            </div>
                                           </div>
-                                        </div>
-                                      </td>
-                                      <td className="py-2">
-                                        <div className="qty-item m-0 d-flex align-items-center justify-content-center">
-                                          <button
-                                            type="button"
-                                            className="btn btn-xs btn-light border p-0 px-2 fw-bold"
-                                            onClick={() => updateQuantity(item.cartKey, item.quantity - 1)}
-                                          >
-                                            -
-                                          </button>
-                                          <span className="mx-2 fw-bold fs-13">{item.quantity}</span>
-                                          <button
-                                            type="button"
-                                            className="btn btn-xs btn-light border p-0 px-2 fw-bold"
-                                            onClick={() => updateQuantity(item.cartKey, item.quantity + 1)}
-                                          >
-                                            +
-                                          </button>
-                                        </div>
-                                      </td>
-                                      <td className="fs-13 fw-semibold text-gray-9 text-end py-2">
-                                        {formatCurrency(item.price * item.quantity - item.discount, businessSettings?.currency, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
-                                      </td>
-                                    </tr>
-                                  ))}
+                                        </td>
+                                        <td className="py-2">
+                                          <div className="qty-item m-0 d-flex align-items-center justify-content-center">
+                                            <button
+                                              type="button"
+                                              className="btn btn-xs btn-light border p-0 px-2 fw-bold"
+                                              onClick={() => updateQuantity(item.cartKey, item.quantity - 1)}
+                                            >
+                                              -
+                                            </button>
+                                            <span className="mx-2 fw-bold fs-13">{item.quantity}</span>
+                                            <button
+                                              type="button"
+                                              className="btn btn-xs btn-light border p-0 px-2 fw-bold"
+                                              onClick={() => updateQuantity(item.cartKey, item.quantity + 1)}
+                                            >
+                                              +
+                                            </button>
+                                          </div>
+                                        </td>
+                                        <td className="py-2 text-end" style={{ width: "86px" }}>
+                                          <input
+                                            type="number"
+                                            min="0"
+                                            max={item.price}
+                                            step="0.01"
+                                            className="form-control form-control-sm text-end px-1"
+                                            style={{ width: "74px", marginLeft: "auto", fontSize: "12px" }}
+                                            value={item.unitDiscount === 0 ? "" : item.unitDiscount}
+                                            placeholder="0"
+                                            title="Discount / Pcs (Rs). Total line discount = Qty × Discount / Pcs."
+                                            onChange={(e) => {
+                                              const rawVal = e.target.value;
+                                              if (rawVal === "") {
+                                                updateUnitDiscount(item.cartKey, 0);
+                                                return;
+                                              }
+                                              const parsed = parseFloat(rawVal);
+                                              if (Number.isFinite(parsed) && parsed >= 0) {
+                                                updateUnitDiscount(item.cartKey, Math.min(item.price, parsed));
+                                              }
+                                            }}
+                                          />
+                                          {Number(item.discount || 0) > 0 && (
+                                            <div className="text-danger mt-1" style={{ fontSize: "10px", lineHeight: 1.1 }}>
+                                              -{formatCurrency(item.discount, businessSettings?.currency, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
+                                            </div>
+                                          )}
+                                        </td>
+                                        <td className="fs-13 fw-semibold text-gray-9 text-end py-2" style={{ whiteSpace: "nowrap" }}>
+                                          {formatCurrency(lineNet, businessSettings?.currency, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
+                                        </td>
+                                      </tr>
+                                    );
+                                  })}
                                 </tbody>
                               </table>
                             </div>
@@ -1000,6 +1040,18 @@ const Pos = () => {
                         <h6 className="fw-bold mb-2">Payment Summary</h6>
                         <table className="table table-borderless table-sm mb-0">
                           <tbody>
+                            {totalItemDiscount > 0 && (
+                              <>
+                                <tr>
+                                  <td className="text-muted fs-13 py-1">Gross Subtotal</td>
+                                  <td className="text-gray-9 fw-semibold text-end py-1">{formatCurrency(grossSubtotal, businessSettings?.currency, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}</td>
+                                </tr>
+                                <tr>
+                                  <td className="text-danger fs-13 py-1">Item Discounts</td>
+                                  <td className="text-danger fw-semibold text-end py-1">-{formatCurrency(totalItemDiscount, businessSettings?.currency, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}</td>
+                                </tr>
+                              </>
+                            )}
                             <tr>
                               <td className="text-muted fs-13 py-1">Sub Total</td>
                               <td className="text-gray-9 fw-semibold text-end py-1">{formatCurrency(getSubtotal(), businessSettings?.currency, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}</td>

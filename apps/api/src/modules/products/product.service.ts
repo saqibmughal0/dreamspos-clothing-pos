@@ -274,6 +274,127 @@ export class ProductService {
     }));
   }
 
+  private async resolveOpeningStockState(
+    db: any,
+    companyId: string,
+    productId: string,
+    stockBalances: Array<{ warehouseId: string; quantity: any }>,
+    activeVariantsCount: number
+  ): Promise<{
+    openingStock: number | null;
+    currentStock: number;
+    openingStockEditable: boolean;
+    openingStockReason: string | null;
+    openingStockWarehouseId: string | null;
+  }> {
+    const warehouseStock = Number(
+      stockBalances.reduce((sum, b) => sum + Number(b.quantity), 0).toFixed(4)
+    );
+
+    const movements: Array<{
+      warehouseId: string;
+      quantity: any;
+      referenceType: string | null;
+    }> = db.stockMovement?.findMany
+      ? await db.stockMovement.findMany({
+          where: { productId },
+          select: {
+            warehouseId: true,
+            quantity: true,
+            referenceType: true
+          },
+          orderBy: { createdAt: "asc" }
+        })
+      : [];
+
+    const openingMovements = movements.filter(
+      m => m.referenceType === "OPENING_STOCK" || m.referenceType === "OPENING_STOCK_CORRECTION"
+    );
+
+    if (activeVariantsCount > 0) {
+      const openingSum =
+        openingMovements.length > 0
+          ? Number(openingMovements.reduce((sum, m) => sum + Number(m.quantity), 0).toFixed(4))
+          : null;
+      return {
+        openingStock: openingSum,
+        currentStock: warehouseStock,
+        openingStockEditable: false,
+        openingStockReason: "Opening stock cannot be edited directly for products with active variants.",
+        openingStockWarehouseId: null
+      };
+    }
+
+    if (openingMovements.length > 0) {
+      const effectiveOpening = Number(
+        openingMovements.reduce((sum, m) => sum + Number(m.quantity), 0).toFixed(4)
+      );
+      const distinctWarehouses = Array.from(new Set(openingMovements.map(m => m.warehouseId)));
+      if (distinctWarehouses.length > 1) {
+        return {
+          openingStock: effectiveOpening,
+          currentStock: warehouseStock,
+          openingStockEditable: false,
+          openingStockReason:
+            "Opening stock spans multiple warehouses and must be adjusted per warehouse via Stock Adjustment.",
+          openingStockWarehouseId: null
+        };
+      }
+
+      return {
+        openingStock: effectiveOpening,
+        currentStock: warehouseStock,
+        openingStockEditable: true,
+        openingStockReason: null,
+        openingStockWarehouseId: distinctWarehouses[0]
+      };
+    }
+
+    // No explicit OPENING_STOCK / OPENING_STOCK_CORRECTION movements exist.
+    // If all current warehouse stock is fully accounted for by recorded movements (including 0 stock with 0 movements),
+    // the original opening stock is unambiguously 0.
+    const sumAllMovements = Number(
+      movements.reduce((sum, m) => sum + Number(m.quantity), 0).toFixed(4)
+    );
+    if (Math.abs(warehouseStock - sumAllMovements) < 0.0001) {
+      const primaryWarehouse = db.warehouse?.findFirst
+        ? await db.warehouse.findFirst({
+            where: { companyId },
+            orderBy: { createdAt: "asc" },
+            select: { id: true }
+          })
+        : null;
+
+      if (!primaryWarehouse) {
+        return {
+          openingStock: 0,
+          currentStock: warehouseStock,
+          openingStockEditable: false,
+          openingStockReason: "No warehouse is configured for this company.",
+          openingStockWarehouseId: null
+        };
+      }
+
+      return {
+        openingStock: 0,
+        currentStock: warehouseStock,
+        openingStockEditable: true,
+        openingStockReason: null,
+        openingStockWarehouseId: primaryWarehouse.id
+      };
+    }
+
+    // Legacy product with untracked starting stock: do not invent a value or treat current stock as opening stock.
+    return {
+      openingStock: null,
+      currentStock: warehouseStock,
+      openingStockEditable: false,
+      openingStockReason:
+        "Original opening stock history is unavailable for this legacy product. Use Stock Adjustment to modify current stock.",
+      openingStockWarehouseId: null
+    };
+  }
+
   async getById(companyId: string, id: string) {
     const product = await prisma.product.findFirst({
       where: { id, companyId, isActive: true },
@@ -287,6 +408,17 @@ export class ProductService {
     });
 
     if (!product) return null;
+
+    const openingState = await this.resolveOpeningStockState(
+      prisma,
+      companyId,
+      product.id,
+      product.stockBalances,
+      product.variants.length
+    );
+
+    const variantStock = product.variants.reduce((sum, v) => sum + Number(v.stockQty), 0);
+    const totalCurrentStock = product.variants.length > 0 ? variantStock : openingState.currentStock;
 
     let parsedImages: string[] = [];
     if (product.images) {
@@ -304,6 +436,10 @@ export class ProductService {
       costPrice: Number(product.costPrice),
       sellingPrice: Number(product.sellingPrice),
       taxRate: Number(product.taxRate),
+      openingStock: openingState.openingStock,
+      openingStockEditable: openingState.openingStockEditable,
+      openingStockReason: openingState.openingStockReason,
+      currentStock: totalCurrentStock,
       images: parsedImages,
       variants: product.variants.map(v => ({
         ...v,
@@ -421,13 +557,22 @@ export class ProductService {
     });
   }
 
-  async update(companyId: string, id: string, input: Partial<ProductCreateInput>) {
+  async update(companyId: string, id: string, input: Partial<ProductCreateInput>, userId?: string) {
     return await prisma.$transaction(async tx => {
+      // Acquire InnoDB row-level write lock BEFORE any non-locking SELECT when modifying openingStock.
+      // In MySQL REPEATABLE READ, acquiring FOR UPDATE first ensures concurrent opening stock edits
+      // block until the prior transaction commits and then read a fresh committed snapshot (preventing
+      // stale reads, lost updates, and duplicate OPENING_STOCK_CORRECTION movements).
+      if (input.openingStock !== undefined && typeof (tx as any).$queryRaw === "function") {
+        await (tx as any)
+          .$queryRaw`SELECT id FROM products WHERE id = ${id} AND company_id = ${companyId} FOR UPDATE`;
+      }
+
       const existing = await tx.product.findFirst({
         where: { id, companyId }
       });
       if (!existing) {
-        throw new Error("Product not found");
+        throw new NotFoundError("Product not found");
       }
 
       const updateData: any = {};
@@ -454,6 +599,125 @@ export class ProductService {
         where: { id },
         data: updateData
       });
+
+      // Handle Opening Stock update safely via difference-based stock movement (never overwrites current stock)
+      if (input.openingStock !== undefined) {
+        const parsedOpening =
+          typeof input.openingStock === "number" ? input.openingStock : Number(input.openingStock);
+        if (
+          input.openingStock === null ||
+          (typeof input.openingStock === "string" && String(input.openingStock).trim() === "") ||
+          !Number.isFinite(parsedOpening) ||
+          !Number.isInteger(parsedOpening) ||
+          parsedOpening < 0
+        ) {
+          throw new BadRequestError("Opening stock must be a non-negative whole number.");
+        }
+
+        const [stockBalances, activeVariantsCount] = await Promise.all([
+          tx.stockBalance.findMany({
+            where: { productId: id },
+            select: { warehouseId: true, quantity: true }
+          }),
+          tx.productVariant.count({
+            where: { productId: id, isActive: true }
+          })
+        ]);
+
+        const openingState = await this.resolveOpeningStockState(
+          tx,
+          companyId,
+          id,
+          stockBalances,
+          activeVariantsCount
+        );
+
+        if (!openingState.openingStockEditable || openingState.openingStock === null || !openingState.openingStockWarehouseId) {
+          throw new BadRequestError(
+            openingState.openingStockReason ||
+              "Opening stock cannot be updated for this product."
+          );
+        }
+
+        const diff = parsedOpening - openingState.openingStock;
+        if (diff !== 0) {
+          const targetWarehouseId = openingState.openingStockWarehouseId;
+          // Lock the target stock_balances row (current read) to serialize with concurrent POS sales
+          // or stock adjustments on the same product + warehouse and prevent negative-inventory races.
+          let currentWarehouseQty: number;
+          if (typeof (tx as any).$queryRaw === "function") {
+            const lockedRows: Array<{ quantity: any }> = await (tx as any)
+              .$queryRaw`SELECT quantity FROM stock_balances WHERE product_id = ${id} AND warehouse_id = ${targetWarehouseId} FOR UPDATE`;
+            currentWarehouseQty =
+              Array.isArray(lockedRows) && lockedRows.length > 0
+                ? Number(lockedRows[0].quantity)
+                : 0;
+          } else {
+            const warehouseBalance = stockBalances.find(b => b.warehouseId === targetWarehouseId);
+            currentWarehouseQty = warehouseBalance ? Number(warehouseBalance.quantity) : 0;
+          }
+          const resultingWarehouseQty = currentWarehouseQty + diff;
+
+          if (resultingWarehouseQty < 0) {
+            throw new BadRequestError(
+              `Cannot reduce opening stock by ${Math.abs(diff)}: current stock is ${currentWarehouseQty}, which would result in negative inventory (${resultingWarehouseQty}).`
+            );
+          }
+
+          await tx.stockBalance.upsert({
+            where: {
+              productId_warehouseId: {
+                productId: id,
+                warehouseId: targetWarehouseId
+              }
+            },
+            create: {
+              productId: id,
+              warehouseId: targetWarehouseId,
+              quantity: resultingWarehouseQty
+            },
+            update: {
+              quantity:
+                diff > 0
+                  ? { increment: diff }
+                  : { decrement: Math.abs(diff) }
+            }
+          });
+
+          await tx.stockMovement.create({
+            data: {
+              productId: id,
+              warehouseId: targetWarehouseId,
+              type: diff > 0 ? "ADJUSTMENT_ADD" : "ADJUSTMENT_SUB",
+              quantity: diff,
+              referenceType: "OPENING_STOCK_CORRECTION",
+              referenceId: id,
+              notes: `Opening stock updated from ${openingState.openingStock} to ${parsedOpening} (${diff > 0 ? `+${diff}` : diff})`
+            }
+          });
+
+          if (userId && (tx as any).auditLog?.create) {
+            await (tx as any).auditLog.create({
+              data: {
+                userId,
+                action: "PRODUCT_OPENING_STOCK_UPDATE",
+                entityType: "PRODUCT",
+                entityId: id,
+                oldValues: JSON.stringify({
+                  openingStock: openingState.openingStock,
+                  warehouseStock: currentWarehouseQty
+                }),
+                newValues: JSON.stringify({
+                  openingStock: parsedOpening,
+                  difference: diff,
+                  warehouseStock: resultingWarehouseQty,
+                  warehouseId: targetWarehouseId
+                })
+              }
+            });
+          }
+        }
+      }
 
       // Upsert variants if provided
       if (input.variants && input.variants.length > 0) {

@@ -52,6 +52,8 @@ export const useBarcodeScanner = ({
                 id: item.id,
                 variantId: item.variantId || null,
                 name: item.name,
+                articleCode: item.articleCode || null,
+                unitName: item.unitName || "Pcs",
                 size: item.size || null,
                 color: item.color || null,
                 sku: item.sku,

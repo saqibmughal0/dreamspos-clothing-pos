@@ -9,12 +9,19 @@ import { apiClient } from "../../core/apiClient";
 import { resolveMediaUrl } from "../../core/utils/mediaUrl";
 import { resolveReceiptBranding, safeTrim } from "../../core/utils/receiptHelpers";
 import {
+  round2,
+  hydrateQuotationItemForEditor,
+  calculateQuotationLine,
+  calculateQuotationSummary,
+  validateQuotationItems,
+  buildQuotationItemsPayload,
+  formatPerUnitDiscountDisplay,
+} from "../../core/utils/quotationHelpers";
+import {
   exportQuotationsToPdf,
   exportQuotationsToExcel,
   exportSingleQuotationPdf,
 } from "../../core/utils/productExport";
-
-const round2 = (n) => Math.round((Number(n || 0) + Number.EPSILON) * 100) / 100;
 
 const fmtPkr = (v) =>
   `Rs ${Number(v || 0).toLocaleString("en-PK", {
@@ -234,36 +241,11 @@ const QuotationList = () => {
     fetchData({ isRefresh: true });
   };
 
-  // Calculations matching backend exact 2-decimal rounding (zero double discounting)
-  const formTotals = useMemo(() => {
-    let totalQuantity = 0;
-    let subtotal = 0;
-
-    for (const row of form.items) {
-      const qty = Math.max(0, Number(row.quantity || 0));
-      const rate = Math.max(0, Number(row.unitPrice || 0));
-      const lineGross = round2(qty * rate);
-      const itemDisc = Math.min(lineGross, Math.max(0, round2(row.discountAmount || 0)));
-      const lineNet = round2(lineGross - itemDisc);
-      totalQuantity = round2(totalQuantity + qty);
-      subtotal = round2(subtotal + lineNet);
-    }
-
-    const overallDiscount = Math.min(
-      subtotal,
-      Math.max(0, round2(form.discountAmount || 0))
-    );
-    const taxAmount = Math.max(0, round2(form.taxAmount || 0));
-    const grandTotal = Math.max(0, round2(subtotal - overallDiscount + taxAmount));
-
-    return {
-      totalQuantity,
-      subtotal,
-      overallDiscount,
-      taxAmount,
-      grandTotal,
-    };
-  }, [form.items, form.discountAmount, form.taxAmount]);
+  // Calculations matching backend exact 2-decimal rounding (per-unit item discount, zero double discounting)
+  const formTotals = useMemo(
+    () => calculateQuotationSummary(form.items, form.discountAmount, form.taxAmount),
+    [form.items, form.discountAmount, form.taxAmount]
+  );
 
   const selectedCustomerObj = useMemo(
     () => customers.find((c) => c.id === form.customerId) || null,
@@ -325,16 +307,7 @@ const QuotationList = () => {
         discountAmount: String(Number(full.discountAmount || 0)),
         taxAmount: String(Number(full.taxAmount || 0)),
         notes: full.notes || "",
-        items: (full.items || []).map((it) => ({
-          productId: it.productId,
-          variantId: it.variantId || null,
-          articleCode: it.articleCode || it.sku || "—",
-          sku: it.sku || "",
-          productName: it.productName || "Article",
-          quantity: String(Number(it.quantity || 1)),
-          unitPrice: String(Number(it.unitPrice || 0)),
-          discountAmount: String(Number(it.discountAmount || 0)),
-        })),
+        items: (full.items || []).map((it) => hydrateQuotationItemForEditor(it)),
       });
       setEditorOpen(true);
     } finally {
@@ -373,16 +346,7 @@ const QuotationList = () => {
     const activeProductMap = new Map(products.map((p) => [p.id, p]));
     const copiedItems = (full.items || []).map((it) => {
       const catalogProd = activeProductMap.get(it.productId);
-      return {
-        productId: it.productId,
-        variantId: it.variantId || null,
-        articleCode: catalogProd?.articleCode || it.articleCode || it.sku || "—",
-        sku: catalogProd?.sku || it.sku || "",
-        productName: catalogProd?.name || it.productName || "Article",
-        quantity: String(Number(it.quantity || 1)),
-        unitPrice: String(Number(it.unitPrice ?? catalogProd?.sellingPrice ?? 0)),
-        discountAmount: String(Number(it.discountAmount || 0)),
-      };
+      return hydrateQuotationItemForEditor(it, catalogProd);
     });
 
     const sourceNo = full.quotationNumber || "converted quotation";
@@ -414,7 +378,11 @@ const QuotationList = () => {
       if (existingIdx >= 0) {
         const nextItems = prev.items.map((row, idx) =>
           idx === existingIdx
-            ? { ...row, quantity: String(round2(Number(row.quantity || 0) + 1)) }
+            ? {
+                ...row,
+                quantity: String(round2(Number(row.quantity || 0) + 1)),
+                preserveStoredLineDiscount: null,
+              }
             : row
         );
         const code = product.articleCode || product.sku || product.name;
@@ -434,7 +402,8 @@ const QuotationList = () => {
             productName: product.name || "Article",
             quantity: "1",
             unitPrice: String(Number(product.sellingPrice || 0)),
-            discountAmount: "0",
+            unitDiscount: "0",
+            preserveStoredLineDiscount: null,
           },
         ],
       };
@@ -458,7 +427,15 @@ const QuotationList = () => {
     setForm((prev) => ({
       ...prev,
       items: prev.items.map((row, idx) =>
-        idx === index ? { ...row, [field]: value } : row
+        idx === index
+          ? {
+              ...row,
+              [field]: value,
+              ...(field === "quantity" || field === "unitPrice" || field === "unitDiscount"
+                ? { preserveStoredLineDiscount: null }
+                : {}),
+            }
+          : row
       ),
     }));
   };
@@ -512,25 +489,10 @@ const QuotationList = () => {
     e.preventDefault();
     setFormError(null);
 
-    if (form.items.length === 0) {
-      setFormError("Please add at least one article to the quotation.");
+    const validationError = validateQuotationItems(form.items);
+    if (validationError) {
+      setFormError(validationError);
       return;
-    }
-
-    for (let i = 0; i < form.items.length; i++) {
-      const row = form.items[i];
-      if (!Number.isFinite(Number(row.quantity)) || Number(row.quantity) <= 0) {
-        setFormError(`Row ${i + 1} (${row.productName}): Quantity must be greater than 0.`);
-        return;
-      }
-      if (!Number.isFinite(Number(row.unitPrice)) || Number(row.unitPrice) < 0) {
-        setFormError(`Row ${i + 1} (${row.productName}): Rate cannot be negative.`);
-        return;
-      }
-      if (!Number.isFinite(Number(row.discountAmount)) || Number(row.discountAmount) < 0) {
-        setFormError(`Row ${i + 1} (${row.productName}): Discount cannot be negative.`);
-        return;
-      }
     }
 
     setSubmitting(true);
@@ -541,14 +503,7 @@ const QuotationList = () => {
         discountAmount: Math.max(0, Number(form.discountAmount || 0)),
         taxAmount: Math.max(0, Number(form.taxAmount || 0)),
         notes: form.notes.trim() || null,
-        items: form.items.map((row) => ({
-          productId: row.productId,
-          variantId: row.variantId || null,
-          quantity: Number(row.quantity),
-          unitPrice: Number(row.unitPrice),
-          discountAmount: Math.max(0, Number(row.discountAmount || 0)),
-          taxAmount: 0,
-        })),
+        items: buildQuotationItemsPayload(form.items),
       };
 
       if (form.id) {
@@ -1416,7 +1371,18 @@ const QuotationList = () => {
                           <th>Product Name</th>
                           <th style={{ width: 105 }} className="text-center">Qty</th>
                           <th style={{ width: 135 }} className="text-end">Rate (Rs)</th>
-                          <th style={{ width: 135 }} className="text-end">Item Disc (Rs)</th>
+                          <th
+                            style={{ width: 155 }}
+                            className="text-end"
+                            title="Discount amount applied to each individual unit. Total discount is calculated by multiplying quantity by this amount."
+                          >
+                            Item Disc / Pcs (Rs){" "}
+                            <i
+                              className="ti ti-info-circle text-muted"
+                              style={{ cursor: "help" }}
+                              title="Discount amount applied to each individual unit. Total discount is calculated by multiplying quantity by this amount."
+                            />
+                          </th>
                           <th style={{ width: 140 }} className="text-end">Line Total</th>
                           <th style={{ width: 70 }} className="text-center">Action</th>
                         </tr>
@@ -1430,12 +1396,8 @@ const QuotationList = () => {
                           </tr>
                         ) : (
                           form.items.map((row, idx) => {
-                            const lineGross = round2(Number(row.quantity || 0) * Number(row.unitPrice || 0));
-                            const lineDisc = Math.min(
-                              lineGross,
-                              Math.max(0, round2(row.discountAmount || 0))
-                            );
-                            const lineTotal = round2(lineGross - lineDisc);
+                            const line = calculateQuotationLine(row);
+                            const exceedsRate = Number(row.unitDiscount || 0) > Number(row.unitPrice || 0);
                             return (
                               <tr key={`${row.productId}-${idx}`}>
                                 <td className="text-center fw-semibold">{idx + 1}</td>
@@ -1471,13 +1433,24 @@ const QuotationList = () => {
                                   <input
                                     type="number"
                                     min="0"
+                                    max={Number(row.unitPrice || 0)}
                                     step="0.01"
-                                    className="form-control form-control-sm text-end"
-                                    value={row.discountAmount}
-                                    onChange={(e) => updateItemField(idx, "discountAmount", e.target.value)}
+                                    className={`form-control form-control-sm text-end ${exceedsRate ? "is-invalid" : ""}`}
+                                    value={row.unitDiscount ?? "0"}
+                                    title="Discount amount applied to each individual unit. Total discount is calculated by multiplying quantity by this amount."
+                                    onChange={(e) => updateItemField(idx, "unitDiscount", e.target.value)}
                                   />
+                                  {line.totalDiscount > 0 && (
+                                    <div
+                                      className="text-end text-muted mt-1"
+                                      style={{ fontSize: "11px", lineHeight: 1.1 }}
+                                      title={`Total Item Discount: ${line.quantity} × Rs ${line.unitDiscount} = ${fmtPkr(line.totalDiscount)}`}
+                                    >
+                                      Total Disc: -{fmtPkr(line.totalDiscount)}
+                                    </div>
+                                  )}
                                 </td>
-                                <td className="text-end fw-bold">{fmtPkr(lineTotal)}</td>
+                                <td className="text-end fw-bold">{fmtPkr(line.lineTotal)}</td>
                                 <td className="text-center">
                                   <button
                                     type="button"
@@ -1500,7 +1473,16 @@ const QuotationList = () => {
                               Total ({form.items.length} {form.items.length === 1 ? "article" : "articles"})
                             </th>
                             <th className="text-center">{formTotals.totalQuantity}</th>
-                            <th colSpan={2} className="text-end">Subtotal</th>
+                            <th className="text-end">
+                              {formTotals.totalItemDiscount > 0 ? (
+                                <span className="text-danger small fw-semibold">
+                                  Item Disc: -{fmtPkr(formTotals.totalItemDiscount)}
+                                </span>
+                              ) : (
+                                ""
+                              )}
+                            </th>
+                            <th className="text-end">Subtotal</th>
                             <th className="text-end">{fmtPkr(formTotals.subtotal)}</th>
                             <th />
                           </tr>
@@ -1875,11 +1857,11 @@ const QuotationList = () => {
                         <th style={{ border: "1px solid #333", padding: "6px 8px", textAlign: "center", width: "54px" }}>
                           Qty
                         </th>
-                        <th style={{ border: "1px solid #333", padding: "6px 8px", textAlign: "right", width: "95px" }}>
+                        <th style={{ border: "1px solid #333", padding: "6px 8px", textAlign: "center", width: "95px" }}>
                           Rate
                         </th>
-                        <th style={{ border: "1px solid #333", padding: "6px 8px", textAlign: "right", width: "85px" }}>
-                          Discount
+                        <th style={{ border: "1px solid #333", padding: "6px 8px", textAlign: "right", width: "105px" }}>
+                          Item Disc / Pcs
                         </th>
                         <th style={{ border: "1px solid #333", padding: "6px 8px", textAlign: "right", width: "105px" }}>
                           Amount
@@ -1905,7 +1887,7 @@ const QuotationList = () => {
                             {fmtPkr(it.unitPrice || 0)}
                           </td>
                           <td style={{ border: "1px solid #333", padding: "5px 8px", textAlign: "right" }}>
-                            {Number(it.discountAmount || 0) > 0 ? fmtPkr(it.discountAmount) : "—"}
+                            {formatPerUnitDiscountDisplay(it.discountAmount, it.quantity, fmtPkr)}
                           </td>
                           <td style={{ border: "1px solid #333", padding: "5px 8px", textAlign: "right", fontWeight: 600 }}>
                             {fmtPkr(it.totalPrice || 0)}

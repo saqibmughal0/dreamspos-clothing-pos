@@ -3,6 +3,7 @@ import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
 import { resolveMediaUrl } from "./mediaUrl";
 import { generateBrandedReportPdf } from "./reportPdfTemplate";
+import { formatPerUnitDiscountDisplay } from "./quotationHelpers";
 import {
   getCashierName,
   getCustomerDetails,
@@ -1718,7 +1719,7 @@ export async function exportSingleInvoicePdf(sale, settings = {}, options = {}) 
       `${it.name}${metaSuffix}`,
       String(it.quantity),
       fmtPkr(it.unitPrice),
-      it.discountAmount > 0 ? fmtPkr(it.discountAmount) : "—",
+      formatPerUnitDiscountDisplay(it.discountAmount, it.quantity, fmtPkr),
       it.taxAmount > 0 ? fmtPkr(it.taxAmount) : "—",
       fmtPkr(it.totalPrice),
     ];
@@ -1727,7 +1728,7 @@ export async function exportSingleInvoicePdf(sale, settings = {}, options = {}) 
   autoTable(doc, {
     startY: metaTopY + metaHeight + 12,
     margin: { left: margin, right: margin },
-    head: [["Sr #", "Item Name", "Qty", "Rate", "Discount", "Tax", "Amount"]],
+    head: [["Sr #", "Item Name", "Qty", "Rate", "Item Disc / Pcs", "Tax", "Amount"]],
     body: itemRows,
     theme: "grid",
     headStyles: {
@@ -2044,7 +2045,7 @@ export async function exportSingleQuotationPdf(quotation, settings = {}, options
       name,
       String(qty),
       fmtPkr(rate),
-      disc > 0 ? fmtPkr(disc) : "—",
+      formatPerUnitDiscountDisplay(disc, qty, fmtPkr),
       fmtPkr(total),
     ];
   });
@@ -2052,7 +2053,15 @@ export async function exportSingleQuotationPdf(quotation, settings = {}, options
   autoTable(doc, {
     startY: metaTopY + metaHeight + 12,
     margin: { left: margin, right: margin },
-    head: [["Sr #", "Article Code", "Item Name", "Qty", "Rate", "Discount", "Amount"]],
+    head: [[
+      "Sr #",
+      "Article Code",
+      "Item Name",
+      "Qty",
+      { content: "Rate", styles: { halign: "center" } },
+      "Item Disc / Pcs",
+      "Amount",
+    ]],
     body: itemRows,
     theme: "grid",
     headStyles: {
@@ -2076,7 +2085,7 @@ export async function exportSingleQuotationPdf(quotation, settings = {}, options
       2: { cellWidth: "auto" },
       3: { cellWidth: 38, halign: "center" },
       4: { cellWidth: 74, halign: "right" },
-      5: { cellWidth: 62, halign: "right" },
+      5: { cellWidth: 76, halign: "right" },
       6: { cellWidth: 80, halign: "right", fontStyle: "bold" },
     },
   });

@@ -5,11 +5,16 @@ export interface CartItem {
   productId: string;
   variantId?: string | null;
   name: string;
+  articleCode?: string | null;
+  unitName?: string | null;
   size?: string | null;
   color?: string | null;
   sku: string;
   price: number;
   quantity: number;
+  /** Editable per-piece discount (Rs / Pcs) */
+  unitDiscount: number;
+  /** Authoritative total line discount = round2(quantity * unitDiscount), sent as discountAmount to backend */
   discount: number;
   taxRate: number;
   taxType?: "EXCLUSIVE" | "INCLUSIVE";
@@ -101,6 +106,8 @@ interface PosState {
     id: string;
     variantId?: string | null;
     name: string;
+    articleCode?: string | null;
+    unitName?: string | null;
     size?: string | null;
     color?: string | null;
     sku: string;
@@ -112,6 +119,7 @@ interface PosState {
   }) => void;
   removeItem: (cartKey: string) => void;
   updateQuantity: (cartKey: string, quantity: number) => void;
+  updateUnitDiscount: (cartKey: string, unitDiscount: number) => void;
   updateLineDiscount: (cartKey: string, discount: number) => void;
   updatePriceOverride: (cartKey: string, newPrice: number) => void;
   setOrderDiscount: (discount: number) => void;
@@ -129,6 +137,8 @@ interface PosState {
   deleteHeldOrder: (heldOrderId: string) => void;
 
   // Computations
+  getGrossSubtotal: () => number;
+  getTotalItemDiscount: () => number;
   getSubtotal: () => number;
   getTotalTax: () => number;
   getCustomerDiscountType: () => "PERCENTAGE" | "FIXED";
@@ -156,16 +166,26 @@ export const usePosStore = create<PosState>((set, get) => ({
 
     if (existing) {
       const nextQty = existing.quantity + 1;
+      const unitDisc = Math.min(existing.price, Math.max(0, Number(existing.unitDiscount || 0)));
+      const nextLineDisc = Math.min(round2(existing.price * nextQty), round2(nextQty * unitDisc));
       const nextTax = computeLineTax(
         existing.price,
         nextQty,
-        existing.discount,
+        nextLineDisc,
         existing.taxRate,
         existing.taxType || "EXCLUSIVE"
       );
       set({
         cart: cart.map((i) =>
-          i.cartKey === cartKey ? { ...i, quantity: nextQty, taxAmount: nextTax } : i
+          i.cartKey === cartKey
+            ? {
+                ...i,
+                quantity: nextQty,
+                unitDiscount: unitDisc,
+                discount: nextLineDisc,
+                taxAmount: nextTax,
+              }
+            : i
         ),
       });
     } else {
@@ -180,11 +200,14 @@ export const usePosStore = create<PosState>((set, get) => ({
             productId: product.id,
             variantId: product.variantId || null,
             name: product.name,
+            articleCode: product.articleCode ? String(product.articleCode).trim() : null,
+            unitName: product.unitName ? String(product.unitName).trim() : "Pcs",
             size: product.size || null,
             color: product.color || null,
             sku: product.sku,
             price: product.sellingPrice,
             quantity: 1,
+            unitDiscount: 0,
             discount: 0,
             taxRate,
             taxType,
@@ -211,45 +234,72 @@ export const usePosStore = create<PosState>((set, get) => ({
       return;
     }
     set({
-      cart: get().cart.map((i) =>
-        i.cartKey === cartKey
-          ? {
-              ...i,
-              quantity,
-              taxAmount: computeLineTax(i.price, quantity, i.discount, i.taxRate, i.taxType || "EXCLUSIVE"),
-            }
-          : i
-      ),
+      cart: get().cart.map((i) => {
+        if (i.cartKey !== cartKey) return i;
+        const unitDisc = Math.min(i.price, Math.max(0, Number(i.unitDiscount || 0)));
+        const nextLineDisc = Math.min(round2(i.price * quantity), round2(quantity * unitDisc));
+        return {
+          ...i,
+          quantity,
+          unitDiscount: unitDisc,
+          discount: nextLineDisc,
+          taxAmount: computeLineTax(i.price, quantity, nextLineDisc, i.taxRate, i.taxType || "EXCLUSIVE"),
+        };
+      }),
+    });
+  },
+
+  updateUnitDiscount: (cartKey, unitDiscount) => {
+    const raw = Number(unitDiscount);
+    const safeUnit = Number.isFinite(raw) && raw > 0 ? round2(raw) : 0;
+    set({
+      cart: get().cart.map((i) => {
+        if (i.cartKey !== cartKey) return i;
+        const clampedUnit = Math.min(Math.max(0, Number(i.price || 0)), safeUnit);
+        const totalLineDisc = Math.min(round2(i.price * i.quantity), round2(i.quantity * clampedUnit));
+        return {
+          ...i,
+          unitDiscount: clampedUnit,
+          discount: totalLineDisc,
+          taxAmount: computeLineTax(i.price, i.quantity, totalLineDisc, i.taxRate, i.taxType || "EXCLUSIVE"),
+        };
+      }),
     });
   },
 
   updateLineDiscount: (cartKey, discount) => {
-    const cleanDiscount = Math.max(0, discount);
+    const raw = Number(discount);
+    const safeLine = Number.isFinite(raw) && raw > 0 ? round2(raw) : 0;
     set({
-      cart: get().cart.map((i) =>
-        i.cartKey === cartKey
-          ? {
-              ...i,
-              discount: cleanDiscount,
-              taxAmount: computeLineTax(i.price, i.quantity, cleanDiscount, i.taxRate, i.taxType || "EXCLUSIVE"),
-            }
-          : i
-      ),
+      cart: get().cart.map((i) => {
+        if (i.cartKey !== cartKey) return i;
+        const clampedLine = Math.min(round2(i.price * i.quantity), safeLine);
+        const derivedUnit = i.quantity > 0 ? round2(clampedLine / i.quantity) : 0;
+        return {
+          ...i,
+          unitDiscount: derivedUnit,
+          discount: clampedLine,
+          taxAmount: computeLineTax(i.price, i.quantity, clampedLine, i.taxRate, i.taxType || "EXCLUSIVE"),
+        };
+      }),
     });
   },
 
   updatePriceOverride: (cartKey, newPrice) => {
-    const cleanPrice = Math.max(0, newPrice);
+    const cleanPrice = Math.max(0, Number.isFinite(Number(newPrice)) ? Number(newPrice) : 0);
     set({
-      cart: get().cart.map((i) =>
-        i.cartKey === cartKey
-          ? {
-              ...i,
-              price: cleanPrice,
-              taxAmount: computeLineTax(cleanPrice, i.quantity, i.discount, i.taxRate, i.taxType || "EXCLUSIVE"),
-            }
-          : i
-      ),
+      cart: get().cart.map((i) => {
+        if (i.cartKey !== cartKey) return i;
+        const clampedUnit = Math.min(cleanPrice, Math.max(0, Number(i.unitDiscount || 0)));
+        const nextLineDisc = Math.min(round2(cleanPrice * i.quantity), round2(i.quantity * clampedUnit));
+        return {
+          ...i,
+          price: cleanPrice,
+          unitDiscount: clampedUnit,
+          discount: nextLineDisc,
+          taxAmount: computeLineTax(cleanPrice, i.quantity, nextLineDisc, i.taxRate, i.taxType || "EXCLUSIVE"),
+        };
+      }),
     });
   },
 
@@ -326,8 +376,19 @@ export const usePosStore = create<PosState>((set, get) => ({
     const order = heldOrders.find((h) => h.id === heldOrderId);
     if (!order) return;
 
+    const restoredItems = (order.items || []).map((it: any) => {
+      const qty = Math.max(1, Number(it.quantity || 1));
+      const storedLineDisc = round2(Math.max(0, Number(it.discount || 0)));
+      const hasUnitDisc = it.unitDiscount !== undefined && it.unitDiscount !== null;
+      return {
+        ...it,
+        unitDiscount: hasUnitDisc ? Math.max(0, Number(it.unitDiscount || 0)) : round2(storedLineDisc / qty),
+        discount: storedLineDisc,
+      };
+    });
+
     set({
-      cart: order.items,
+      cart: restoredItems,
       customer: order.customer || { ...WALK_IN_CUSTOMER_STATE },
       orderDiscount: order.orderDiscount,
       appliedCoupon: order.appliedCoupon || null,
@@ -340,9 +401,21 @@ export const usePosStore = create<PosState>((set, get) => ({
     set({ heldOrders: get().heldOrders.filter((h) => h.id !== heldOrderId) });
   },
 
+  getGrossSubtotal: () => {
+    return round2(
+      get().cart.reduce((sum, item) => sum + round2(item.price * item.quantity), 0)
+    );
+  },
+
+  getTotalItemDiscount: () => {
+    return round2(
+      get().cart.reduce((sum, item) => sum + round2(Math.max(0, Number(item.discount || 0))), 0)
+    );
+  },
+
   getSubtotal: () => {
     return round2(
-      get().cart.reduce((sum, item) => sum + (item.price * item.quantity - item.discount), 0)
+      get().cart.reduce((sum, item) => sum + round2(item.price * item.quantity - Number(item.discount || 0)), 0)
     );
   },
 

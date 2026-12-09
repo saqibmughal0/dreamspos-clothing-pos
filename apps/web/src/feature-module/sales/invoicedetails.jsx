@@ -14,6 +14,7 @@ import {
   resolveReceiptBranding,
   safeTrim,
 } from "../../core/utils/receiptHelpers";
+import { formatPerUnitDiscountDisplay } from "../../core/utils/quotationHelpers";
 import { ThermalReceiptModal } from "../../core/modals/pos-modal/ThermalReceiptModal";
 
 const PAYMENT_LABELS = {
@@ -443,8 +444,8 @@ const Invoicedetails = () => {
                           <th style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "right", width: "86px" }}>
                             Rate
                           </th>
-                          <th style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "right", width: "78px" }}>
-                            Discount
+                          <th style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "right", width: "92px" }}>
+                            Item Disc / Pcs
                           </th>
                           <th style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "right", width: "72px" }}>
                             Tax
@@ -495,7 +496,7 @@ const Invoicedetails = () => {
                                   {fmt(rate)}
                                 </td>
                                 <td style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "right", verticalAlign: "top" }}>
-                                  {fmt(lineDisc)}
+                                  {formatPerUnitDiscountDisplay(lineDisc, qty, fmt)}
                                 </td>
                                 <td style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "right", verticalAlign: "top" }}>
                                   {fmt(lineTax)}

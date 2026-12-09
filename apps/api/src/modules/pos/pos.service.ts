@@ -289,7 +289,13 @@ export class PosService {
 
       for (const item of input.items as any[]) {
         const itemLineTotal = mulMoney(item.quantity, item.unitPrice);
-        const itemNet = subMoney(itemLineTotal, item.discountAmount || 0);
+        const itemDiscount = roundMoney(Number(item.discountAmount || 0));
+        if (!Number.isFinite(itemDiscount) || itemDiscount < 0 || itemDiscount > itemLineTotal) {
+          throw new BadRequestError(
+            "Item discount cannot be negative or exceed the item line gross amount."
+          );
+        }
+        const itemNet = subMoney(itemLineTotal, itemDiscount);
         subtotal = addMoney(subtotal, itemNet);
 
         const rawTax = Number(item.taxAmount || 0);
@@ -765,6 +771,7 @@ export class PosService {
           color: it.color,
           quantity: Number(it.quantity),
           unitPrice: Number(it.unitPrice),
+          discountAmount: Number(it.discountAmount || 0),
           totalPrice: Number(it.totalPrice),
         })),
         payments: sale.payments.map((pm) => ({

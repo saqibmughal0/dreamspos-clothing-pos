@@ -35,9 +35,15 @@ const EditProduct = () => {
     sellingPrice: "0",
     taxRate: "0",
     alertQuantity: "5",
+    openingStock: "",
     description: "",
     image: "",
   });
+
+  const [initialOpeningStock, setInitialOpeningStock] = useState(null);
+  const [openingStockEditable, setOpeningStockEditable] = useState(true);
+  const [openingStockReason, setOpeningStockReason] = useState(null);
+  const [currentStock, setCurrentStock] = useState(null);
 
   const [uploadingImage, setUploadingImage] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
@@ -77,6 +83,18 @@ const EditProduct = () => {
       if (!p) {
         setError("Product not found.");
       } else {
+        const loadedOpening =
+          p.openingStock !== undefined && p.openingStock !== null
+            ? Number(p.openingStock)
+            : null;
+        setInitialOpeningStock(loadedOpening);
+        setOpeningStockEditable(p.openingStockEditable !== false && loadedOpening !== null);
+        setOpeningStockReason(p.openingStockReason || null);
+        setCurrentStock(
+          p.currentStock !== undefined && p.currentStock !== null
+            ? Number(p.currentStock)
+            : null
+        );
         setForm({
           name: p.name || "",
           sku: p.sku || "",
@@ -92,6 +110,7 @@ const EditProduct = () => {
           sellingPrice: String(p.sellingPrice ?? 0),
           taxRate: String(p.taxRate ?? 0),
           alertQuantity: String(p.alertQuantity ?? 5),
+          openingStock: loadedOpening !== null ? String(loadedOpening) : "",
           description: p.description || "",
           image: p.image || "",
         });
@@ -180,6 +199,26 @@ const EditProduct = () => {
       return;
     }
 
+    const costPrice = Number(form.costPrice || 0);
+    const sellingPrice = Number(form.sellingPrice || 0);
+    if (costPrice < 0 || sellingPrice < 0) {
+      setSubmitError("Cost price and selling price cannot be negative.");
+      return;
+    }
+
+    let openingStockUpdate;
+    if (openingStockEditable) {
+      const rawOpening = String(form.openingStock ?? "").trim();
+      const parsedOpening = rawOpening === "" ? NaN : Number(rawOpening);
+      if (!Number.isFinite(parsedOpening) || !Number.isInteger(parsedOpening) || parsedOpening < 0) {
+        setSubmitError("Opening stock must be a non-negative whole number.");
+        return;
+      }
+      if (initialOpeningStock === null || parsedOpening !== initialOpeningStock) {
+        openingStockUpdate = parsedOpening;
+      }
+    }
+
     const payload = {
       name: form.name.trim(),
       sku: form.sku.trim(),
@@ -191,10 +230,11 @@ const EditProduct = () => {
       season: form.season || undefined,
       fabric: form.fabric.trim() || undefined,
       gender: form.gender || undefined,
-      costPrice: Number(form.costPrice || 0),
-      sellingPrice: Number(form.sellingPrice || 0),
+      costPrice,
+      sellingPrice,
       taxRate: Number(form.taxRate || 0),
       alertQuantity: parseInt(form.alertQuantity || "5", 10),
+      ...(openingStockUpdate !== undefined ? { openingStock: openingStockUpdate } : {}),
       description: form.description.trim() || undefined,
       image: form.image.trim() || null,
     };
@@ -289,21 +329,44 @@ const EditProduct = () => {
                       {units.map((u) => <option key={u.id} value={u.id}>{u.name} ({u.shortName})</option>)}
                     </select>
                   </div>
-                  <div className="col-lg-3 col-sm-6 mb-3">
+                </div>
+                <div className="row">
+                  <div className="col-lg col-sm-6 mb-3">
                     <label className="form-label">Cost Price (Rs)</label>
                     <input type="number" min="0" step="0.01" className="form-control" value={form.costPrice} onChange={(e) => setForm({ ...form, costPrice: e.target.value })} />
                   </div>
-                  <div className="col-lg-3 col-sm-6 mb-3">
+                  <div className="col-lg col-sm-6 mb-3">
                     <label className="form-label">Selling Price (Rs)</label>
                     <input type="number" min="0" step="0.01" className="form-control" value={form.sellingPrice} onChange={(e) => setForm({ ...form, sellingPrice: e.target.value })} />
                   </div>
-                  <div className="col-lg-3 col-sm-6 mb-3">
+                  <div className="col-lg col-sm-6 mb-3">
                     <label className="form-label">Tax Rate (%)</label>
                     <input type="number" min="0" max="100" step="0.01" className="form-control" value={form.taxRate} onChange={(e) => setForm({ ...form, taxRate: e.target.value })} />
                   </div>
-                  <div className="col-lg-3 col-sm-6 mb-3">
+                  <div className="col-lg col-sm-6 mb-3">
                     <label className="form-label">Low Stock Alert Qty</label>
                     <input type="number" min="0" className="form-control" value={form.alertQuantity} onChange={(e) => setForm({ ...form, alertQuantity: e.target.value })} />
+                  </div>
+                  <div className="col-lg col-sm-6 mb-3">
+                    <label className="form-label">Opening Stock</label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="1"
+                      inputMode="numeric"
+                      className="form-control"
+                      placeholder={openingStockEditable ? "0" : "Unavailable"}
+                      value={form.openingStock}
+                      disabled={!openingStockEditable}
+                      title={!openingStockEditable && openingStockReason ? openingStockReason : undefined}
+                      onChange={(e) => setForm({ ...form, openingStock: e.target.value })}
+                    />
+                    {!openingStockEditable && openingStockReason && (
+                      <small className="text-muted d-block mt-1">{openingStockReason}</small>
+                    )}
+                    {openingStockEditable && currentStock !== null && initialOpeningStock !== null && currentStock !== initialOpeningStock && (
+                      <small className="text-muted d-block mt-1">Current Stock: {currentStock}</small>
+                    )}
                   </div>
                 </div>
               </div>

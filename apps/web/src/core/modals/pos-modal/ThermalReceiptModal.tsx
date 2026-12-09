@@ -11,6 +11,7 @@ import {
   resolveReceiptBranding,
   safeTrim,
 } from "../../utils/receiptHelpers";
+import { formatPerUnitDiscountDisplay } from "../../utils/quotationHelpers";
 
 interface ThermalReceiptModalProps {
   saleData?: any;
@@ -400,6 +401,11 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
                     <th style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "right", width: "92px" }}>
                       Rate
                     </th>
+                    {items.some((it: any) => Number(it.discountAmount || 0) > 0) && (
+                      <th style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "right", width: "92px" }}>
+                        Item Disc / Pcs
+                      </th>
+                    )}
                     <th style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "right", width: "105px" }}>
                       Amount
                     </th>
@@ -409,8 +415,10 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
                   {items.map((it: any, idx: number) => {
                     const qty = Number(it.quantity || 0);
                     const rate = Number(it.unitPrice ?? it.price ?? 0);
-                    const amount = Number(it.totalPrice ?? rate * qty);
+                    const lineDisc = Number(it.discountAmount || 0);
+                    const amount = Number(it.totalPrice ?? Math.max(0, rate * qty - lineDisc));
                     const variantLabel = [it.color, it.size].filter(Boolean).join(" / ");
+                    const hasAnyItemDisc = items.some((x: any) => Number(x.discountAmount || 0) > 0);
                     return (
                       <tr key={idx}>
                         <td style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "center", verticalAlign: "top" }}>
@@ -430,6 +438,11 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
                         <td style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "right", verticalAlign: "top" }}>
                           {fmt(rate)}
                         </td>
+                        {hasAnyItemDisc && (
+                          <td style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "right", verticalAlign: "top" }}>
+                            {formatPerUnitDiscountDisplay(lineDisc, qty, fmt)}
+                          </td>
+                        )}
                         <td style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "right", fontWeight: 600, verticalAlign: "top" }}>
                           {fmt(amount)}
                         </td>

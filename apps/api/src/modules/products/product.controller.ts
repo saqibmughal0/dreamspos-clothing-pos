@@ -82,7 +82,7 @@ export class ProductController {
     try {
       const companyId = req.user?.companyId || "default-company-id";
       const id = req.params.id as string;
-      const product = await productService.update(companyId, id, req.body);
+      const product = await productService.update(companyId, id, req.body, req.user?.id);
       res.status(200).json({ success: true, data: product });
     } catch (err) {
       next(err);

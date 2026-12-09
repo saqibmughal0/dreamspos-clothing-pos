@@ -1273,6 +1273,18 @@ label span {
     }
 }
 .pos-five {
+    .pos-five-products-col {
+        @include respond-above(lg) {
+            flex: 0 0 60%;
+            max-width: 60%;
+        }
+    }
+    .pos-five-cart-col {
+        @include respond-above(lg) {
+            flex: 0 0 40%;
+            max-width: 40%;
+        }
+    }
     .pos-categories {
         @include respond-above(lg) {
             height: calc(100vh - 132px);
