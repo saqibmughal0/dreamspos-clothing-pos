@@ -24,6 +24,7 @@ posRouter.get("/today-sales-summary", requireRoles(POS_SUMMARY_ROLES), posContro
 posRouter.get("/today-profit-summary", requireRoles(POS_SUMMARY_ROLES), posController.getTodayProfitSummary);
 
 // Cash Register Shift endpoints
+posRouter.get("/register/context", posController.getRegisterContext);
 posRouter.post("/register/open", posController.openRegister);
 posRouter.post("/register/close", posController.closeRegister);
 posRouter.post("/register/cash-movement", posController.recordCashMovement);

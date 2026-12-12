@@ -1,9 +1,10 @@
 import { prisma } from "@dreamspos/database";
 import { ProductCreateInput } from "@dreamspos/shared";
 import { BadRequestError, NotFoundError } from "../../utils/errors";
+import { resolveWarehouseForStore } from "../../utils/branchScope";
 
 export class ProductService {
-  async list(companyId: string, options: { page?: number; limit?: number; search?: string; categoryId?: string; brandId?: string; season?: string; gender?: string }) {
+  async list(companyId: string, options: { page?: number; limit?: number; search?: string; categoryId?: string; brandId?: string; season?: string; gender?: string; storeId?: string; warehouseId?: string }) {
     const page = Math.max(1, options.page || 1);
     const limit = Math.min(100, Math.max(1, options.limit || 20));
     const skip = (page - 1) * limit;
@@ -79,11 +80,26 @@ export class ProductService {
       }
     }
 
+    // Resolve branch-specific warehouse when storeId or warehouseId is requested
+    let scopedWarehouseId: string | null = options.warehouseId || null;
+    if (!scopedWarehouseId && options.storeId) {
+      const resolvedWh = await resolveWarehouseForStore(prisma, companyId, options.storeId);
+      scopedWarehouseId = resolvedWh?.id || "__UNCONFIGURED_BRANCH_WAREHOUSE__";
+    }
+
     const items = products.map(p => {
-      const warehouseStock = p.stockBalances.reduce((sum, b) => sum + Number(b.quantity), 0);
+      const calcAvailable = (b: any) => Math.max(0, Number(b.quantity || 0) - Number(b.reservedQuantity || 0));
+      const consolidatedPhysicalStock = p.stockBalances.reduce((sum, b) => sum + Number(b.quantity || 0), 0);
+      const consolidatedReservedStock = p.stockBalances.reduce((sum, b) => sum + Number((b as any).reservedQuantity || 0), 0);
+      const consolidatedWarehouseStock = p.stockBalances.reduce((sum, b) => sum + calcAvailable(b), 0);
+      const scopedBalances = scopedWarehouseId
+        ? p.stockBalances.filter((b) => b.warehouseId === scopedWarehouseId)
+        : p.stockBalances;
+      const warehousePhysicalStock = scopedBalances.reduce((sum, b) => sum + Number(b.quantity || 0), 0);
+      const warehouseReservedStock = scopedBalances.reduce((sum, b) => sum + Number((b as any).reservedQuantity || 0), 0);
+      const warehouseStock = scopedBalances.reduce((sum, b) => sum + calcAvailable(b), 0);
       const variantStock = p.variants.reduce((sum, v) => sum + Number(v.stockQty), 0);
-      // Authoritative stock: for variant products, per-variant stockQty is authoritative;
-      // for non-variant products, warehouse StockBalance is authoritative.
+      // Authoritative available sellable stock excludes active Sales Order reservations
       const totalStock = p.variants.length > 0 ? variantStock : warehouseStock;
       const creator = creatorMap.get(p.id) || null;
 
@@ -118,6 +134,12 @@ export class ProductService {
         taxType: p.taxType,
         alertQuantity: p.alertQuantity,
         stockQuantity: totalStock,
+        physicalStockQuantity: p.variants.length > 0 ? variantStock : warehousePhysicalStock,
+        reservedQuantity: p.variants.length > 0 ? 0 : warehouseReservedStock,
+        consolidatedStockQuantity: p.variants.length > 0 ? variantStock : consolidatedWarehouseStock,
+        consolidatedPhysicalStockQuantity: p.variants.length > 0 ? variantStock : consolidatedPhysicalStock,
+        consolidatedReservedQuantity: p.variants.length > 0 ? 0 : consolidatedReservedStock,
+        scopedWarehouseId: scopedWarehouseId && scopedWarehouseId !== "__UNCONFIGURED_BRANCH_WAREHOUSE__" ? scopedWarehouseId : null,
         image: p.image,
         images: parsedImages,
         variants: p.variants.map(v => ({

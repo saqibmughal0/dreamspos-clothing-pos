@@ -6,6 +6,7 @@ import {
   SupplierPaymentCreateInput
 } from "@dreamspos/shared";
 import { AppError } from "../../utils/errors";
+import { deductAvailableSellableStockTx } from "../../utils/branchScope";
 
 function round4(n: number): number {
   return Math.round((n + Number.EPSILON) * 10000) / 10000;
@@ -1029,12 +1030,14 @@ export class PurchaseService {
             }
           }
         });
-        const available = balance ? Number(balance.quantity) : 0;
+        const physical = balance ? Number(balance.quantity) : 0;
+        const reserved = balance ? Number((balance as any).reservedQuantity || 0) : 0;
+        const available = Math.max(0, round4(physical - reserved));
         if (available < item.quantity) {
           const product = await tx.product.findUnique({ where: { id: item.productId } });
           throw new AppError(
             400,
-            `Cannot return "${product?.name || item.productId}". Available warehouse stock is ${available}, return quantity is ${item.quantity}.`
+            `Cannot return "${product?.name || item.productId}". Available warehouse stock is ${available} (Physical: ${physical}, Reserved for Orders: ${reserved}), return quantity is ${item.quantity}.`
           );
         }
 
@@ -1072,15 +1075,18 @@ export class PurchaseService {
       for (const item of input.items) {
         const totalAmount = round4(item.quantity * item.unitCost);
 
-        await tx.stockBalance.update({
-          where: {
-            productId_warehouseId: {
-              productId: item.productId,
-              warehouseId: input.warehouseId
-            }
-          },
-          data: { quantity: { decrement: item.quantity } }
-        });
+        const balRes = await deductAvailableSellableStockTx(
+          tx,
+          item.productId,
+          input.warehouseId,
+          item.quantity
+        );
+        if (!balRes.deducted) {
+          throw new AppError(
+            400,
+            `Cannot return product. Available sellable stock is ${balRes.availableQty} (Physical: ${balRes.physicalQty}, Reserved: ${balRes.reservedQty}), return quantity is ${item.quantity}.`
+          );
+        }
 
         if (item.variantId) {
           await tx.productVariant.update({

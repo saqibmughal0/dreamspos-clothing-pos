@@ -3,15 +3,28 @@ import { prisma } from "@dreamspos/database";
 import { PosCheckoutSchema } from "@dreamspos/shared";
 import { saleService } from "./sale.service";
 import { posService } from "../pos/pos.service";
+import {
+  isMultiBranchRole,
+  resolveAuthorizedStoreScope,
+} from "../../utils/branchScope";
 
 export class SaleController {
   async list(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const companyId = req.user!.companyId;
-      const { channel, customerId, status, paymentStatus, search, limit } = req.query;
+      const { channel, customerId, storeId, status, paymentStatus, search, limit } = req.query;
+      const effectiveStoreId = resolveAuthorizedStoreScope(
+        req.user!.role,
+        req.user!.storeId,
+        typeof storeId === "string" ? storeId : undefined,
+        "Forbidden: You cannot view sales for another store/branch."
+      );
 
       const where: any = { companyId };
-      if (channel && String(channel).trim()) {
+      if (effectiveStoreId) {
+        where.storeId = effectiveStoreId;
+      }
+      if (channel && String(channel).trim() && String(channel).trim().toUpperCase() !== "ALL") {
         where.channel = String(channel).trim().toUpperCase();
       }
       if (customerId && String(customerId).trim()) {
@@ -42,12 +55,13 @@ export class SaleController {
         take,
         orderBy: { createdAt: "desc" },
         include: {
+          store: { select: { id: true, name: true, code: true } },
           customer: true,
           cashier: {
             select: { id: true, name: true, email: true, avatar: true }
           },
           registerSession: {
-            select: { id: true, status: true }
+            select: { id: true, status: true, register: { select: { id: true, name: true, terminalId: true } } }
           },
           items: { include: { product: true, variant: true } },
           payments: true,
@@ -67,8 +81,16 @@ export class SaleController {
       const cashierId = req.user!.id;
       const requestedChannel =
         typeof req.body?.channel === "string" ? req.body.channel.trim().toUpperCase() : "ONLINE";
+      const multiBranch = isMultiBranchRole(req.user!.role);
 
-      let storeId = req.user!.storeId || req.body?.storeId;
+      let storeId = multiBranch
+        ? req.body?.storeId || req.user!.storeId
+        : resolveAuthorizedStoreScope(
+            req.user!.role,
+            req.user!.storeId,
+            req.body?.storeId,
+            "Forbidden: You cannot create sales for another store/branch."
+          );
       if (!storeId) {
         const defaultStore = await prisma.store.findFirst({
           where: { companyId },
@@ -120,7 +142,19 @@ export class SaleController {
         return;
       }
 
-      const result = await saleService.voidSale(companyId, saleId, reason, userId);
+      const warehouseId =
+        typeof req.body?.warehouseId === "string" && req.body.warehouseId.trim()
+          ? req.body.warehouseId.trim()
+          : undefined;
+      const result = await saleService.voidSale(
+        companyId,
+        saleId,
+        reason,
+        userId,
+        req.user!.role,
+        req.user!.storeId,
+        warehouseId
+      );
       res.status(200).json({
         success: true,
         message: result.message,
@@ -160,6 +194,19 @@ export class SaleController {
         return;
       }
 
+      if (!isMultiBranchRole(req.user!.role)) {
+        const authorizedStore = resolveAuthorizedStoreScope(
+          req.user!.role,
+          req.user!.storeId,
+          sale.storeId,
+          "Forbidden: You cannot access sales from another store/branch."
+        );
+        if (sale.storeId !== authorizedStore) {
+          res.status(403).json({ success: false, message: "Forbidden: You cannot access sales from another store/branch." });
+          return;
+        }
+      }
+
       res.status(200).json({ success: true, data: sale });
     } catch (err) {
       next(err);
@@ -173,6 +220,15 @@ export class SaleController {
         req.query;
 
       const where: any = { companyId };
+      const scopedReturnStore = resolveAuthorizedStoreScope(
+        req.user!.role,
+        req.user!.storeId,
+        typeof req.query.storeId === "string" ? req.query.storeId : undefined,
+        "Forbidden: You cannot access returns from another store/branch."
+      );
+      if (scopedReturnStore) {
+        where.storeId = scopedReturnStore;
+      }
 
       if (status && String(status).trim()) {
         where.status = String(status).trim().toUpperCase();
@@ -316,6 +372,19 @@ export class SaleController {
         return;
       }
 
+      if (!isMultiBranchRole(req.user!.role)) {
+        const authorizedStore = resolveAuthorizedStoreScope(
+          req.user!.role,
+          req.user!.storeId,
+          ret.storeId,
+          "Forbidden: You cannot access returns from another store/branch."
+        );
+        if (ret.storeId !== authorizedStore) {
+          res.status(403).json({ success: false, message: "Forbidden: You cannot access returns from another store/branch." });
+          return;
+        }
+      }
+
       const logs = prisma.auditLog?.findMany
         ? await prisma.auditLog.findMany({
             where: { entityType: "SALES_RETURN", entityId: ret.id },
@@ -345,7 +414,14 @@ export class SaleController {
   async processReturn(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const companyId = req.user!.companyId;
-      const storeId = req.user!.storeId || req.body.storeId || "";
+      const storeId = isMultiBranchRole(req.user!.role)
+        ? req.user!.storeId || req.body?.storeId || ""
+        : resolveAuthorizedStoreScope(
+            req.user!.role,
+            req.user!.storeId,
+            req.body?.storeId,
+            "Forbidden: You cannot process returns for another store/branch."
+          ) || "";
       const cashierId = req.user!.id;
 
       const result = await saleService.processReturn(companyId, storeId, req.body, cashierId);
@@ -384,9 +460,28 @@ export class SaleController {
   async processExchange(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const companyId = req.user!.companyId;
-      const storeId = req.user!.storeId || req.body.storeId;
+      const storeId = isMultiBranchRole(req.user!.role)
+        ? req.user!.storeId || req.body?.storeId || null
+        : resolveAuthorizedStoreScope(
+            req.user!.role,
+            req.user!.storeId,
+            req.body?.storeId,
+            "Forbidden: You cannot process exchanges for another store/branch."
+          ) || null;
 
-      const result = await saleService.processExchange(companyId, storeId, req.body);
+      if (req.body?.originalSaleId && Array.isArray(req.body?.returnItems) && Array.isArray(req.body?.replacementItems)) {
+        const result = await saleService.processProductExchange(
+          companyId,
+          storeId,
+          req.user!.id,
+          req.user!.role as any,
+          req.body
+        );
+        res.status(201).json({ success: true, data: result });
+        return;
+      }
+
+      const result = await saleService.processExchange(companyId, storeId || "", req.body);
       res.status(200).json({ success: true, data: result });
     } catch (err) {
       next(err);

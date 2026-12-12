@@ -432,25 +432,28 @@ const Invoicedetails = () => {
                     >
                       <thead>
                         <tr style={{ backgroundColor: "#f2f2f2", borderTop: "1.5px solid #111", borderBottom: "1.5px solid #111" }}>
-                          <th style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "center", width: "42px" }}>
+                          <th style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "center", width: "40px", whiteSpace: "nowrap" }}>
                             Sr #
+                          </th>
+                          <th style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "left", width: "120px", whiteSpace: "nowrap" }}>
+                            Article Code
                           </th>
                           <th style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "left" }}>
                             Item Name
                           </th>
-                          <th style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "right", width: "52px" }}>
+                          <th style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "right", width: "48px", whiteSpace: "nowrap" }}>
                             Qty
                           </th>
-                          <th style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "right", width: "86px" }}>
+                          <th style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "right", width: "84px", whiteSpace: "nowrap" }}>
                             Rate
                           </th>
-                          <th style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "right", width: "92px" }}>
+                          <th style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "right", width: "118px", whiteSpace: "nowrap" }}>
                             Item Disc / Pcs
                           </th>
-                          <th style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "right", width: "72px" }}>
+                          <th style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "right", width: "68px", whiteSpace: "nowrap" }}>
                             Tax
                           </th>
-                          <th style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "right", width: "96px" }}>
+                          <th style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "right", width: "94px", whiteSpace: "nowrap" }}>
                             Amount
                           </th>
                         </tr>
@@ -458,7 +461,7 @@ const Invoicedetails = () => {
                       <tbody>
                         {items.length === 0 ? (
                           <tr>
-                            <td colSpan={7} style={{ border: "1px solid #333", padding: "12px", textAlign: "center", color: "#666" }}>
+                            <td colSpan={8} style={{ border: "1px solid #333", padding: "12px", textAlign: "center", color: "#666" }}>
                               No line items available for this invoice.
                             </td>
                           </tr>
@@ -470,6 +473,10 @@ const Invoicedetails = () => {
                             const lineTax = Number(rawItem.taxAmount || 0);
                             const amount = Number(rawItem.totalPrice ?? rawItem.subtotal ?? rate * qty);
                             const itemName = rawItem.product?.name || rawItem.name || rawItem.productName || "Item";
+                            const articleCode =
+                              (typeof rawItem.articleCode === "string" && rawItem.articleCode.trim()) ||
+                              (typeof rawItem.product?.articleCode === "string" && rawItem.product.articleCode.trim()) ||
+                              "";
                             const variantLabel = [
                               rawItem.color || rawItem.variant?.color,
                               rawItem.size || rawItem.variant?.size,
@@ -480,6 +487,9 @@ const Invoicedetails = () => {
                               <tr key={rawItem.id || idx}>
                                 <td style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "center", verticalAlign: "top" }}>
                                   {idx + 1}
+                                </td>
+                                <td style={{ border: "1px solid #333", padding: "5px 6px", verticalAlign: "top", fontWeight: 500, whiteSpace: "nowrap" }}>
+                                  {articleCode || "—"}
                                 </td>
                                 <td style={{ border: "1px solid #333", padding: "5px 6px", verticalAlign: "top" }}>
                                   <div style={{ fontWeight: 600 }}>{itemName}</div>
@@ -495,7 +505,7 @@ const Invoicedetails = () => {
                                 <td style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "right", verticalAlign: "top" }}>
                                   {fmt(rate)}
                                 </td>
-                                <td style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "right", verticalAlign: "top" }}>
+                                <td style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "right", verticalAlign: "top", whiteSpace: "nowrap" }}>
                                   {formatPerUnitDiscountDisplay(lineDisc, qty, fmt)}
                                 </td>
                                 <td style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "right", verticalAlign: "top" }}>
@@ -579,9 +589,25 @@ const Invoicedetails = () => {
                         <tr>
                           <td style={{ border: "1px solid #333", padding: "5px 8px" }}>Gross Amount</td>
                           <td style={{ border: "1px solid #333", padding: "5px 8px", textAlign: "right", fontWeight: 600 }}>
-                            {fmt(totals.subtotal)}
+                            {fmt(totals.grossAmount)}
                           </td>
                         </tr>
+                        {totals.itemDiscountTotal > 0 && (
+                          <>
+                            <tr>
+                              <td style={{ border: "1px solid #333", padding: "5px 8px" }}>Item Discounts</td>
+                              <td style={{ border: "1px solid #333", padding: "5px 8px", textAlign: "right", fontWeight: 600 }}>
+                                -{fmt(totals.itemDiscountTotal)}
+                              </td>
+                            </tr>
+                            <tr>
+                              <td style={{ border: "1px solid #333", padding: "5px 8px" }}>Sub Total</td>
+                              <td style={{ border: "1px solid #333", padding: "5px 8px", textAlign: "right", fontWeight: 600 }}>
+                                {fmt(totals.subtotal)}
+                              </td>
+                            </tr>
+                          </>
+                        )}
                         {totals.discountAmount > 0 && (
                           <tr>
                             <td style={{ border: "1px solid #333", padding: "5px 8px" }}>
@@ -589,7 +615,7 @@ const Invoicedetails = () => {
                                 ? sale?.customerDiscountType === "FIXED"
                                   ? `Customer Discount (Rs ${Number(sale.customerDiscountPercent)})`
                                   : `Customer Discount (${Number(sale.customerDiscountPercent)}%)`
-                                : "Bill Adjustment / Discount"}
+                                : "Overall Discount"}
                             </td>
                             <td style={{ border: "1px solid #333", padding: "5px 8px", textAlign: "right", fontWeight: 600 }}>
                               -{fmt(totals.discountAmount)}
@@ -599,7 +625,7 @@ const Invoicedetails = () => {
                         {totals.taxAmount > 0 && (
                           <tr>
                             <td style={{ border: "1px solid #333", padding: "5px 8px" }}>
-                              Sales Tax{settings?.tax?.rate ? ` (${settings.tax.rate}%)` : ""}
+                              Sales Tax
                             </td>
                             <td style={{ border: "1px solid #333", padding: "5px 8px", textAlign: "right", fontWeight: 600 }}>
                               {fmt(totals.taxAmount)}

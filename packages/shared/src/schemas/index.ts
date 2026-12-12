@@ -84,6 +84,7 @@ export const PosCheckoutSchema = z.object({
   channel: z.nativeEnum(SalesChannel).default(SalesChannel.POS),
   items: z.array(PosCartItemSchema).min(1, "Cart cannot be empty"),
   orderDiscount: z.number().nonnegative().default(0),
+  orderTax: z.number().nonnegative().default(0),
   couponCode: z.preprocess(
     (val) => {
       if (val === undefined || val === null) return null;

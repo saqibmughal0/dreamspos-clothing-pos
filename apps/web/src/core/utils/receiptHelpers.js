@@ -126,32 +126,73 @@ export function normalizeReceiptItems(rawItems) {
   return rawItems.map((it) => {
     const qty = Number(it?.quantity || 0);
     const rate = Number(it?.unitPrice ?? it?.price ?? 0);
-    const amount = Number(it?.totalPrice ?? it?.subtotal ?? rate * qty);
+    const discountAmount = Math.max(0, Number(it?.discountAmount ?? it?.discount ?? 0));
+    const taxAmount = Math.max(0, Number(it?.taxAmount || 0));
+    const amount = Number(it?.totalPrice ?? it?.subtotal ?? Math.max(0, rate * qty - discountAmount));
     const name =
       safeTrim(it?.name) ||
       safeTrim(it?.product?.name) ||
       safeTrim(it?.productName) ||
       "Item";
+    const articleCode =
+      safeTrim(it?.articleCode) ||
+      safeTrim(it?.article_code) ||
+      safeTrim(it?.product?.articleCode) ||
+      safeTrim(it?.product?.article_code) ||
+      "";
+    const sku =
+      safeTrim(it?.sku) ||
+      safeTrim(it?.product?.sku) ||
+      safeTrim(it?.variant?.sku) ||
+      "";
     const color = safeTrim(it?.color) || safeTrim(it?.variant?.color);
     const size = safeTrim(it?.size) || safeTrim(it?.variant?.size);
     return {
       name,
+      articleCode,
+      sku,
       color,
       size,
       quantity: qty,
       unitPrice: rate,
+      discountAmount,
+      taxAmount,
       totalPrice: amount,
     };
   });
 }
 
-export function normalizeReceiptTotals(data, payments) {
+export function normalizeReceiptTotals(data, payments, normalizedItems) {
   const safePayments = Array.isArray(payments) ? payments : [];
+  const itemsList = Array.isArray(normalizedItems)
+    ? normalizedItems
+    : normalizeReceiptItems(data?.items);
   const totalTendered = safePayments.reduce(
     (sum, pm) => sum + Number(pm?.amount || 0),
     0
   );
   const subtotal = Number(data?.subtotal || 0);
+  const computedItemDiscountTotal =
+    Math.round(
+      itemsList.reduce((sum, it) => sum + Math.max(0, Number(it?.discountAmount || 0)), 0) * 100
+    ) / 100;
+  const computedGrossFromItems =
+    itemsList.length > 0
+      ? Math.round(
+          itemsList.reduce(
+            (sum, it) => sum + Number(it?.unitPrice || 0) * Number(it?.quantity || 0),
+            0
+          ) * 100
+        ) / 100
+      : subtotal;
+  // Use true undiscounted gross when persisted item discounts exist; otherwise preserve exact stored subtotal for historical compatibility
+  const itemDiscountTotal = computedItemDiscountTotal > 0 ? computedItemDiscountTotal : 0;
+  const grossAmount =
+    itemDiscountTotal > 0
+      ? computedGrossFromItems > 0
+        ? computedGrossFromItems
+        : Math.round((subtotal + itemDiscountTotal) * 100) / 100
+      : subtotal;
   const discountAmount = Number(data?.discountAmount || 0);
   const taxAmount = Number(data?.taxAmount || 0);
   const shippingFee = Number(data?.shippingFee || 0);
@@ -191,6 +232,8 @@ export function normalizeReceiptTotals(data, payments) {
         : "Paid";
 
   return {
+    grossAmount,
+    itemDiscountTotal,
     subtotal,
     discountAmount,
     taxAmount,

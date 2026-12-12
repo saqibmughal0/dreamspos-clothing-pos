@@ -29,6 +29,8 @@ const PosHeader = () => {
         }
         localStorage.removeItem("accessToken");
         localStorage.removeItem("user");
+        usePosStore.getState().resetPosContext();
+        window.dispatchEvent(new Event("user-updated"));
         navigate(all_routes.signin);
     };
 

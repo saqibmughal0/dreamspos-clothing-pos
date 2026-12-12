@@ -20,6 +20,11 @@ import {
   hashOtp,
   verifyOtpHash
 } from "../../utils/security";
+import {
+  USER_REGISTER_SETTING_GROUP,
+  formatRegisterDisplay,
+  setUserAssignedRegisterId,
+} from "../../utils/branchScope";
 
 export interface UpdateProfileInput {
   name?: string;
@@ -534,8 +539,13 @@ export class UserService {
     ).length;
   }
 
-  private formatManagedUser(u: any, description = "") {
+  private formatManagedUser(
+    u: any,
+    description = "",
+    assignedRegister?: { id: string; name: string; terminalId: string; storeId: string } | null
+  ) {
     const effectiveRole = resolveEffectiveRole(u.email, u.role?.name as UserRole);
+    const regDisplay = assignedRegister ? formatRegisterDisplay(assignedRegister) : null;
     return {
       id: u.id,
       name: u.name,
@@ -550,6 +560,10 @@ export class UserService {
       emailVerified: u.emailVerified,
       storeId: u.storeId || null,
       storeName: u.store?.name || "—",
+      registerId: assignedRegister?.id || null,
+      registerName: regDisplay?.registerName || null,
+      registerNumber: regDisplay?.registerNumber || null,
+      registerReference: regDisplay?.registerReference || null,
       description,
       createdAt: u.createdAt instanceof Date ? u.createdAt.toISOString() : u.createdAt,
     };
@@ -569,16 +583,57 @@ export class UserService {
     });
 
     const userIds = users.map((u) => u.id);
-    const [descMap, softDeletedIds] = await Promise.all([
+    const [descMap, softDeletedIds, regSettings, companyRegisters] = await Promise.all([
       this.getUserDescriptionsMap(userIds),
       filters.includeDeleted ? Promise.resolve(new Set<string>()) : this.getSoftDeletedUserIds(userIds),
+      prisma.setting?.findMany
+        ? prisma.setting
+            .findMany({
+              where: { companyId, group: USER_REGISTER_SETTING_GROUP, key: { in: userIds } },
+              select: { key: true, value: true },
+            })
+            .catch(() => [])
+        : Promise.resolve([]),
+      prisma.cashRegister?.findMany
+        ? prisma.cashRegister
+            .findMany({
+              where: { isActive: true, store: { companyId } },
+              select: { id: true, storeId: true, name: true, terminalId: true },
+              orderBy: { createdAt: "asc" },
+            })
+            .catch(() => [])
+        : Promise.resolve([]),
     ]);
+
+    const regById = new Map<string, any>();
+    const regsByStore = new Map<string, any[]>();
+    for (const r of companyRegisters || []) {
+      regById.set(r.id, r);
+      const arr = regsByStore.get(r.storeId) || [];
+      arr.push(r);
+      regsByStore.set(r.storeId, arr);
+    }
+    const savedRegByUser = new Map<string, string>();
+    for (const s of regSettings || []) {
+      if (s.key && s.value) savedRegByUser.set(s.key, String(s.value).trim());
+    }
 
     const visibleUsers = filters.includeDeleted
       ? users
       : users.filter((u) => !(u.isActive === false && softDeletedIds.has(u.id)));
 
-    let formatted = visibleUsers.map((u) => this.formatManagedUser(u, descMap.get(u.id) || ""));
+    let formatted = visibleUsers.map((u) => {
+      const savedRegId = savedRegByUser.get(u.id);
+      let resolvedReg = savedRegId ? regById.get(savedRegId) || null : null;
+      if (resolvedReg && u.storeId && resolvedReg.storeId !== u.storeId) {
+        resolvedReg = null;
+      }
+      if (!resolvedReg && u.storeId) {
+        const storeRegs = regsByStore.get(u.storeId) || [];
+        if (storeRegs.length === 1) resolvedReg = storeRegs[0];
+      }
+      return this.formatManagedUser(u, descMap.get(u.id) || "", resolvedReg);
+    });
 
     if (filters.status) {
       const s = filters.status.trim().toLowerCase();
@@ -634,6 +689,7 @@ export class UserService {
       password?: string;
       description?: string;
       storeId?: string;
+      registerId?: string;
     },
     avatarFile?: { buffer: Buffer; originalname: string }
   ) {
@@ -701,10 +757,12 @@ export class UserService {
       });
     }
 
-    // Resolve default store for the company if storeId not specified
+    // Resolve store assignment (validate company ownership)
     let storeId: string | null = null;
-    if (input.storeId) {
-      const store = await prisma.store.findFirst({ where: { id: input.storeId, companyId } });
+    if (input.storeId && String(input.storeId).trim()) {
+      const store = await prisma.store.findFirst({
+        where: { id: String(input.storeId).trim(), companyId },
+      });
       if (!store) throw new BadRequestError("Selected store was not found for this company.");
       storeId = store.id;
     } else {
@@ -713,6 +771,33 @@ export class UserService {
         orderBy: { createdAt: "asc" },
       });
       storeId = firstStore?.id || null;
+    }
+
+    // Validate optional registerId strictly against assigned storeId (prevent cross-branch register assignment)
+    let resolvedRegister: any = null;
+    if (input.registerId && String(input.registerId).trim()) {
+      const reg = await prisma.cashRegister.findFirst({
+        where: { id: String(input.registerId).trim(), isActive: true, store: { companyId } },
+      });
+      if (!reg) {
+        throw new BadRequestError("Selected cash register was not found or is inactive.");
+      }
+      if (!storeId || reg.storeId !== storeId) {
+        throw new BadRequestError(
+          "Selected cash register does not belong to the assigned store/branch."
+        );
+      }
+      resolvedRegister = reg;
+    } else if (storeId && prisma.cashRegister?.findMany) {
+      const storeRegs = await prisma.cashRegister
+        .findMany({
+          where: { storeId, isActive: true, store: { companyId } },
+          orderBy: { createdAt: "asc" },
+        })
+        .catch(() => []);
+      if (storeRegs.length === 1) {
+        resolvedRegister = storeRegs[0];
+      }
     }
 
     const tempUserId = crypto.randomUUID();
@@ -806,6 +891,10 @@ export class UserService {
         },
       });
 
+      if (resolvedRegister) {
+        await setUserAssignedRegisterId(tx, companyId, createdUser.id, resolvedRegister.id);
+      }
+
       return createdUser;
     };
 
@@ -815,7 +904,7 @@ export class UserService {
       markUserDeactivated(legacyDeletedUserToArchive.id);
     }
 
-    return this.formatManagedUser(created, description);
+    return this.formatManagedUser(created, description, resolvedRegister);
   }
 
   async updateCompanyUser(
@@ -828,6 +917,8 @@ export class UserService {
       role?: string;
       isActive?: boolean | string;
       description?: string;
+      storeId?: string | null;
+      registerId?: string | null;
     },
     avatarFile?: { buffer: Buffer; originalname: string }
   ) {
@@ -937,6 +1028,63 @@ export class UserService {
       nextDescription = desc;
     }
 
+    // Validate optional store / branch reassignment
+    let effectiveStoreId: string | null = target.storeId || null;
+    if (input.storeId !== undefined) {
+      const cleanStoreId = input.storeId ? String(input.storeId).trim() : "";
+      if (cleanStoreId) {
+        const store = await prisma.store.findFirst({
+          where: { id: cleanStoreId, companyId },
+        });
+        if (!store) {
+          throw new BadRequestError("Selected store/branch was not found for this company.");
+        }
+        updateData.storeId = store.id;
+        effectiveStoreId = store.id;
+      } else {
+        updateData.storeId = null;
+        effectiveStoreId = null;
+      }
+    }
+
+    // Validate optional register reassignment strictly against effectiveStoreId
+    let resolvedRegister: any = null;
+    let shouldUpdateRegisterPref = false;
+    if (input.registerId !== undefined) {
+      shouldUpdateRegisterPref = true;
+      const cleanRegId = input.registerId ? String(input.registerId).trim() : "";
+      if (cleanRegId) {
+        const reg = await prisma.cashRegister.findFirst({
+          where: { id: cleanRegId, isActive: true, store: { companyId } },
+        });
+        if (!reg) {
+          throw new BadRequestError("Selected cash register was not found or is inactive.");
+        }
+        if (!effectiveStoreId || reg.storeId !== effectiveStoreId) {
+          throw new BadRequestError(
+            "Selected cash register does not belong to the assigned store/branch."
+          );
+        }
+        resolvedRegister = reg;
+      } else if (effectiveStoreId && prisma.cashRegister?.findMany) {
+        const storeRegs = await prisma.cashRegister.findMany({
+          where: { storeId: effectiveStoreId, isActive: true, store: { companyId } },
+          orderBy: { createdAt: "asc" },
+        });
+        if (storeRegs.length === 1) resolvedRegister = storeRegs[0];
+      }
+    } else if (input.storeId !== undefined) {
+      // Store changed without explicit registerId -> clear stale register preference and auto-select if store has 1 register
+      shouldUpdateRegisterPref = true;
+      if (effectiveStoreId && prisma.cashRegister?.findMany) {
+        const storeRegs = await prisma.cashRegister.findMany({
+          where: { storeId: effectiveStoreId, isActive: true, store: { companyId } },
+          orderBy: { createdAt: "asc" },
+        });
+        if (storeRegs.length === 1) resolvedRegister = storeRegs[0];
+      }
+    }
+
     const updated = await prisma.user.update({
       where: { id: target.id },
       data: updateData,
@@ -945,6 +1093,10 @@ export class UserService {
         store: { select: { id: true, name: true } },
       },
     });
+
+    if (shouldUpdateRegisterPref) {
+      await setUserAssignedRegisterId(prisma, companyId, target.id, resolvedRegister?.id || null);
+    }
 
     if (nextActive === false) {
       await prisma.refreshToken.deleteMany({ where: { userId: target.id } });

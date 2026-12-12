@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { saleController } from "./sale.controller";
 import { quotationRouter } from "./quotation.routes";
+import { salesOrderRouter } from "./salesOrder.routes";
 import { authenticate, requireRoles } from "../../middleware/auth";
 import { UserRole } from "@dreamspos/shared";
 
@@ -34,6 +35,7 @@ const saleReturnReverseRoles = [
 ];
 
 saleRouter.use("/quotations", quotationRouter);
+saleRouter.use("/orders", salesOrderRouter);
 saleRouter.get("/", saleController.list);
 saleRouter.post("/", requireRoles(saleCreateRoles), saleController.createSale);
 saleRouter.get("/returns", saleController.listReturns);
@@ -43,4 +45,4 @@ saleRouter.post("/returns/:id/reverse", requireRoles(saleReturnReverseRoles), sa
 saleRouter.delete("/returns/:id", requireRoles(saleReturnReverseRoles), saleController.reverseReturn);
 saleRouter.get("/:id", saleController.getById);
 saleRouter.post("/:id/void", requireRoles(saleVoidRoles), saleController.voidSale);
-saleRouter.post("/exchange", saleController.processExchange);
+saleRouter.post("/exchange", requireRoles(saleReturnCreateRoles), saleController.processExchange);

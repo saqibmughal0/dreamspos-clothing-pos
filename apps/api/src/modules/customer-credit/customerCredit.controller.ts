@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from "express";
 import { hasPermission } from "@dreamspos/shared";
+import { UNASSIGNED_STORE_SETUP_MESSAGE } from "../../utils/branchScope";
 import { customerCreditService } from "./customerCredit.service";
 
 export class CustomerCreditController {
@@ -54,14 +55,27 @@ export class CustomerCreditController {
       const customerId = String(req.params.customerId);
       const { preset, startDate, endDate, storeId, entryType, paymentMethod, invoiceNumber, receiptNumber } = req.query;
 
-      // Enforce branch isolation if user lacks cross-branch permission and has a store assigned
+      // Enforce branch isolation if user lacks cross-branch permission
       const canCrossBranch = hasPermission(req.user!.role, "customers.credit.cross_branch");
-      const effectiveStoreId =
-        typeof storeId === "string" && storeId
-          ? canCrossBranch || !req.user!.storeId
-            ? storeId
-            : req.user!.storeId
-          : undefined;
+      if (!canCrossBranch && !req.user!.storeId) {
+        res.status(403).json({
+          success: false,
+          message: UNASSIGNED_STORE_SETUP_MESSAGE,
+        });
+        return;
+      }
+      if (!canCrossBranch && typeof storeId === "string" && storeId && storeId !== req.user!.storeId) {
+        res.status(403).json({
+          success: false,
+          message: "Forbidden: You cannot view customer ledger for another store/branch.",
+        });
+        return;
+      }
+      const effectiveStoreId = canCrossBranch
+        ? typeof storeId === "string" && storeId
+          ? storeId
+          : undefined
+        : req.user!.storeId || undefined;
 
       const data = await customerCreditService.getCustomerLedger(companyId, customerId, {
         preset: typeof preset === "string" ? (preset as any) : "ALL_TIME",
@@ -95,7 +109,22 @@ export class CustomerCreditController {
     try {
       const companyId = req.user!.companyId;
       const userId = req.user!.id;
-      const storeId = req.user!.storeId || null;
+      const canCrossBranch = hasPermission(req.user!.role, "customers.credit.cross_branch");
+      if (!canCrossBranch && !req.user!.storeId) {
+        res.status(403).json({
+          success: false,
+          message: UNASSIGNED_STORE_SETUP_MESSAGE,
+        });
+        return;
+      }
+      if (!canCrossBranch && req.user!.storeId && req.body?.storeId && req.body.storeId !== req.user!.storeId) {
+        res.status(403).json({
+          success: false,
+          message: "Forbidden: You cannot record customer payments for another store/branch.",
+        });
+        return;
+      }
+      const storeId = canCrossBranch ? req.body?.storeId || req.user!.storeId || null : req.user!.storeId || null;
 
       // Enforce manual allocation permission if MANUAL method requested
       if (
@@ -161,7 +190,22 @@ export class CustomerCreditController {
     try {
       const companyId = req.user!.companyId;
       const userId = req.user!.id;
-      const storeId = req.user!.storeId || null;
+      const canCrossBranch = hasPermission(req.user!.role, "customers.credit.cross_branch");
+      if (!canCrossBranch && !req.user!.storeId) {
+        res.status(403).json({
+          success: false,
+          message: UNASSIGNED_STORE_SETUP_MESSAGE,
+        });
+        return;
+      }
+      if (!canCrossBranch && req.user!.storeId && req.body?.storeId && req.body.storeId !== req.user!.storeId) {
+        res.status(403).json({
+          success: false,
+          message: "Forbidden: You cannot record customer payments for another store/branch.",
+        });
+        return;
+      }
+      const storeId = canCrossBranch ? req.body?.storeId || req.user!.storeId || null : req.user!.storeId || null;
       const customerId = String(req.params.customerId);
       const data = await customerCreditService.refundAdvance(companyId, userId, storeId, customerId, req.body);
       res.status(200).json({
@@ -178,7 +222,22 @@ export class CustomerCreditController {
     try {
       const companyId = req.user!.companyId;
       const userId = req.user!.id;
-      const storeId = req.user!.storeId || null;
+      const canCrossBranch = hasPermission(req.user!.role, "customers.credit.cross_branch");
+      if (!canCrossBranch && !req.user!.storeId) {
+        res.status(403).json({
+          success: false,
+          message: UNASSIGNED_STORE_SETUP_MESSAGE,
+        });
+        return;
+      }
+      if (!canCrossBranch && req.user!.storeId && req.body?.storeId && req.body.storeId !== req.user!.storeId) {
+        res.status(403).json({
+          success: false,
+          message: "Forbidden: You cannot record customer payments for another store/branch.",
+        });
+        return;
+      }
+      const storeId = canCrossBranch ? req.body?.storeId || req.user!.storeId || null : req.user!.storeId || null;
       const customerId = String(req.params.customerId);
       const data = await customerCreditService.postLedgerAdjustment(companyId, userId, storeId, customerId, req.body);
       res.status(201).json({

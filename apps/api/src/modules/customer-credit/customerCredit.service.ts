@@ -1,6 +1,7 @@
 import { prisma } from "@dreamspos/database";
 import { addMoney, subMoney, roundMoney } from "../../utils/decimal";
 import { BadRequestError, ForbiddenError, NotFoundError } from "../../utils/errors";
+import { getCommittedOrderAdvanceTx } from "../../utils/branchScope";
 
 export const ALLOWED_PAYMENT_METHODS = new Set([
   "CASH",
@@ -1038,11 +1039,31 @@ export class CustomerCreditService {
 
       const newBalance = roundMoney(Math.max(0, subMoney(previousBalance, receivableCreditTotal)));
 
+      // Link physical counter CASH receipt to cashier's active open register session when applicable
+      const paymentStoreId = input.storeId ?? defaultStoreId ?? null;
+      let linkedRegisterSessionId: string | null = null;
+      if (method === "CASH" && (input as any).recordInActiveRegister !== false && tx.cashRegisterSession?.findFirst) {
+        const activeRegSession = await tx.cashRegisterSession.findFirst({
+          where: {
+            userId,
+            status: "OPEN",
+            register: {
+              ...(paymentStoreId ? { storeId: paymentStoreId } : {}),
+              store: { companyId },
+            },
+          },
+          select: { id: true },
+          orderBy: { openedAt: "desc" },
+        });
+        linkedRegisterSessionId = activeRegSession?.id || null;
+      }
+
       // 1. Create CustomerPayment record
       const createdPayment = await tx.customerPayment.create({
         data: {
           companyId,
           storeId: input.storeId ?? defaultStoreId ?? null,
+          registerSessionId: linkedRegisterSessionId,
           customerId: customer.id,
           receivedById: userId,
           receiptNumber,
@@ -1469,9 +1490,15 @@ export class CustomerCreditService {
       const customer = await tx.customer.findFirst({ where: { id: customerId, companyId } });
       if (!customer) throw new NotFoundError("Customer not found.");
 
-      const available = roundMoney(Number(customer.advanceBalance || 0));
+      const totalAdvance = roundMoney(Number(customer.advanceBalance || 0));
+      const committedOrderAdvance = await getCommittedOrderAdvanceTx(tx, companyId, customer.id);
+      const available = roundMoney(Math.max(0, subMoney(totalAdvance, committedOrderAdvance)));
       if (amount > available) {
-        throw new BadRequestError(`Refund amount (${amount}) exceeds available customer advance (${available}).`);
+        throw new BadRequestError(
+          committedOrderAdvance > 0
+            ? `Refund amount (${amount}) exceeds freely available customer advance (${available}). Rs ${committedOrderAdvance} is committed to active Sales Orders.`
+            : `Refund amount (${amount}) exceeds available customer advance (${available}).`
+        );
       }
 
       await tx.customer.update({

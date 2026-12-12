@@ -3,6 +3,7 @@ import ImageWithBasePath from "../../../core/img/imagewithbasebath";
 import { Link, useNavigate } from "react-router-dom";
 import { all_routes } from "../../../Router/all_routes";
 import { apiClient } from "../../../core/apiClient";
+import { usePosStore } from "../../../core/posStore";
 
 const Signin = () => {
   const [isPasswordVisible, setPasswordVisible] = useState(false);
@@ -24,8 +25,13 @@ const Signin = () => {
     setErrorMsg("");
     setInfoMsg("");
 
-    const loginEmail = email.trim() || "admin@dreamspos.com";
-    const loginPassword = password || "Admin@12345";
+    const loginEmail = email.trim();
+    const loginPassword = password;
+    if (!loginEmail || !loginPassword) {
+      setErrorMsg("Please enter your email address and password.");
+      setLoading(false);
+      return;
+    }
 
     try {
       const res = await apiClient.post("/auth/login", {
@@ -35,6 +41,7 @@ const Signin = () => {
 
       if (res.data?.success && res.data.data?.accessToken) {
         const loggedInUser = res.data.data.user;
+        usePosStore.getState().resetPosContext();
         localStorage.setItem("accessToken", res.data.data.accessToken);
         localStorage.setItem("user", JSON.stringify(loggedInUser));
         window.dispatchEvent(new Event("user-updated"));

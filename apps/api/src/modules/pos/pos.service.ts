@@ -5,6 +5,17 @@ import { addMoney, subMoney, mulMoney, roundMoney } from "../../utils/decimal";
 import { AppError, BadRequestError, ForbiddenError, NotFoundError } from "../../utils/errors";
 import { evaluateCouponForSubtotal } from "../promotions/promotions.routes";
 import { postLedgerEntryTx, isInvoiceOverdue } from "../customer-credit/customerCredit.service";
+import {
+  deductAvailableSellableStockTx,
+  formatRegisterDisplay,
+  getCommittedOrderAdvanceTx,
+  getUserAssignedRegisterId,
+  isMultiBranchRole,
+  resolveAuthorizedRegisterForOpen,
+  resolveAuthorizedStoreScope,
+  resolveWarehouseForStore,
+  UNASSIGNED_STORE_SETUP_MESSAGE,
+} from "../../utils/branchScope";
 
 export interface PosSummaryScope {
   companyId: string;
@@ -29,7 +40,7 @@ export interface RegisterHistoryFilters {
  * - Card and Bank Transfer payments are tracked separately and NEVER added to drawer cash.
  * - Change given back to customer is subtracted from cash tender so drawer cash is not inflated.
  */
-function computeSessionReconciliation(session: any, cashRefundsTotal = 0) {
+function computeSessionReconciliation(session: any, cashRefundsTotal = 0, cashCustomerPaymentsTotal = 0) {
   let cashSalesTotal = 0;
   let cardSalesTotal = 0;
   let bankSalesTotal = 0;
@@ -73,8 +84,9 @@ function computeSessionReconciliation(session: any, cashRefundsTotal = 0) {
   const cashIn = roundMoney(Number(session.cashIn || 0));
   const cashOut = roundMoney(Number(session.cashOut || 0));
   const cashRefunds = roundMoney(Number(cashRefundsTotal || 0));
+  const cashCustomerPayments = roundMoney(Number(cashCustomerPaymentsTotal || 0));
 
-  const inflows = addMoney(addMoney(openingFloat, cashSalesTotal), cashIn);
+  const inflows = addMoney(addMoney(addMoney(openingFloat, cashSalesTotal), cashCustomerPayments), cashIn);
   const outflows = addMoney(cashRefunds, cashOut);
   const expectedCash = roundMoney(subMoney(inflows, outflows));
 
@@ -129,6 +141,7 @@ function computeSessionReconciliation(session: any, cashRefundsTotal = 0) {
     closedAt: session.closedAt instanceof Date ? session.closedAt.toISOString() : session.closedAt || null,
     openingFloat,
     cashSalesTotal: roundMoney(cashSalesTotal),
+    cashCustomerPaymentsTotal: cashCustomerPayments,
     cashRefundsTotal: cashRefunds,
     cashIn,
     cashOut,
@@ -198,6 +211,24 @@ function getTodayBoundsForTimezone(timezone = "Asia/Karachi"): { start: Date; en
 }
 
 export class PosService {
+  private async getCashCustomerPaymentsForSession(companyId: string, sessionId: string): Promise<number> {
+    if (!prisma.customerPayment?.aggregate) return 0;
+    try {
+      const agg = await prisma.customerPayment.aggregate({
+        where: {
+          companyId,
+          registerSessionId: sessionId,
+          paymentMethod: "CASH",
+          status: { in: ["POSTED", "COMPLETED"] },
+        },
+        _sum: { amount: true },
+      });
+      return roundMoney(Number(agg?._sum?.amount || 0));
+    } catch {
+      return 0;
+    }
+  }
+
   private async getCashRefundsForSession(companyId: string, session: any): Promise<number> {
     const saleIds = (session.sales || []).map((s: any) => s.id);
     if (saleIds.length === 0) return 0;
@@ -223,7 +254,7 @@ export class PosService {
           status: "OPEN",
           register: { store: { companyId } },
         },
-        include: { register: true },
+        include: { register: { include: { store: true } } },
         orderBy: { openedAt: "desc" },
       });
 
@@ -233,11 +264,18 @@ export class PosService {
         );
       }
 
-      // Resolve storeId safely (prefer active register's store when fallback UUID is sent)
-      const resolvedStoreId =
-        !input.storeId || input.storeId === "00000000-0000-0000-0000-000000000001"
-          ? activeSession.register.storeId
-          : input.storeId;
+      // Enforce authoritative branch from the active cash register session (never trust manipulated frontend storeId)
+      const sessionStoreId = activeSession.register.storeId;
+      if (
+        input.storeId &&
+        input.storeId !== "00000000-0000-0000-0000-000000000001" &&
+        input.storeId !== sessionStoreId
+      ) {
+        throw new ForbiddenError(
+          "Cross-branch checkout rejected: sale store does not match your active cash register branch."
+        );
+      }
+      const resolvedStoreId = sessionStoreId;
 
       // Normalize Walk-in Customer (null) vs registered customer (must exist in authenticated company)
       const normalizedCustomerId = input.customerId || null;
@@ -281,11 +319,9 @@ export class PosService {
       let subtotal = 0;
       let totalTax = 0;
 
-      // Resolve primary warehouse once per checkout (company-scoped)
-      const warehouse = await tx.warehouse.findFirst({
-        where: { companyId },
-        orderBy: { createdAt: "asc" },
-      });
+      // Resolve branch-specific warehouse for the active register's store (never deduct another branch's stock)
+      const warehouse = await resolveWarehouseForStore(tx, companyId, resolvedStoreId);
+      const createdMovementIds: string[] = [];
 
       for (const item of input.items as any[]) {
         const itemLineTotal = mulMoney(item.quantity, item.unitPrice);
@@ -335,18 +371,24 @@ export class PosService {
             );
           }
 
-          // Keep warehouse StockBalance synchronized when a matching balance row exists (without going negative)
+          // Keep warehouse StockBalance synchronized when a matching balance row exists while protecting reserved stock
           if (warehouse) {
-            await tx.stockBalance.updateMany({
-              where: {
-                productId: item.productId,
-                warehouseId: warehouse.id,
-                quantity: { gte: item.quantity },
-              },
-              data: { quantity: { decrement: item.quantity } },
-            });
+            const existingBal = tx.stockBalance?.findUnique
+              ? await tx.stockBalance.findUnique({
+                  where: { productId_warehouseId: { productId: item.productId, warehouseId: warehouse.id } },
+                  select: { quantity: true },
+                })
+              : null;
+            if (existingBal) {
+              const balRes = await deductAvailableSellableStockTx(tx, item.productId, warehouse.id, item.quantity);
+              if (!balRes.deducted) {
+                throw new BadRequestError(
+                  `Insufficient available sellable stock for product "${product.name}". Available: ${balRes.availableQty} (Physical: ${balRes.physicalQty}, Reserved for Orders: ${balRes.reservedQty}), Requested: ${item.quantity}`
+                );
+              }
+            }
 
-            await tx.stockMovement.create({
+            const mv = await tx.stockMovement.create({
               data: {
                 productId: item.productId,
                 warehouseId: warehouse.id,
@@ -355,6 +397,7 @@ export class PosService {
                 referenceType: "POS_SALE",
               },
             });
+            if (mv?.id) createdMovementIds.push(mv.id);
           }
         } else {
           // Non-variant products: warehouse StockBalance is the authoritative sellable stock.
@@ -364,32 +407,14 @@ export class PosService {
             );
           }
 
-          const decrementedBalance = await tx.stockBalance.updateMany({
-            where: {
-              productId: item.productId,
-              warehouseId: warehouse.id,
-              quantity: { gte: item.quantity },
-            },
-            data: { quantity: { decrement: item.quantity } },
-          });
-
-          if (decrementedBalance.count === 0) {
-            const balance = await tx.stockBalance.findUnique({
-              where: {
-                productId_warehouseId: {
-                  productId: item.productId,
-                  warehouseId: warehouse.id,
-                },
-              },
-              select: { quantity: true },
-            });
-            const currentQty = balance ? Number(balance.quantity) : 0;
+          const balRes = await deductAvailableSellableStockTx(tx, item.productId, warehouse.id, item.quantity);
+          if (!balRes.deducted) {
             throw new BadRequestError(
-              `Insufficient stock for product "${product.name}". Available: ${currentQty}, Requested: ${item.quantity}`
+              `Insufficient available sellable stock for product "${product.name}". Available: ${balRes.availableQty} (Physical: ${balRes.physicalQty}, Reserved for Orders: ${balRes.reservedQty}), Requested: ${item.quantity}`
             );
           }
 
-          await tx.stockMovement.create({
+          const mv = await tx.stockMovement.create({
             data: {
               productId: item.productId,
               warehouseId: warehouse.id,
@@ -398,6 +423,7 @@ export class PosService {
               referenceType: "POS_SALE",
             },
           });
+          if (mv?.id) createdMovementIds.push(mv.id);
         }
       }
 
@@ -460,14 +486,30 @@ export class PosService {
         appliedCustomerDiscountPercent = savedCustomerDiscountValue;
       } else {
         // Priority 3: Manual order discount (only when no coupon and customer has 0 saved discount)
-        effectiveOrderDiscount = Math.min(subtotal, Math.max(0, roundMoney(input.orderDiscount || 0)));
+        const rawManualOrderDiscount = Number(input.orderDiscount || 0);
+        if (!Number.isFinite(rawManualOrderDiscount) || rawManualOrderDiscount < 0) {
+          throw new BadRequestError("Overall discount cannot be negative.");
+        }
+        const roundedManualOrderDiscount = roundMoney(rawManualOrderDiscount);
+        if (roundedManualOrderDiscount > subtotal) {
+          throw new BadRequestError("Overall discount cannot exceed the eligible subtotal.");
+        }
+        effectiveOrderDiscount = roundedManualOrderDiscount;
         appliedCustomerDiscountType = null;
         appliedCustomerDiscountPercent = null;
       }
 
-      // Calculate final total preserving existing tax order: subtotal - orderDiscount + totalTax + shippingFee
+      // Validate optional manual invoice-level sales tax (PKR) without overwriting automatic product taxes
+      const rawManualOrderTax = Number((input as any).orderTax || 0);
+      if (!Number.isFinite(rawManualOrderTax) || rawManualOrderTax < 0) {
+        throw new BadRequestError("Sales tax cannot be negative.");
+      }
+      const manualOrderTax = rawManualOrderTax > 0 ? roundMoney(rawManualOrderTax) : 0;
+      const combinedTotalTax = roundMoney(addMoney(roundMoney(totalTax), manualOrderTax));
+
+      // Calculate final total preserving existing tax order: subtotal - orderDiscount + combinedTotalTax + shippingFee
       const afterDiscount = Math.max(0, subMoney(subtotal, effectiveOrderDiscount));
-      const afterTax = addMoney(afterDiscount, roundMoney(totalTax));
+      const afterTax = addMoney(afterDiscount, combinedTotalTax);
       const finalTotal = roundMoney(addMoney(afterTax, input.shippingFee || 0));
 
       // Calculate total paid across split or single tenders + optional Customer Advance utilization
@@ -481,10 +523,14 @@ export class PosService {
         if (!normalizedCustomerId || !customerCreditRecord) {
           throw new BadRequestError("Customer advance can only be applied to a registered customer.");
         }
-        const availableAdvance = roundMoney(Number(customerCreditRecord.advanceBalance || 0));
+        const totalAdvance = roundMoney(Number(customerCreditRecord.advanceBalance || 0));
+        const committedOrderAdvance = await getCommittedOrderAdvanceTx(tx, companyId, normalizedCustomerId);
+        const availableAdvance = roundMoney(Math.max(0, subMoney(totalAdvance, committedOrderAdvance)));
         if (requestedAdvance > availableAdvance) {
           throw new BadRequestError(
-            `Requested advance (Rs ${requestedAdvance}) exceeds available customer advance (Rs ${availableAdvance}).`
+            committedOrderAdvance > 0
+              ? `Requested advance (Rs ${requestedAdvance}) exceeds freely available customer advance (Rs ${availableAdvance}). Rs ${committedOrderAdvance} is committed to active Sales Orders.`
+              : `Requested advance (Rs ${requestedAdvance}) exceeds available customer advance (Rs ${availableAdvance}).`
           );
         }
         advanceUsed = roundMoney(Math.min(requestedAdvance, finalTotal));
@@ -603,7 +649,7 @@ export class PosService {
           discountAmount: roundMoney(effectiveOrderDiscount),
           customerDiscountType: appliedCustomerDiscountType,
           customerDiscountPercent: appliedCustomerDiscountPercent,
-          taxAmount: roundMoney(totalTax),
+          taxAmount: combinedTotalTax,
           shippingFee: roundMoney(input.shippingFee || 0),
           totalAmount: finalTotal,
           paidAmount: roundMoney(totalSettledAtCheckout),
@@ -642,6 +688,13 @@ export class PosService {
           cashier: { select: { id: true, name: true, email: true } },
         },
       });
+
+      if (createdMovementIds.length > 0 && tx.stockMovement?.updateMany) {
+        await tx.stockMovement.updateMany({
+          where: { id: { in: createdMovementIds } },
+          data: { referenceId: sale.id },
+        });
+      }
 
       // Atomic customer advance deduction + continuous lifetime ledger posting for registered customers
       const totalOutstandingAfter = roundMoney(addMoney(previousOutstanding, dueAmount));
@@ -730,9 +783,16 @@ export class PosService {
         }
       }
 
+      const regDisplay = formatRegisterDisplay(activeSession.register);
       return {
         saleId: sale.id,
         invoiceNumber: sale.invoiceNumber,
+        storeId: resolvedStoreId,
+        storeName: (activeSession.register as any)?.store?.name || "",
+        registerId: activeSession.registerId,
+        registerName: regDisplay.registerName,
+        registerNumber: regDisplay.registerNumber,
+        registerReference: regDisplay.registerReference,
         registerSessionId: activeSession.id,
         couponCode: appliedCouponCode,
         cashierName: sale.cashier?.name || sale.cashier?.email || "",
@@ -767,11 +827,14 @@ export class PosService {
         createdAt: sale.createdAt.toISOString(),
         items: sale.items.map((it) => ({
           name: it.product.name,
+          articleCode: it.product.articleCode || null,
+          sku: it.product.sku || null,
           size: it.size,
           color: it.color,
           quantity: Number(it.quantity),
           unitPrice: Number(it.unitPrice),
           discountAmount: Number(it.discountAmount || 0),
+          taxAmount: Number(it.taxAmount || 0),
           totalPrice: Number(it.totalPrice),
         })),
         payments: sale.payments.map((pm) => ({
@@ -782,13 +845,119 @@ export class PosService {
     });
   }
 
+  // Cash Register Context (Authorized Branch & Register Resolution for Login/POS)
+  async getRegisterContext(scope: {
+    companyId: string;
+    userId: string;
+    role: UserRole;
+    userStoreId?: string | null;
+  }) {
+    const multiBranch = isMultiBranchRole(scope.role);
+    const activeSession = await this.getActiveRegister(scope.companyId, scope.userId);
+    const savedRegisterId = await getUserAssignedRegisterId(prisma, scope.companyId, scope.userId);
+
+    const stores =
+      !multiBranch && !scope.userStoreId
+        ? []
+        : await prisma.store.findMany({
+            where: {
+              companyId: scope.companyId,
+              isActive: true,
+              ...(!multiBranch && scope.userStoreId ? { id: scope.userStoreId } : {}),
+            },
+            include: {
+              registers: {
+                where: { isActive: true },
+                orderBy: { createdAt: "asc" },
+              },
+            },
+            orderBy: { name: "asc" },
+          });
+
+    const eligibleStores = stores.map((st) => ({
+      id: st.id,
+      name: st.name,
+      code: st.code,
+      registers: (st.registers || []).map((reg) => ({
+        id: reg.id,
+        storeId: reg.storeId,
+        name: reg.name,
+        ...formatRegisterDisplay(reg),
+      })),
+    }));
+
+    let configurationError: string | null = null;
+    let assignedStore: (typeof eligibleStores)[number] | null = null;
+    let assignedRegister: (typeof eligibleStores)[number]["registers"][number] | null = null;
+
+    if (!multiBranch) {
+      if (!scope.userStoreId) {
+        configurationError = UNASSIGNED_STORE_SETUP_MESSAGE;
+      } else {
+        assignedStore = eligibleStores.find((s) => s.id === scope.userStoreId) || null;
+        if (!assignedStore) {
+          configurationError =
+            "Your assigned store/branch is inactive or unavailable. Please contact an administrator.";
+        } else if (assignedStore.registers.length === 0) {
+          configurationError = `No active cash register is configured for branch "${assignedStore.name}". Please contact an administrator.`;
+        } else {
+          if (savedRegisterId) {
+            assignedRegister =
+              assignedStore.registers.find((r) => r.id === savedRegisterId) || null;
+          }
+          if (!assignedRegister && assignedStore.registers.length === 1) {
+            assignedRegister = assignedStore.registers[0];
+          }
+          if (!assignedRegister && assignedStore.registers.length > 1) {
+            configurationError = `Multiple cash registers exist in "${assignedStore.name}". Please ask an administrator to assign your specific register.`;
+          }
+        }
+      }
+    } else {
+      assignedStore =
+        eligibleStores.find((s) => s.id === scope.userStoreId) || eligibleStores[0] || null;
+      if (assignedStore) {
+        assignedRegister =
+          (savedRegisterId
+            ? assignedStore.registers.find((r) => r.id === savedRegisterId)
+            : null) ||
+          assignedStore.registers[0] ||
+          null;
+      }
+    }
+
+    return {
+      isMultiBranch: multiBranch,
+      assignedStoreId: assignedStore?.id || null,
+      assignedStoreName: assignedStore?.name || "",
+      assignedRegisterId: assignedRegister?.id || null,
+      assignedRegisterName: assignedRegister?.registerName || "",
+      assignedRegisterNumber: assignedRegister?.registerNumber || null,
+      assignedRegisterReference: assignedRegister?.registerReference || "",
+      eligibleStores,
+      configurationError,
+      activeSession,
+    };
+  }
+
   // Cash Register Sessions
-  async openRegister(companyId: string, storeId: string | null, userId: string, openingFloat: number) {
+  async openRegister(
+    companyId: string,
+    storeId: string | null,
+    userId: string,
+    openingFloat: number,
+    options?: {
+      role?: UserRole;
+      requestedStoreId?: string | null;
+      requestedRegisterId?: string | null;
+    }
+  ) {
     if (!Number.isFinite(openingFloat) || openingFloat < 0) {
       throw new BadRequestError("Opening cash amount must be a valid non-negative number.");
     }
 
     const cleanOpening = roundMoney(openingFloat);
+    const effectiveRole = options?.role ?? (storeId ? UserRole.CASHIER : UserRole.ADMIN);
 
     return await prisma.$transaction(async (tx) => {
       // Prevent duplicate active register sessions for this cashier in this company
@@ -804,42 +973,15 @@ export class PosService {
         throw new AppError(409, "An active cash register shift is already open for your account.");
       }
 
-      // Find an active cash register scoped to the company (preferring user's storeId if provided)
-      let register = storeId
-        ? await tx.cashRegister.findFirst({
-            where: { storeId, isActive: true, store: { companyId } },
-            include: { store: true },
-          })
-        : null;
-
-      if (!register) {
-        register = await tx.cashRegister.findFirst({
-          where: { isActive: true, store: { companyId } },
-          include: { store: true },
-          orderBy: { createdAt: "asc" },
-        });
-      }
-
-      if (!register) {
-        // Ensure the company's active store has a default operational cash register when opening its first shift
-        const targetStore = storeId
-          ? await tx.store.findFirst({ where: { id: storeId, companyId } })
-          : await tx.store.findFirst({ where: { companyId }, orderBy: { createdAt: "asc" } });
-
-        if (!targetStore) {
-          throw new NotFoundError("No active store found for your company. Please create a store first.");
-        }
-
-        register = await tx.cashRegister.create({
-          data: {
-            storeId: targetStore.id,
-            name: "Checkout Register 01",
-            terminalId: `TERM-${targetStore.code || "01"}`,
-            isActive: true,
-          },
-          include: { store: true },
-        });
-      }
+      // Strictly resolve & authorize the store and cash register (never silently hijack REG: 01 across branches)
+      const register = await resolveAuthorizedRegisterForOpen(tx, {
+        companyId,
+        userId,
+        role: effectiveRole,
+        userStoreId: storeId,
+        requestedStoreId: options?.requestedStoreId ?? null,
+        requestedRegisterId: options?.requestedRegisterId ?? null,
+      });
 
       const session = await tx.cashRegisterSession.create({
         data: {
@@ -868,6 +1010,9 @@ export class PosService {
     type: "IN" | "OUT",
     amount: number
   ) {
+    if (!sessionId || typeof sessionId !== "string") {
+      throw new BadRequestError("Cash register session ID is required.");
+    }
     if (!Number.isFinite(amount) || amount <= 0) {
       throw new BadRequestError("Cash movement amount must be greater than zero.");
     }
@@ -908,8 +1053,11 @@ export class PosService {
       },
     });
 
-    const cashRefunds = await this.getCashRefundsForSession(companyId, updated);
-    return computeSessionReconciliation(updated, cashRefunds);
+    const [cashRefunds, cashCustomerPayments] = await Promise.all([
+      this.getCashRefundsForSession(companyId, updated),
+      this.getCashCustomerPaymentsForSession(companyId, updated.id),
+    ]);
+    return computeSessionReconciliation(updated, cashRefunds, cashCustomerPayments);
   }
 
   async closeRegister(
@@ -919,6 +1067,9 @@ export class PosService {
     closingCash: number,
     closingNotes?: string
   ) {
+    if (!sessionId || typeof sessionId !== "string") {
+      throw new BadRequestError("Cash register session ID is required.");
+    }
     if (!Number.isFinite(closingCash) || closingCash < 0) {
       throw new BadRequestError("Actual closing cash must be a valid non-negative number.");
     }
@@ -945,8 +1096,11 @@ export class PosService {
       throw new AppError(409, "This cash register session is already closed.");
     }
 
-    const cashRefunds = await this.getCashRefundsForSession(companyId, session);
-    const preview = computeSessionReconciliation(session, cashRefunds);
+    const [cashRefunds, cashCustomerPayments] = await Promise.all([
+      this.getCashRefundsForSession(companyId, session),
+      this.getCashCustomerPaymentsForSession(companyId, session.id),
+    ]);
+    const preview = computeSessionReconciliation(session, cashRefunds, cashCustomerPayments);
     const expectedCash = preview.expectedCash;
     const difference = roundMoney(subMoney(cleanClosing, expectedCash));
 
@@ -968,7 +1122,7 @@ export class PosService {
       },
     });
 
-    const summary = computeSessionReconciliation(updated, cashRefunds);
+    const summary = computeSessionReconciliation(updated, cashRefunds, cashCustomerPayments);
     return {
       session: updated,
       ...summary,
@@ -992,8 +1146,11 @@ export class PosService {
 
     if (!session) return null;
 
-    const cashRefunds = await this.getCashRefundsForSession(companyId, session);
-    return computeSessionReconciliation(session, cashRefunds);
+    const [cashRefunds, cashCustomerPayments] = await Promise.all([
+      this.getCashRefundsForSession(companyId, session),
+      this.getCashCustomerPaymentsForSession(companyId, session.id),
+    ]);
+    return computeSessionReconciliation(session, cashRefunds, cashCustomerPayments);
   }
 
   /**
@@ -1094,8 +1251,11 @@ export class PosService {
 
     const reconciledSessions = await Promise.all(
       mergedSessions.map(async (s) => {
-        const cashRefunds = await this.getCashRefundsForSession(companyId, s);
-        return computeSessionReconciliation(s, cashRefunds);
+        const [cashRefunds, cashCustomerPayments] = await Promise.all([
+          this.getCashRefundsForSession(companyId, s),
+          this.getCashCustomerPaymentsForSession(companyId, s.id),
+        ]);
+        return computeSessionReconciliation(s, cashRefunds, cashCustomerPayments);
       })
     );
 
@@ -1183,12 +1343,20 @@ export class PosService {
 
   // Thermal Receipt Data Formatter (58mm and 80mm format)
   private formatReceiptPayload(sale: any) {
+    const regDisplay = sale.registerSession?.register
+      ? formatRegisterDisplay(sale.registerSession.register)
+      : null;
     return {
       saleId: sale.id,
       companyName: sale.company.name,
-      storeName: sale.store.name,
-      storeAddress: sale.store.address || "",
-      storePhone: sale.store.phone || "",
+      storeId: sale.storeId || sale.store?.id || null,
+      storeName: sale.store?.name || "",
+      storeAddress: sale.store?.address || "",
+      storePhone: sale.store?.phone || "",
+      registerId: sale.registerSession?.registerId || null,
+      registerName: regDisplay?.registerName || "",
+      registerNumber: regDisplay?.registerNumber || null,
+      registerReference: regDisplay?.registerReference || "",
       invoiceNumber: sale.invoiceNumber,
       date: sale.createdAt.toLocaleDateString(),
       time: sale.createdAt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
@@ -1202,20 +1370,29 @@ export class PosService {
       notes: sale.notes || "",
       items: sale.items.map((i: any) => ({
         name: i.product.name,
+        articleCode: i.product?.articleCode || null,
         size: i.size || i.variant?.size || null,
         color: i.color || i.variant?.color || null,
         sku: i.variant ? i.variant.sku : i.product.sku,
         quantity: Number(i.quantity),
         unitPrice: Number(i.unitPrice),
+        discountAmount: Number(i.discountAmount || 0),
+        taxAmount: Number(i.taxAmount || 0),
         totalPrice: Number(i.totalPrice),
       })),
       subtotal: Number(sale.subtotal),
       discountAmount: Number(sale.discountAmount),
+      customerDiscountType: sale.customerDiscountType || null,
+      customerDiscountPercent:
+        sale.customerDiscountPercent !== null && sale.customerDiscountPercent !== undefined
+          ? Number(sale.customerDiscountPercent)
+          : null,
       taxAmount: Number(sale.taxAmount),
       shippingFee: Number(sale.shippingFee),
       totalAmount: Number(sale.totalAmount),
       paidAmount: Number(sale.paidAmount),
       dueAmount: Number(sale.dueAmount),
+      paymentStatus: sale.paymentStatus,
       payments: sale.payments.map((p: any) => ({
         method: p.method,
         amount: Number(p.amount),
@@ -1223,7 +1400,11 @@ export class PosService {
     };
   }
 
-  async getReceiptData(saleId: string, companyId?: string) {
+  async getReceiptData(
+    saleId: string,
+    companyId?: string,
+    authScope?: { role?: UserRole; userStoreId?: string | null }
+  ) {
     const sale = await prisma.sale.findFirst({
       where: {
         id: saleId,
@@ -1232,6 +1413,7 @@ export class PosService {
       include: {
         company: true,
         store: true,
+        registerSession: { include: { register: true } },
         cashier: true,
         customer: true,
         items: { include: { product: true, variant: true } },
@@ -1240,6 +1422,14 @@ export class PosService {
     });
 
     if (!sale) return null;
+    if (authScope?.role && !isMultiBranchRole(authScope.role)) {
+      if (!authScope.userStoreId) {
+        throw new ForbiddenError(UNASSIGNED_STORE_SETUP_MESSAGE);
+      }
+      if (sale.storeId !== authScope.userStoreId) {
+        throw new ForbiddenError("You are not authorized to view receipts from another store/branch.");
+      }
+    }
     return this.formatReceiptPayload(sale);
   }
 
@@ -1252,6 +1442,7 @@ export class PosService {
     const receiptInclude = {
       company: true,
       store: true,
+      registerSession: { include: { register: true } },
       cashier: true,
       customer: true,
       items: { include: { product: true, variant: true } },
@@ -1286,6 +1477,9 @@ export class PosService {
 
     // 2. Fallback to most recent COMPLETED sale scoped to company & authorized store
     const isAdmin = scope.role === UserRole.SUPER_ADMIN || scope.role === UserRole.ADMIN;
+    if (!isAdmin && !scope.userStoreId && !activeSession?.register?.storeId) {
+      throw new ForbiddenError(UNASSIGNED_STORE_SETUP_MESSAGE);
+    }
     const effectiveStoreId = isAdmin
       ? activeSession?.register?.storeId || null
       : scope.userStoreId || activeSession?.register?.storeId || null;
@@ -1323,11 +1517,14 @@ export class PosService {
         }
         effectiveStoreId = store.id;
       }
-    } else if (scope.userStoreId) {
-      if (scope.requestedStoreId && scope.requestedStoreId !== scope.userStoreId) {
-        throw new ForbiddenError("You are not authorized to view financial summaries for another store.");
-      }
-      effectiveStoreId = scope.userStoreId;
+    } else if (!isAdmin) {
+      effectiveStoreId =
+        resolveAuthorizedStoreScope(
+          scope.role,
+          scope.userStoreId,
+          scope.requestedStoreId,
+          "You are not authorized to view financial summaries for another store."
+        ) || null;
     }
 
     let timezone = "Asia/Karachi";

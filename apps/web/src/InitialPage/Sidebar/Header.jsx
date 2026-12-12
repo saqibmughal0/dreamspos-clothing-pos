@@ -10,6 +10,7 @@ import { useTranslation } from "react-i18next";
 import { useSelector } from "react-redux";
 import { apiClient } from "../../core/apiClient";
 import { resolveMediaUrl } from "../../core/utils/mediaUrl";
+import { usePosStore } from "../../core/posStore";
 
 const DEFAULT_USER_AVATAR = "/assets/img/profiles/avator1.jpg";
 const Header = () => {
@@ -48,8 +49,56 @@ const Header = () => {
     }
     localStorage.removeItem("accessToken");
     localStorage.removeItem("user");
+    usePosStore.getState().resetPosContext();
     window.dispatchEvent(new Event("user-updated"));
     navigate(route.signin);
+  };
+
+  const [notifications, setNotifications] = useState([]);
+  const [unreadCount, setUnreadCount] = useState(0);
+
+  const loadNotifications = async () => {
+    try {
+      const token = localStorage.getItem("accessToken");
+      if (!token) return;
+      const res = await apiClient.get("/inventory/notifications", { params: { limit: 15 } });
+      if (res.data?.success && res.data.data) {
+        setNotifications(res.data.data.items || []);
+        setUnreadCount(Number(res.data.data.unreadCount || 0));
+      }
+    } catch {
+      // silent non-blocking refresh
+    }
+  };
+
+  useEffect(() => {
+    loadNotifications();
+    const timer = setInterval(loadNotifications, 60000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const handleMarkNotifRead = async (n) => {
+    try {
+      if (!n.isRead) {
+        await apiClient.post(`/inventory/notifications/${n.id}/read`);
+        setNotifications((prev) => prev.map((x) => (x.id === n.id ? { ...x, isRead: true } : x)));
+        setUnreadCount((c) => Math.max(0, c - 1));
+      }
+    } catch {
+      // ignore
+    }
+    if (n.actionUrl) navigate(n.actionUrl);
+  };
+
+  const handleMarkAllRead = async (e) => {
+    e.preventDefault();
+    try {
+      await apiClient.post("/inventory/notifications/read-all");
+      setNotifications((prev) => prev.map((x) => ({ ...x, isRead: true })));
+      setUnreadCount(0);
+    } catch {
+      // ignore
+    }
   };
 
   const getHeaderAvatar = () => {
@@ -609,6 +658,60 @@ const Header = () => {
                 <i className="ti ti-settings"></i>
               </Link>
             </li>
+            {/* In-App Stock Notifications Bell */}
+            <li className="nav-item dropdown nav-item-box">
+              <Link
+                to="#"
+                className="dropdown-toggle nav-link position-relative"
+                data-bs-toggle="dropdown"
+                onClick={() => loadNotifications()}
+                title="Stock & Transfer Notifications"
+              >
+                <i className="ti ti-bell fs-18" />
+                {unreadCount > 0 && (
+                  <span
+                    className="badge rounded-pill bg-danger position-absolute"
+                    style={{ top: "2px", right: "2px", fontSize: "10px", padding: "2px 5px" }}
+                  >
+                    {unreadCount > 99 ? "99+" : unreadCount}
+                  </span>
+                )}
+              </Link>
+              <div className="dropdown-menu notifications" style={{ minWidth: "330px", maxHeight: "420px", overflowY: "auto" }}>
+                <div className="topnav-dropdown-header d-flex justify-content-between align-items-center px-3 py-2 border-bottom">
+                  <span className="notification-title fw-bold fs-13">
+                    Stock Notifications {unreadCount > 0 ? `(${unreadCount})` : ""}
+                  </span>
+                  {unreadCount > 0 && (
+                    <Link to="#" className="clear-noti fs-12 text-primary" onClick={handleMarkAllRead}>
+                      Mark all read
+                    </Link>
+                  )}
+                </div>
+                <div className="noti-content">
+                  {notifications.length === 0 ? (
+                    <div className="text-center text-muted py-4 fs-12">No notifications yet.</div>
+                  ) : (
+                    notifications.map((n) => (
+                      <div
+                        key={n.id}
+                        className={`px-3 py-2 border-bottom ${!n.isRead ? "bg-light" : ""}`}
+                        style={{ cursor: "pointer" }}
+                        onClick={() => handleMarkNotifRead(n)}
+                      >
+                        <div className="d-flex justify-content-between align-items-start gap-2">
+                          <strong className="fs-12 text-dark">{n.title}</strong>
+                          {!n.isRead && <span className="badge bg-primary" style={{ fontSize: "9px" }}>New</span>}
+                        </div>
+                        <div className="fs-12 text-muted mt-1">{n.message}</div>
+                        <div className="fs-11 text-muted mt-1">{new Date(n.createdAt).toLocaleString()}</div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            </li>
+
             <li className="nav-item dropdown has-arrow main-drop profile-nav">
               <Link
                 to="#"

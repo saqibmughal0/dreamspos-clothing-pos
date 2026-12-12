@@ -90,9 +90,14 @@ function createIsolatedStatefulDb() {
     setting: [
       { id: "set-1", companyId: "comp-1", group: "BUSINESS", key: "shopName", value: "M. Bilal Collections" },
       { id: "set-2", companyId: "comp-1", group: "BRANDING", key: "poweredBy", value: "Blank Slate Technology" },
+      { id: "set-3", companyId: "comp-1", group: "USER_REGISTER_ASSIGNMENT", key: "u-csh", value: "reg-01" },
     ],
 
-    // Category B: Business Transaction Data (30 tables)
+    // Category B: Business Transaction Data (39 tables)
+    appNotification: [{ id: "an-1", eventType: "LOW_STOCK", title: "Low Stock" }],
+    salesOrderFulfillment: [{ id: "sof-1", salesOrderId: "so-1", saleId: "sale-1" }],
+    salesOrderItem: [{ id: "soi-1", salesOrderId: "so-1", productId: "prod-1", orderedQty: 2 }],
+    salesOrder: [{ id: "so-1", orderNumber: "SO-001", totalAmount: 5000 }],
     customerPaymentAllocation: [{ id: "cpa-1", saleId: "sale-1", amount: 500 }],
     customerLedgerEntry: [{ id: "cle-1", customerId: "cust-ahmed", debit: 5000, credit: 0 }],
     customerPayment: [{ id: "cp-1", customerId: "cust-ahmed", amount: 500 }],
@@ -111,6 +116,11 @@ function createIsolatedStatefulDb() {
     purchase: [{ id: "pur-1", purchaseNumber: "PO-001", totalAmount: 15000 }],
     stockAdjustmentItem: [{ id: "sai-1", adjustmentId: "sa-1", productId: "prod-1" }],
     stockAdjustment: [{ id: "sa-1", adjustmentNumber: "ADJ-001" }],
+    stockTransferReceiptItem: [{ id: "stri-1", receiptId: "str-1", productId: "prod-1", actualReceivedQty: 2 }],
+    stockTransferReceipt: [{ id: "str-1", transferId: "st-1", receiptNumber: "REC-001" }],
+    damagedStock: [{ id: "ds-1", productId: "prod-1", quantity: 1, remainingQty: 1 }],
+    stockCountItem: [{ id: "sci-1", stockCountId: "sc-1", productId: "prod-1", systemQty: 10, physicalQty: 10 }],
+    stockCount: [{ id: "sc-1", auditNumber: "CNT-001" }],
     stockTransferItem: [{ id: "sti-1", transferId: "st-1", productId: "prod-1" }],
     stockTransfer: [{ id: "st-1", transferNumber: "TRF-001" }],
     stockMovement: [{ id: "sm-1", productId: "prod-1", quantity: 100, referenceType: "OPENING_STOCK" }],
@@ -194,10 +204,28 @@ function createIsolatedStatefulDb() {
 
   const deletionOrderLog: string[] = [];
 
+  function matchesWhere(row: any, where?: any): boolean {
+    if (!where || Object.keys(where).length === 0) return true;
+    if (where.id?.in && !where.id.in.includes(row.id)) return false;
+    if (where.userId?.in && !where.userId.in.includes(row.userId)) return false;
+    if (where.storeId && where.storeId.not === null && (row.storeId === null || row.storeId === undefined)) return false;
+    if (typeof where.isActive === "boolean" && Boolean(row.isActive) !== where.isActive) return false;
+    if (where.OR) {
+      const anyOr = where.OR.some((cond: any) => {
+        if (cond.email === null) return row.email === null;
+        if (cond.email?.notIn) return row.email !== null && !cond.email.notIn.includes(row.email);
+        return false;
+      });
+      if (!anyOr) return false;
+    }
+    return true;
+  }
+
   function buildDelegate(backing: Record<string, any[]>, modelName: string) {
     return {
-      count: async () => (backing[modelName] || []).length,
-      findMany: async () => (backing[modelName] || []).map((row) => ({ ...row })),
+      count: async (args?: any) => (backing[modelName] || []).filter((r) => matchesWhere(r, args?.where)).length,
+      findMany: async (args?: any) =>
+        (backing[modelName] || []).filter((r) => matchesWhere(r, args?.where)).map((row) => ({ ...row })),
       create: async ({ data }: any) => {
         const rec = { id: `gen-${Date.now()}-${Math.random()}`, ...data };
         backing[modelName].push(rec);
@@ -211,19 +239,9 @@ function createIsolatedStatefulDb() {
           backing[modelName] = [];
           return { count };
         }
-        const where = args.where;
         let removed = 0;
         backing[modelName] = rows.filter((row) => {
-          let match = true;
-          if (where.id?.in) {
-            match = where.id.in.includes(row.id);
-          } else if (where.OR) {
-            match = where.OR.some((cond: any) => {
-              if (cond.email === null) return row.email === null;
-              if (cond.email?.notIn) return row.email !== null && !cond.email.notIn.includes(row.email);
-              return false;
-            });
-          }
+          const match = matchesWhere(row, args.where);
           if (match) {
             removed++;
             return false;
@@ -236,7 +254,7 @@ function createIsolatedStatefulDb() {
         const rows = backing[modelName] || [];
         let updated = 0;
         for (const row of rows) {
-          const match = !where || (where.id?.in ? where.id.in.includes(row.id) : true);
+          const match = matchesWhere(row, where);
           if (match) {
             Object.assign(row, data);
             updated++;
@@ -292,7 +310,7 @@ describe("Dream POS — Phase 2 Hardened Handover Cleanup Verification", () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it("1. Covers all 65 Prisma models (+ _prisma_migrations = 66 tables) with zero duplicates", () => {
+  it("1. Covers all 74 Prisma models (+ _prisma_migrations = 75 tables) with zero duplicates", () => {
     const allModels = [
       ...PRESERVED_SYSTEM_TABLES.map((t) => t.model),
       ...FK_SAFE_DELETION_PLAN.map((t) => t.model),
@@ -300,8 +318,8 @@ describe("Dream POS — Phase 2 Hardened Handover Cleanup Verification", () => {
       "customer",
       ...AMBIGUOUS_REVIEW_TABLES.map((t) => t.model),
     ];
-    expect(allModels.length).toBe(65);
-    expect(new Set(allModels).size).toBe(65);
+    expect(allModels.length).toBe(74);
+    expect(new Set(allModels).size).toBe(74);
   });
 
   it("2. Safe .env loader handles special characters without Bash source .env errors", () => {
@@ -337,7 +355,7 @@ describe("Dream POS — Phase 2 Hardened Handover Cleanup Verification", () => {
 
     expect(res.executed).toBe(false);
     expect(db.deletionOrderLog.length).toBe(0);
-    expect(res.manifest.summary.totalTablesClassified).toBe(66);
+    expect(res.manifest.summary.totalTablesClassified).toBe(75);
     expect(res.manifest.categoryEPlan.brandsToPreserve.map((b) => b.id)).toEqual(["br-mbilal"]);
     expect(res.manifest.categoryEPlan.brandsToDeleteIds).toEqual(["br-demo"]);
     expect(res.manifest.categoryEPlan.unitsToPreserve.map((u) => u.id)).toEqual(["unit-pcs"]);
@@ -464,6 +482,16 @@ describe("Dream POS — Phase 2 Hardened Handover Cleanup Verification", () => {
     // Audit logs NOT pruned without --prune-business-audit-logs, plus 1 new cleanup audit log
     expect(db.state.auditLog.length).toBe(4);
     expect(db.state.auditLog.some((l) => l.action === "HANDOVER_CLEANUP_EXECUTED")).toBe(true);
+    // All 9 new Stock Lifecycle & Sales Orders tables cleared
+    expect(db.state.salesOrder.length).toBe(0);
+    expect(db.state.salesOrderItem.length).toBe(0);
+    expect(db.state.salesOrderFulfillment.length).toBe(0);
+    expect(db.state.stockTransferReceipt.length).toBe(0);
+    expect(db.state.stockTransferReceiptItem.length).toBe(0);
+    expect(db.state.stockCount.length).toBe(0);
+    expect(db.state.stockCountItem.length).toBe(0);
+    expect(db.state.damagedStock.length).toBe(0);
+    expect(db.state.appNotification.length).toBe(0);
   });
 
   it("8. Failure-injection triggers full atomic rollback with zero partial changes", async () => {
@@ -495,5 +523,310 @@ describe("Dream POS — Phase 2 Hardened Handover Cleanup Verification", () => {
     expect(db.state.unit.length).toBe(3);
     expect(db.state.account[0].balance).toBe(45000);
     expect(db.state.user.length).toBe(3);
+  });
+
+  it("9. Hard-refuses mrbilal_pos, MySQL system DBs, unapproved DBs, and remote hosts", async () => {
+    const db = createIsolatedStatefulDb();
+    for (const unsafeUrl of [
+      "mysql://user:pass@127.0.0.1:3306/mrbilal_pos",
+      "mysql://user:pass@127.0.0.1:3306/mysql",
+      "mysql://user:pass@127.0.0.1:3306/unknown_db",
+      "mysql://user:pass@aws-rds.example.com:3306/dreamspos",
+    ]) {
+      const dry = await runHandoverCleanup(db.prisma, unsafeUrl, { mode: "dry-run" });
+      expect(dry.manifest.blockers.length).toBeGreaterThan(0);
+    }
+  });
+
+  it("10. Explicitly allowlisted inactive-user cleanup removes ONLY approved inactive users, their tokens & settings while preserving active users, roles & security logs", async () => {
+    const db = createIsolatedStatefulDb();
+    db.state.user.push(
+      {
+        id: "u-inactive-1",
+        companyId: "comp-1",
+        storeId: "store-1",
+        roleId: "role-csh",
+        name: "Inactive Cashier",
+        email: "old.cashier@dreamspos.com",
+        passwordHash: "$2b$10$inactive1",
+        avatar: null,
+        phone: null,
+        emailVerified: false,
+        googleId: null,
+        pendingEmail: null,
+        isActive: false,
+      },
+      {
+        id: "u-inactive-2",
+        companyId: "comp-1",
+        storeId: "store-1",
+        roleId: "role-adm",
+        name: "Azam Market Archived",
+        email: "deleted+arch+123@deleted.invalid",
+        passwordHash: "$2b$10$inactive2",
+        avatar: null,
+        phone: null,
+        emailVerified: true,
+        googleId: null,
+        pendingEmail: null,
+        isActive: false,
+      }
+    );
+    db.state.refreshToken.push({ id: "rt-inactive", userId: "u-inactive-1", tokenHash: "inactiveRtHash" });
+    db.state.setting.push({
+      id: "set-inactive-reg",
+      companyId: "comp-1",
+      group: "USER_REGISTER_ASSIGNMENT",
+      key: "u-inactive-1",
+      value: "reg-01",
+    });
+    // Security audit log referencing u-inactive-1 as entityId ONLY (must survive untouched)
+    db.state.auditLog.push({ id: "al-sec-entity", userId: "u-sa", action: "USER_DEACTIVATED", entityType: "USER", entityId: "u-inactive-1" });
+
+    const dry = await runHandoverCleanup(db.prisma, testDbUrl, {
+      mode: "dry-run",
+      applyCategoryE: true,
+      pruneBusinessAuditLogs: true,
+      removeInactiveUsers: true,
+      approvedInactiveUserIds: ["u-inactive-1", "u-inactive-2"],
+      protectedUserIds: ["u-sa", "u-adm", "u-csh"],
+      manifestOutPath: manifestPath,
+    });
+    expect(dry.manifest.blockers).toEqual([]);
+    expect(dry.manifest.summary.inactiveUsersToDelete).toBe(2);
+    expect(dry.manifest.summary.inactiveRefreshTokensToDelete).toBe(1);
+    expect(dry.manifest.summary.inactiveSettingsToDelete).toBe(1);
+
+    const exec = await runHandoverCleanup(db.prisma, testDbUrl, {
+      mode: "execute",
+      targetHost: testHost,
+      targetDb: testDbName,
+      confirmToken: `CLEANUP-HANDOVER-${testDbName}`,
+      manifestPath,
+      backupFilePath: backupPath,
+      backupSha256,
+      backupRestoreVerified: true,
+      maintenanceWindowConfirmed: true,
+      applyCategoryE: true,
+      pruneBusinessAuditLogs: true,
+      removeInactiveUsers: true,
+      approvedInactiveUserIds: ["u-inactive-1", "u-inactive-2"],
+      protectedUserIds: ["u-sa", "u-adm", "u-csh"],
+    });
+
+    expect(exec.executed).toBe(true);
+    expect(exec.deletedCounts.users).toBe(2);
+    expect(exec.deletedCounts.refresh_tokens).toBe(1);
+    expect(exec.deletedCounts.settings).toBe(1);
+    expect(db.state.user.map((u) => u.id)).toEqual(["u-sa", "u-adm", "u-csh"]);
+    expect(db.state.refreshToken.map((t) => t.id)).toEqual(["rt-1"]);
+    expect(db.state.setting.map((s) => s.key)).toEqual(["shopName", "poweredBy", "u-csh"]);
+    expect(db.state.role.length).toBe(3);
+    expect(db.state.auditLog.some((l) => l.id === "al-sec-entity")).toBe(true);
+    expect(db.state.auditLog.some((l) => l.id === "al-3")).toBe(false);
+    expect(exec.postCleanupProtectedUsersFingerprintSha256).toBe(dry.manifest.inactiveUserPlan?.protectedUsersFingerprintSha256);
+  });
+
+  it("11. Rejects active user removal, protected Super Admin removal, unexpected users, and security audit actor FK conflicts", async () => {
+    const db = createIsolatedStatefulDb();
+    // Active user (Super Admin) in removal list -> blocker
+    const activeTargetDry = await runHandoverCleanup(db.prisma, testDbUrl, {
+      mode: "dry-run",
+      removeInactiveUsers: true,
+      approvedInactiveUserIds: ["u-sa"],
+      protectedUserIds: ["u-adm", "u-csh"],
+    });
+    expect(activeTargetDry.manifest.blockers.some((b) => b.includes("Refusing to remove active user"))).toBe(true);
+
+    // Unexpected unlisted user in DB -> blocker
+    db.state.user.push({
+      id: "u-extra-inactive",
+      companyId: "comp-1",
+      storeId: "store-1",
+      roleId: "role-csh",
+      name: "Unlisted User",
+      email: "unlisted@dreamspos.com",
+      passwordHash: "$2b$10$x",
+      isActive: false,
+    });
+    const unexpectedDry = await runHandoverCleanup(db.prisma, testDbUrl, {
+      mode: "dry-run",
+      removeInactiveUsers: true,
+      approvedInactiveUserIds: ["u-extra-inactive"],
+      protectedUserIds: ["u-sa", "u-adm"], // omits active u-csh
+    });
+    expect(unexpectedDry.manifest.blockers.some((b) => b.includes("not included in --protected-user-ids"))).toBe(true);
+
+    // Security audit log with userId = inactive user -> blocker (protects actor FK from ON DELETE SET NULL)
+    db.state.auditLog.push({
+      id: "al-inactive-actor",
+      userId: "u-extra-inactive",
+      action: "AUTH_LOGIN",
+      entityType: "USER",
+      entityId: "u-extra-inactive",
+    });
+    const conflictDry = await runHandoverCleanup(db.prisma, testDbUrl, {
+      mode: "dry-run",
+      removeInactiveUsers: true,
+      approvedInactiveUserIds: ["u-extra-inactive"],
+      protectedUserIds: ["u-sa", "u-adm", "u-csh"],
+    });
+    expect(conflictDry.manifest.blockers.some((b) => b.includes("Audit log FK conflict"))).toBe(true);
+  });
+
+  it("12. Rolls back all changes including inactive-user deletions if failure is injected at users stage", async () => {
+    const db = createIsolatedStatefulDb();
+    db.state.user.push({
+      id: "u-inactive-rb",
+      companyId: "comp-1",
+      storeId: "store-1",
+      roleId: "role-csh",
+      name: "Rollback Cashier",
+      email: "rb@dreamspos.com",
+      passwordHash: "$2b$10$rb",
+      isActive: false,
+    });
+    await runHandoverCleanup(db.prisma, testDbUrl, {
+      mode: "dry-run",
+      applyCategoryE: true,
+      pruneBusinessAuditLogs: true,
+      removeInactiveUsers: true,
+      approvedInactiveUserIds: ["u-inactive-rb"],
+      protectedUserIds: ["u-sa", "u-adm", "u-csh"],
+      manifestOutPath: manifestPath,
+    });
+
+    await expect(
+      runHandoverCleanup(db.prisma, testDbUrl, {
+        mode: "execute",
+        targetHost: testHost,
+        targetDb: testDbName,
+        confirmToken: `CLEANUP-HANDOVER-${testDbName}`,
+        manifestPath,
+        backupFilePath: backupPath,
+        backupSha256,
+        backupRestoreVerified: true,
+        maintenanceWindowConfirmed: true,
+        applyCategoryE: true,
+        pruneBusinessAuditLogs: true,
+        removeInactiveUsers: true,
+        approvedInactiveUserIds: ["u-inactive-rb"],
+        protectedUserIds: ["u-sa", "u-adm", "u-csh"],
+        injectFailureAfterTable: "users",
+      })
+    ).rejects.toThrow('Injected failure after cleaning table "users"');
+
+    expect(db.state.user.length).toBe(4);
+    expect(db.state.sale.length).toBe(1);
+    expect(db.state.account[0].balance).toBe(45000);
+  });
+
+  it("13. Fresh-Setup mode blocks without --confirm-fresh-setup and clears stores, warehouses, registers, brands, units, template settings while preserving all 3 active users", async () => {
+    const db = createIsolatedStatefulDb();
+    db.state.setting.push(
+      { id: "set-tpl-1", companyId: "comp-1", group: "BUSINESS", key: "shopName", value: "Dreams Apparel Flagship Store" },
+      { id: "set-tpl-2", companyId: "comp-1", group: "BUSINESS", key: "address", value: "100 Fashion Avenue, Suite 10, New York, NY 10001" },
+      { id: "set-keep-printer", companyId: "comp-1", group: "BUSINESS", key: "printer", value: "{\"paperSize\":\"80mm\"}" }
+    );
+
+    const missingConfirm = await runHandoverCleanup(db.prisma, testDbUrl, {
+      mode: "dry-run",
+      applyCategoryE: true,
+      freshSetupMode: true,
+    });
+    expect(missingConfirm.manifest.blockers.some((b) => b.includes("--confirm-fresh-setup"))).toBe(true);
+
+    const dryFresh = await runHandoverCleanup(db.prisma, testDbUrl, {
+      mode: "dry-run",
+      applyCategoryE: true,
+      pruneBusinessAuditLogs: true,
+      freshSetupMode: true,
+      confirmFreshSetup: true,
+      manifestOutPath: manifestPath,
+    });
+    expect(dryFresh.manifest.blockers).toEqual([]);
+
+    const execFresh = await runHandoverCleanup(db.prisma, testDbUrl, {
+      mode: "execute",
+      targetHost: testHost,
+      targetDb: testDbName,
+      confirmToken: `CLEANUP-HANDOVER-${testDbName}`,
+      manifestPath,
+      backupFilePath: backupPath,
+      backupSha256,
+      backupRestoreVerified: true,
+      maintenanceWindowConfirmed: true,
+      applyCategoryE: true,
+      pruneBusinessAuditLogs: true,
+      freshSetupMode: true,
+      confirmFreshSetup: true,
+    });
+
+    expect(execFresh.executed).toBe(true);
+    expect(db.state.store.length).toBe(0);
+    expect(db.state.warehouse.length).toBe(0);
+    expect(db.state.cashRegister.length).toBe(0);
+    expect(db.state.brand.length).toBe(0);
+    expect(db.state.unit.length).toBe(0);
+    expect(db.state.category.length).toBe(0);
+    expect(db.state.product.length).toBe(0);
+    // All 3 active users preserved with storeId cleared to null & password hashes untouched
+    expect(db.state.user.length).toBe(3);
+    expect(db.state.user.every((u) => u.storeId === null)).toBe(true);
+    expect(db.state.user.find((u) => u.id === "u-sa")?.passwordHash).toBe("$2b$10$syntheticSuperAdminHashValueOnlyForTest");
+    // Obsolete USER_REGISTER_ASSIGNMENT & NY template BUSINESS settings deleted; printer & branding preserved
+    expect(db.state.setting.some((s) => s.group === "USER_REGISTER_ASSIGNMENT")).toBe(false);
+    expect(db.state.setting.some((s) => s.id === "set-tpl-1")).toBe(false);
+    expect(db.state.setting.some((s) => s.id === "set-keep-printer")).toBe(true);
+    expect(db.state.setting.some((s) => s.id === "set-2")).toBe(true);
+    expect(db.state.company.length).toBe(1);
+    expect(db.state.role.length).toBe(3);
+  });
+
+  it("14. Fresh-Setup mode rolls back cleanly if failure is injected at stores stage", async () => {
+    const db = createIsolatedStatefulDb();
+    await runHandoverCleanup(db.prisma, testDbUrl, {
+      mode: "dry-run",
+      applyCategoryE: true,
+      pruneBusinessAuditLogs: true,
+      freshSetupMode: true,
+      confirmFreshSetup: true,
+      manifestOutPath: manifestPath,
+    });
+
+    await expect(
+      runHandoverCleanup(db.prisma, testDbUrl, {
+        mode: "execute",
+        targetHost: testHost,
+        targetDb: testDbName,
+        confirmToken: `CLEANUP-HANDOVER-${testDbName}`,
+        manifestPath,
+        backupFilePath: backupPath,
+        backupSha256,
+        backupRestoreVerified: true,
+        maintenanceWindowConfirmed: true,
+        applyCategoryE: true,
+        pruneBusinessAuditLogs: true,
+        freshSetupMode: true,
+        confirmFreshSetup: true,
+        injectFailureAfterTable: "stores",
+      })
+    ).rejects.toThrow('Injected failure after cleaning table "stores"');
+
+    expect(db.state.store.length).toBe(1);
+    expect(db.state.warehouse.length).toBe(1);
+    expect(db.state.cashRegister.length).toBe(1);
+    expect(db.state.user.every((u) => u.storeId === "store-1")).toBe(true);
+  });
+
+  it("15. Strictly refuses production database mrbilal_pos even in Fresh-Setup mode", async () => {
+    const db = createIsolatedStatefulDb();
+    const prodDry = await runHandoverCleanup(db.prisma, "mysql://root:pass@127.0.0.1:3306/mrbilal_pos", {
+      mode: "dry-run",
+      applyCategoryE: true,
+      freshSetupMode: true,
+      confirmFreshSetup: true,
+    });
+    expect(prodDry.manifest.blockers.some((b) => b.includes("strictly refused"))).toBe(true);
   });
 });

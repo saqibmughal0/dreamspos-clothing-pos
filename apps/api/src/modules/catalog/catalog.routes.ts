@@ -2,6 +2,7 @@ import { Router, Request, Response, NextFunction } from "express";
 import { prisma } from "@dreamspos/database";
 import { authenticate, requireRoles } from "../../middleware/auth";
 import { UserRole } from "@dreamspos/shared";
+import { formatRegisterDisplay } from "../../utils/branchScope";
 
 export const catalogRouter = Router();
 catalogRouter.use(authenticate);
@@ -768,9 +769,225 @@ catalogRouter.get("/stores", async (req: Request, res: Response, next: NextFunct
     const companyId = req.user!.companyId;
     const items = await prisma.store.findMany({
       where: { companyId },
+      include: {
+        registers: {
+          where: { isActive: true },
+          select: { id: true, name: true, terminalId: true, isActive: true },
+          orderBy: { createdAt: "asc" },
+        },
+      },
       orderBy: { name: "asc" }
     });
     res.json({ success: true, data: { items } });
+  } catch (err) { next(err); }
+});
+
+// --- CASH REGISTERS (Company & Store Scoped) ---
+function normalizeRegisterTerminalId(rawCode?: string, fallback?: string): string {
+  const cleaned = String(rawCode || "").trim().toUpperCase();
+  if (!cleaned) return fallback || `REG-${Date.now().toString().slice(-2)}`;
+  if (/^\d+$/.test(cleaned)) {
+    const padded = cleaned.length === 1 ? cleaned.padStart(2, "0") : cleaned;
+    return `REG-${padded}`;
+  }
+  return cleaned;
+}
+
+catalogRouter.get("/registers", async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const companyId = req.user!.companyId;
+    const requestedStoreId = typeof req.query.storeId === "string" ? req.query.storeId.trim() : "";
+    const isAdmin = req.user!.role === UserRole.SUPER_ADMIN || req.user!.role === UserRole.ADMIN;
+    if (!isAdmin && !req.user!.storeId) {
+      res.json({ success: true, data: { items: [] } });
+      return;
+    }
+    const effectiveStoreId = isAdmin ? requestedStoreId || undefined : req.user!.storeId || undefined;
+
+    if (!isAdmin && requestedStoreId && req.user!.storeId && requestedStoreId !== req.user!.storeId) {
+      res.status(403).json({ success: false, message: "Forbidden: You cannot view registers for another branch." });
+      return;
+    }
+
+    const rawItems = await prisma.cashRegister.findMany({
+      where: {
+        store: {
+          companyId,
+          ...(effectiveStoreId ? { id: effectiveStoreId } : {}),
+        },
+      },
+      include: {
+        store: { select: { id: true, name: true, code: true, isActive: true } },
+        _count: { select: { sessions: true } },
+        sessions: {
+          where: { status: "OPEN" },
+          select: { id: true, openedAt: true, user: { select: { id: true, name: true } } },
+          take: 1,
+        },
+      },
+      orderBy: [{ store: { name: "asc" } }, { createdAt: "asc" }],
+    });
+
+    const items = rawItems.map((reg) => {
+      const display = formatRegisterDisplay(reg);
+      const openSession = reg.sessions?.[0] || null;
+      return {
+        id: reg.id,
+        storeId: reg.storeId,
+        storeName: reg.store?.name || "",
+        storeCode: reg.store?.code || "",
+        name: reg.name,
+        terminalId: reg.terminalId,
+        registerNumber: display.registerNumber,
+        registerReference: display.registerReference,
+        isActive: reg.isActive,
+        sessionsCount: reg._count?.sessions || 0,
+        hasOpenSession: Boolean(openSession),
+        openSessionCashier: openSession?.user?.name || null,
+        createdAt: reg.createdAt,
+      };
+    });
+
+    res.json({ success: true, data: { items } });
+  } catch (err) { next(err); }
+});
+
+catalogRouter.post("/registers", requireRoles([UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.STORE_MANAGER]), async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const companyId = req.user!.companyId;
+    const { storeId, name, terminalId, registerCode, isActive } = req.body;
+    if (!storeId || !name || !String(name).trim()) {
+      res.status(400).json({ success: false, message: "Store and register name are required." });
+      return;
+    }
+    const store = await prisma.store.findFirst({ where: { id: String(storeId), companyId } });
+    if (!store) {
+      res.status(404).json({ success: false, message: "Store not found for this company." });
+      return;
+    }
+    const cleanTerminal = normalizeRegisterTerminalId(registerCode ?? terminalId);
+    const duplicate = await prisma.cashRegister.findFirst({
+      where: { storeId: store.id, terminalId: cleanTerminal },
+    });
+    if (duplicate) {
+      res.status(409).json({
+        success: false,
+        message: `Register code "${cleanTerminal}" already exists for branch "${store.name}".`,
+      });
+      return;
+    }
+    const created = await prisma.cashRegister.create({
+      data: {
+        storeId: store.id,
+        name: String(name).trim(),
+        terminalId: cleanTerminal,
+        isActive: isActive !== false,
+      },
+      include: { store: { select: { id: true, name: true, code: true } } },
+    });
+    res.status(201).json({
+      success: true,
+      data: { ...created, ...formatRegisterDisplay(created) },
+    });
+  } catch (err) { next(err); }
+});
+
+catalogRouter.put("/registers/:id", requireRoles([UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.STORE_MANAGER]), async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const companyId = req.user!.companyId;
+    const existing = await prisma.cashRegister.findFirst({
+      where: { id: String(req.params.id), store: { companyId } },
+      include: {
+        sessions: { where: { status: "OPEN" }, select: { id: true }, take: 1 },
+        _count: { select: { sessions: true } },
+      },
+    });
+    if (!existing) {
+      res.status(404).json({ success: false, message: "Cash register not found." });
+      return;
+    }
+    const { storeId, name, terminalId, registerCode, isActive } = req.body;
+    const hasOpenSession = (existing.sessions || []).length > 0;
+
+    if (hasOpenSession && (isActive === false || (storeId && storeId !== existing.storeId))) {
+      res.status(409).json({
+        success: false,
+        message: "Cannot deactivate or move a cash register while an active shift is open. Close the open shift first.",
+      });
+      return;
+    }
+
+    const nextStoreId = storeId !== undefined ? String(storeId) : existing.storeId;
+    if (nextStoreId !== existing.storeId) {
+      if ((existing._count?.sessions || 0) > 0) {
+        res.status(409).json({
+          success: false,
+          message: "Cannot reassign a cash register with historical shifts to a different store. Create a new register for the other branch instead.",
+        });
+        return;
+      }
+      const targetStore = await prisma.store.findFirst({ where: { id: nextStoreId, companyId } });
+      if (!targetStore) {
+        res.status(404).json({ success: false, message: "Target store not found for this company." });
+        return;
+      }
+    }
+
+    const nextTerminal =
+      registerCode !== undefined || terminalId !== undefined
+        ? normalizeRegisterTerminalId(registerCode ?? terminalId, existing.terminalId)
+        : existing.terminalId;
+
+    if (nextTerminal !== existing.terminalId || nextStoreId !== existing.storeId) {
+      const dup = await prisma.cashRegister.findFirst({
+        where: { storeId: nextStoreId, terminalId: nextTerminal, id: { not: existing.id } },
+      });
+      if (dup) {
+        res.status(409).json({
+          success: false,
+          message: `Register code "${nextTerminal}" is already used in this branch.`,
+        });
+        return;
+      }
+    }
+
+    const updated = await prisma.cashRegister.update({
+      where: { id: existing.id },
+      data: {
+        storeId: nextStoreId,
+        ...(name !== undefined ? { name: String(name).trim() } : {}),
+        terminalId: nextTerminal,
+        ...(isActive !== undefined ? { isActive: Boolean(isActive) } : {}),
+      },
+      include: { store: { select: { id: true, name: true, code: true } } },
+    });
+    res.json({
+      success: true,
+      data: { ...updated, ...formatRegisterDisplay(updated) },
+    });
+  } catch (err) { next(err); }
+});
+
+catalogRouter.delete("/registers/:id", requireRoles([UserRole.ADMIN, UserRole.SUPER_ADMIN]), async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const companyId = req.user!.companyId;
+    const existing = await prisma.cashRegister.findFirst({
+      where: { id: String(req.params.id), store: { companyId } },
+      include: { _count: { select: { sessions: true } } },
+    });
+    if (!existing) {
+      res.status(404).json({ success: false, message: "Cash register not found." });
+      return;
+    }
+    if ((existing._count?.sessions || 0) > 0) {
+      res.status(409).json({
+        success: false,
+        message: "Cannot delete a cash register that has historical shift/transaction records. Deactivate it instead.",
+      });
+      return;
+    }
+    await prisma.cashRegister.delete({ where: { id: existing.id } });
+    res.json({ success: true, message: "Cash register deleted successfully." });
   } catch (err) { next(err); }
 });
 

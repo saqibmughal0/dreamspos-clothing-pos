@@ -128,7 +128,7 @@ const Dashboard = () => {
       return null;
     }
   });
-  const firstName = currentUser?.name ? currentUser.name.split(" ")[0] : "Bilal";
+  const firstName = currentUser?.name ? currentUser.name.split(" ")[0] : "User";
 
   return (
     <div>

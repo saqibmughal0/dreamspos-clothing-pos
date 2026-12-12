@@ -258,7 +258,7 @@ async function seedIsolatedFixtures(prisma) {
     ],
   });
 
-  return { company, store, wh1, register, userSA, userAdm, userCsh, catKeep, brandOfficial, unitPcs, empLinked };
+  return { company, store, wh1, register, roleCsh, userSA, userAdm, userCsh, catKeep, brandOfficial, unitPcs, empLinked };
 }
 
 async function main() {
@@ -302,7 +302,7 @@ async function main() {
     });
     assert(dryRun.executed === false, "Dry-run must not execute");
     assert(dryRun.manifest.schemaVerification.checkedViaInformationSchema === true, "Must inspect real INFORMATION_SCHEMA");
-    assert(dryRun.manifest.schemaVerification.tableCount === 66, `Expected 66 MySQL tables, got ${dryRun.manifest.schemaVerification.tableCount}`);
+    assert(dryRun.manifest.schemaVerification.tableCount === 75, `Expected 75 MySQL tables, got ${dryRun.manifest.schemaVerification.tableCount}`);
     assert(dryRun.manifest.schemaVerification.nonTransactionalTables.length === 0, "All modified tables must use InnoDB");
     assert(await prisma.sale.count() === 1, "Dry-run must perform 0 writes");
 
@@ -366,7 +366,7 @@ async function main() {
     await runHandoverCleanup(prisma, dbUrl, { ...baseExec, manifestPath: manifest2 });
     assert(await prisma.user.count() === 3, "Users intact after second run");
 
-    console.log(`[7/7] Running post-cleanup operational smoke tests (auth, shift, product, stock, quotation, sale)...`);
+    console.log(`[7/8] Running post-cleanup operational smoke tests (auth, shift, product, stock, quotation, sale)...`);
     const saUser = await prisma.user.findUnique({ where: { email: "sa@test.local" } });
     assert(await bcrypt.compare("TestSA@12345", saUser.passwordHash), "Preserved user password hash must still authenticate");
     const freshShift = await prisma.cashRegisterSession.create({
@@ -383,11 +383,128 @@ async function main() {
       data: { companyId: fx.company.id, storeId: fx.store.id, registerSessionId: freshShift.id, cashierId: fx.userCsh.id, invoiceNumber: "INV-FRESH-01", subtotal: 3500, totalAmount: 3500, paidAmount: 3500 },
     });
 
-    console.log("ALL 18 REAL MYSQL INTEGRATION CHECKS PASSED:", JSON.stringify({
+    console.log(`[8/8] Verifying explicit inactive-user-removal mode on isolated MySQL ${database}...`);
+    const inactiveUser = await prisma.user.create({
+      data: {
+        companyId: fx.company.id,
+        storeId: fx.store.id,
+        roleId: fx.roleCsh.id,
+        name: "Inactive Test Cashier",
+        email: "inactive.verify@test.local",
+        passwordHash: saUser.passwordHash,
+        emailVerified: false,
+        isActive: false,
+      },
+    });
+    await prisma.refreshToken.create({
+      data: { userId: inactiveUser.id, tokenHash: "inactive-verify-token-hash", expiresAt: new Date(Date.now() + 86400000) },
+    });
+    const badInactiveDry = await runHandoverCleanup(prisma, dbUrl, {
+      mode: "dry-run",
+      removeInactiveUsers: true,
+      approvedInactiveUserIds: [saUser.id],
+      protectedUserIds: [fx.userAdm.id, fx.userCsh.id],
+    });
+    assert(
+      badInactiveDry.manifest.blockers.some((b) => b.includes("Refusing to remove active user")),
+      "Must block active user removal"
+    );
+
+    const manifestInactive = path.join(tmpDir, "manifest_inactive.json");
+    const dryInactive = await runHandoverCleanup(prisma, dbUrl, {
+      mode: "dry-run",
+      applyCategoryE: true,
+      keepCategoryIds: [fx.catKeep.id],
+      pruneBusinessAuditLogs: true,
+      removeInactiveUsers: true,
+      approvedInactiveUserIds: [inactiveUser.id],
+      protectedUserIds: [saUser.id, fx.userAdm.id, fx.userCsh.id],
+      manifestOutPath: manifestInactive,
+    });
+    assert(dryInactive.manifest.blockers.length === 0, `Expected 0 blockers, got: ${dryInactive.manifest.blockers.join("; ")}`);
+    const execInactive = await runHandoverCleanup(prisma, dbUrl, {
+      ...baseExec,
+      keepCategoryIds: [fx.catKeep.id],
+      pruneBusinessAuditLogs: true,
+      removeInactiveUsers: true,
+      approvedInactiveUserIds: [inactiveUser.id],
+      protectedUserIds: [saUser.id, fx.userAdm.id, fx.userCsh.id],
+      manifestPath: manifestInactive,
+    });
+    assert(execInactive.deletedCounts.users === 1, "Must remove exactly 1 allowlisted inactive user");
+    assert(execInactive.deletedCounts.refresh_tokens === 1, "Must remove inactive user refresh token");
+    assert((await prisma.user.count()) === 3, "Exactly 3 protected active users must survive");
+
+    console.log(`[9/9] Verifying explicit Fresh-Setup mode (--fresh-setup --confirm-fresh-setup) & rollback on isolated MySQL ${database}...`);
+    const badFreshDry = await runHandoverCleanup(prisma, dbUrl, {
+      mode: "dry-run",
+      applyCategoryE: true,
+      freshSetupMode: true,
+    });
+    assert(
+      badFreshDry.manifest.blockers.some((b) => b.includes("--confirm-fresh-setup")),
+      "Fresh-Setup must block when --confirm-fresh-setup is missing"
+    );
+
+    const manifestFresh = path.join(tmpDir, "manifest_fresh.json");
+    const dryFresh = await runHandoverCleanup(prisma, dbUrl, {
+      mode: "dry-run",
+      applyCategoryE: true,
+      pruneBusinessAuditLogs: true,
+      freshSetupMode: true,
+      confirmFreshSetup: true,
+      manifestOutPath: manifestFresh,
+    });
+    assert(dryFresh.manifest.blockers.length === 0, `Fresh-Setup dry-run blockers: ${dryFresh.manifest.blockers.join("; ")}`);
+
+    let freshRolledBack = false;
+    try {
+      await runHandoverCleanup(prisma, dbUrl, {
+        ...baseExec,
+        keepCategoryIds: [],
+        applyCategoryE: true,
+        pruneBusinessAuditLogs: true,
+        freshSetupMode: true,
+        confirmFreshSetup: true,
+        manifestPath: manifestFresh,
+        injectFailureAfterTable: "stores",
+      });
+    } catch (err) {
+      freshRolledBack = String(err.message || "").includes('Injected failure after cleaning table "stores"');
+    }
+    assert(freshRolledBack, "Fresh-Setup injected failure after stores must throw");
+    assert((await prisma.store.count()) === 1, "InnoDB rollback must restore deleted store");
+    assert((await prisma.cashRegister.count()) === 1, "InnoDB rollback must restore deleted register");
+
+    const execFresh = await runHandoverCleanup(prisma, dbUrl, {
+      ...baseExec,
+      keepCategoryIds: [],
+      applyCategoryE: true,
+      pruneBusinessAuditLogs: true,
+      freshSetupMode: true,
+      confirmFreshSetup: true,
+      manifestPath: manifestFresh,
+    });
+    assert(execFresh.executed === true, "Fresh-Setup execution must succeed");
+    assert((await prisma.store.count()) === 0, "Fresh-Setup must leave 0 stores");
+    assert((await prisma.warehouse.count()) === 0, "Fresh-Setup must leave 0 warehouses");
+    assert((await prisma.cashRegister.count()) === 0, "Fresh-Setup must leave 0 cash registers");
+    assert((await prisma.brand.count()) === 0, "Fresh-Setup must leave 0 brands");
+    assert((await prisma.unit.count()) === 0, "Fresh-Setup must leave 0 units");
+    assert((await prisma.category.count()) === 0, "Fresh-Setup must leave 0 categories");
+    assert((await prisma.user.count()) === 3, "Fresh-Setup must preserve all 3 active users");
+    assert((await prisma.user.count({ where: { storeId: { not: null } } })) === 0, "All users must have storeId = null");
+    const saAfterFresh = await prisma.user.findUnique({ where: { id: saUser.id } });
+    assert(await bcrypt.compare("TestSA@12345", saAfterFresh.passwordHash), "Super Admin bcrypt password must stay intact after Fresh-Setup");
+
+    console.log("ALL REAL MYSQL INTEGRATION CHECKS PASSED:", JSON.stringify({
       database,
       tableCount: dryRun.manifest.schemaVerification.tableCount,
       migrationsCount: dryRun.manifest.schemaVerification.migrationCount,
-      preservedUsers: exec.postCleanupUserRbacFingerprint.userCount,
+      preservedUsers: execFresh.postCleanupUserRbacFingerprint.userCount,
+      freshSetupStoresAfter: execFresh.postCleanupConfigFingerprint.storeCount,
+      freshSetupWarehousesAfter: execFresh.postCleanupConfigFingerprint.warehouseCount,
+      freshSetupRegistersAfter: execFresh.postCleanupConfigFingerprint.cashRegisterCount,
       accountsReset: exec.accountsReset,
       walkInCustomersReset: exec.walkInCustomersReset,
     }));

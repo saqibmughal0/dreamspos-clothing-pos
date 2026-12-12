@@ -6,6 +6,13 @@ import {
   UserRole,
 } from "@dreamspos/shared";
 import { requireRoles } from "../../middleware/auth";
+import {
+  deductAvailableSellableStockTx,
+  isMultiBranchRole,
+  resolveAuthorizedStoreScope,
+  resolveWarehouseForStore,
+} from "../../utils/branchScope";
+import { BadRequestError, ForbiddenError } from "../../utils/errors";
 
 export const quotationRouter = Router();
 
@@ -221,9 +228,15 @@ async function validateCompanyEntities(
 quotationRouter.get("/", async (req: Request, res: Response, next: NextFunction) => {
   try {
     const companyId = req.user!.companyId;
+    const effectiveStoreId = resolveAuthorizedStoreScope(
+      req.user!.role,
+      req.user!.storeId,
+      typeof req.query.storeId === "string" ? req.query.storeId : undefined,
+      "Forbidden: You cannot view quotations for another store/branch."
+    );
     const searchQuery = String(req.query.search || "").trim().toLowerCase();
     const items = await prisma.quotation.findMany({
-      where: { companyId },
+      where: { companyId, ...(effectiveStoreId ? { storeId: effectiveStoreId } : {}) },
       include: { items: true },
       orderBy: { createdAt: "desc" },
     });
@@ -280,6 +293,12 @@ quotationRouter.get("/:id", async (req: Request, res: Response, next: NextFuncti
       res.status(404).json({ success: false, message: "Quotation not found" });
       return;
     }
+    resolveAuthorizedStoreScope(
+      req.user!.role,
+      req.user!.storeId,
+      quotation.storeId,
+      "Forbidden: You cannot view quotations from another store/branch."
+    );
 
     const productIds = Array.from(new Set(quotation.items.map((i) => i.productId)));
     const [customer, products] = await Promise.all([
@@ -348,10 +367,21 @@ quotationRouter.post(
         return;
       }
 
-      let storeId = req.user!.storeId || payload.storeId;
+      let storeId = isMultiBranchRole(req.user!.role)
+        ? payload.storeId || req.user!.storeId
+        : resolveAuthorizedStoreScope(
+            req.user!.role,
+            req.user!.storeId,
+            payload.storeId,
+            "Forbidden: You cannot create quotations for another store/branch."
+          );
       if (!storeId) {
         const firstStore = await prisma.store.findFirst({ where: { companyId } });
-        storeId = firstStore?.id || "default-store";
+        if (!firstStore) {
+          res.status(400).json({ success: false, message: "No store found for your company. Please create a store first." });
+          return;
+        }
+        storeId = firstStore.id;
       }
 
       const financials = calculateQuotationFinancials({
@@ -437,6 +467,12 @@ quotationRouter.put(
         res.status(404).json({ success: false, message: "Quotation not found" });
         return;
       }
+      resolveAuthorizedStoreScope(
+        req.user!.role,
+        req.user!.storeId,
+        existing.storeId,
+        "Forbidden: You cannot edit quotations from another store/branch."
+      );
       if (existing.status === "CONVERTED" || existing.convertedSaleId) {
         res.status(400).json({
           success: false,
@@ -502,8 +538,40 @@ quotationRouter.post(
           include: { items: true },
         });
         if (!quotation) throw new Error("Quotation not found");
+        resolveAuthorizedStoreScope(
+          req.user!.role,
+          req.user!.storeId,
+          quotation.storeId,
+          "Forbidden: You cannot convert quotations from another store/branch."
+        );
         if (quotation.status === "CONVERTED" && quotation.convertedSaleId) {
           throw new Error("Quotation is already converted to a sale");
+        }
+
+        const warehouse = tx.warehouse
+          ? await resolveWarehouseForStore(tx, companyId, quotation.storeId)
+          : null;
+
+        if (warehouse && tx.stockBalance) {
+          for (const item of quotation.items) {
+            const qty = Number(item.quantity || 0);
+            if (qty <= 0) continue;
+            if (item.variantId && tx.productVariant?.updateMany) {
+              const decVar = await tx.productVariant.updateMany({
+                where: { id: item.variantId, productId: item.productId, stockQty: { gte: qty } },
+                data: { stockQty: { decrement: qty } },
+              });
+              if (decVar.count === 0) {
+                throw new BadRequestError("Insufficient variant stock to convert quotation.");
+              }
+            }
+            const balRes = await deductAvailableSellableStockTx(tx, item.productId, warehouse.id, qty);
+            if (!balRes.deducted) {
+              throw new BadRequestError(
+                `Insufficient available sellable stock to convert quotation. Available: ${balRes.availableQty} (Physical: ${balRes.physicalQty}, Reserved for Orders: ${balRes.reservedQty}), Requested: ${qty}`
+              );
+            }
+          }
         }
 
         const sale = await tx.sale.create({
@@ -537,6 +605,24 @@ quotationRouter.post(
           },
         });
 
+        if (warehouse && tx.stockMovement?.create) {
+          for (const item of quotation.items) {
+            const qty = Number(item.quantity || 0);
+            if (qty <= 0) continue;
+            await tx.stockMovement.create({
+              data: {
+                productId: item.productId,
+                warehouseId: warehouse.id,
+                type: "SALE",
+                quantity: -qty,
+                referenceType: "QUOTATION_SALE",
+                referenceId: sale.id,
+                notes: `Converted from ${quotation.quotationNumber}`,
+              },
+            });
+          }
+        }
+
         const updatedQuotation = await tx.quotation.update({
           where: { id: quotation.id },
           data: { status: "CONVERTED", convertedSaleId: sale.id },
@@ -565,6 +651,12 @@ quotationRouter.delete(
         res.status(404).json({ success: false, message: "Quotation not found" });
         return;
       }
+      resolveAuthorizedStoreScope(
+        req.user!.role,
+        req.user!.storeId,
+        existing.storeId,
+        "Forbidden: You cannot delete quotations from another store/branch."
+      );
       if (existing.status === "CONVERTED" || existing.convertedSaleId) {
         res.status(400).json({
           success: false,

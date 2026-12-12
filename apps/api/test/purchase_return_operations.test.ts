@@ -164,6 +164,7 @@ describe("Purchase Return Operations — Eligible Lookup, Create, Stock Integrit
             ],
           }),
         },
+        $queryRaw: vi.fn().mockResolvedValue([{ quantity: 8, reserved_quantity: 0 }]),
         stockBalance: {
           findUnique: vi.fn().mockResolvedValue({ quantity: 8 }),
           update: stockBalanceUpdateSpy,
@@ -264,6 +265,7 @@ describe("Purchase Return Operations — Eligible Lookup, Create, Stock Integrit
             items: [{ id: purchaseItemId, productId, variantId, receivedQty: 10, returnItems: [] }],
           }),
         },
+        $queryRaw: vi.fn().mockResolvedValue([{ quantity: 1, reserved_quantity: 0 }]),
         stockBalance: { findUnique: vi.fn().mockResolvedValue({ quantity: 1 }) },
         product: { findUnique: vi.fn().mockResolvedValue({ name: "Kurta" }) },
       })

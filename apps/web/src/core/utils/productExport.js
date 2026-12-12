@@ -1709,13 +1709,10 @@ export async function exportSingleInvoicePdf(sale, settings = {}, options = {}) 
   // Items Table
   const itemRows = normalizedItems.map((it, idx) => {
     const variantParts = [it.color, it.size].filter(Boolean);
-    const metaSuffix = variantParts.length
-      ? `\n${variantParts.join(" / ")}${it.sku ? ` • ${it.sku}` : ""}`
-      : it.sku
-        ? `\n${it.sku}`
-        : "";
+    const metaSuffix = variantParts.length ? `\n${variantParts.join(" / ")}` : "";
     return [
       String(idx + 1),
+      it.articleCode || "—",
       `${it.name}${metaSuffix}`,
       String(it.quantity),
       fmtPkr(it.unitPrice),
@@ -1728,7 +1725,7 @@ export async function exportSingleInvoicePdf(sale, settings = {}, options = {}) 
   autoTable(doc, {
     startY: metaTopY + metaHeight + 12,
     margin: { left: margin, right: margin },
-    head: [["Sr #", "Item Name", "Qty", "Rate", "Item Disc / Pcs", "Tax", "Amount"]],
+    head: [["Sr #", "Article Code", "Item Name", "Qty", "Rate", "Item Disc / Pcs", "Tax", "Amount"]],
     body: itemRows,
     theme: "grid",
     headStyles: {
@@ -1747,13 +1744,14 @@ export async function exportSingleInvoicePdf(sale, settings = {}, options = {}) 
       lineWidth: 0.4,
     },
     columnStyles: {
-      0: { cellWidth: 28, halign: "center" },
-      1: { cellWidth: "auto" },
-      2: { cellWidth: 36, halign: "center" },
-      3: { cellWidth: 72, halign: "right" },
+      0: { cellWidth: 26, halign: "center" },
+      1: { cellWidth: 84, halign: "left" },
+      2: { cellWidth: "auto" },
+      3: { cellWidth: 30, halign: "center" },
       4: { cellWidth: 62, halign: "right" },
-      5: { cellWidth: 56, halign: "right" },
-      6: { cellWidth: 78, halign: "right", fontStyle: "bold" },
+      5: { cellWidth: 82, halign: "right" },
+      6: { cellWidth: 46, halign: "right" },
+      7: { cellWidth: 68, halign: "right", fontStyle: "bold" },
     },
   });
 
@@ -1788,10 +1786,16 @@ export async function exportSingleInvoicePdf(sale, settings = {}, options = {}) 
       ? savedCustomerDiscountType === "FIXED"
         ? `Customer Discount (Rs ${savedCustomerDiscountPct})`
         : `Customer Discount (${savedCustomerDiscountPct}%)`
-      : "Discount";
+      : "Overall Discount";
 
   const totalRows = [
-    ["Gross Amount", fmtPkr(totals.subtotal)],
+    ["Gross Amount", fmtPkr(totals.grossAmount)],
+    ...(totals.itemDiscountTotal > 0
+      ? [
+          ["Item Discounts", `-${fmtPkr(totals.itemDiscountTotal)}`],
+          ["Sub Total", fmtPkr(totals.subtotal)],
+        ]
+      : []),
     ...(totals.discountAmount > 0 ? [[discountLabel, `-${fmtPkr(totals.discountAmount)}`]] : []),
     ...(totals.taxAmount > 0 ? [["Sales Tax", fmtPkr(totals.taxAmount)]] : []),
     ...(totals.shippingFee > 0 ? [["Shipping", fmtPkr(totals.shippingFee)]] : []),

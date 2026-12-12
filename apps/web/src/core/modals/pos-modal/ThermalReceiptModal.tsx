@@ -120,6 +120,8 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
 
   const totalQty = items.reduce((sum: number, it: any) => sum + Number(it.quantity || 0), 0);
   const {
+    grossAmount,
+    itemDiscountTotal,
     subtotal,
     discountAmount,
     taxAmount,
@@ -129,7 +131,21 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
     dueAmount,
     changeDue,
     paymentStatusLabel,
-  } = normalizeReceiptTotals(data, payments);
+  } = normalizeReceiptTotals(data, payments, items);
+
+  const isExchange = Boolean(
+    data?.isExchange || (Array.isArray(data?.returnedItems) && data.returnedItems.length > 0)
+  );
+  const returnedItems = Array.isArray(data?.returnedItems) ? data.returnedItems : [];
+  const previousBillAdjustment = isExchange ? Number(data?.previousBillAdjustment || 0) : 0;
+  const creditReductionOnOrigSale = isExchange ? Number(data?.creditReductionOnOrigSale || 0) : 0;
+  const remainingPayable = isExchange
+    ? Number(data?.remainingPayable ?? Math.max(0, netBill - previousBillAdjustment))
+    : netBill;
+  const displayPaidAmount = isExchange ? Number(data?.paidAmount ?? paidAmount) : paidAmount;
+  const displayDueAmount = isExchange ? Number(data?.dueAmount ?? dueAmount) : dueAmount;
+  const displayChangeDue = isExchange ? Number(data?.changeDue ?? changeDue) : changeDue;
+  const displayAdvanceUsed = isExchange ? Number(data?.advanceUsed || 0) : 0;
 
   const onlinePaid = payments
     .filter((pm: any) => {
@@ -315,7 +331,7 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
                         whiteSpace: "nowrap",
                       }}
                     >
-                      Sales Invoice
+                      {isExchange ? "Exchange Invoice" : "Sales Invoice"}
                     </span>
                   </div>
                 )}
@@ -362,9 +378,21 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
 
                 <div>
                   <div style={{ display: "flex", justifyContent: isThermal ? "flex-start" : "space-between", gap: "6px", marginBottom: "3px" }}>
-                    <strong>Invoice No:</strong>
+                    <strong>{isExchange ? "Exchange Invoice:" : "Invoice No:"}</strong>
                     <span style={{ fontWeight: 700 }}>{displayInvoice}</span>
                   </div>
+                  {isExchange && data.originalInvoiceNumber && (
+                    <div style={{ display: "flex", justifyContent: isThermal ? "flex-start" : "space-between", gap: "6px", marginBottom: "3px" }}>
+                      <strong>Original Invoice:</strong>
+                      <span style={{ fontWeight: 600 }}>{data.originalInvoiceNumber}</span>
+                    </div>
+                  )}
+                  {isExchange && data.returnNumber && (
+                    <div style={{ display: "flex", justifyContent: isThermal ? "flex-start" : "space-between", gap: "6px", marginBottom: "3px" }}>
+                      <strong>Return Ref:</strong>
+                      <span>{data.returnNumber}</span>
+                    </div>
+                  )}
                   <div style={{ display: "flex", justifyContent: isThermal ? "flex-start" : "space-between", gap: "6px", marginBottom: "3px" }}>
                     <strong>Invoice Date:</strong>
                     <span>{formattedDate}</span>
@@ -375,10 +403,117 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
                       <span>{cashierName}</span>
                     </div>
                   )}
+                  {data.storeName && (
+                    <div style={{ display: "flex", justifyContent: isThermal ? "flex-start" : "space-between", gap: "6px", marginTop: "3px" }}>
+                      <strong>Branch:</strong>
+                      <span>{data.storeName}</span>
+                    </div>
+                  )}
+                  {(data.registerReference || data.registerNumber) && (
+                    <div style={{ display: "flex", justifyContent: isThermal ? "flex-start" : "space-between", gap: "6px", marginTop: "3px" }}>
+                      <strong>Register:</strong>
+                      <span>{data.registerReference || `REG: ${data.registerNumber}`}</span>
+                    </div>
+                  )}
                 </div>
               </div>
 
-              {/* ITEM TABLE: Sr #, Item Name, Qty, Rate, Amount */}
+              {/* RETURNED ITEMS TABLE (Exchange Invoice only) */}
+              {isExchange && returnedItems.length > 0 && (
+                <div style={{ marginBottom: "10px" }}>
+                  <div
+                    style={{
+                      fontWeight: 700,
+                      fontSize: isThermal ? "11px" : "12px",
+                      textTransform: "uppercase",
+                      letterSpacing: "0.5px",
+                      marginBottom: "4px",
+                      color: "#111",
+                    }}
+                  >
+                    Returned Items
+                  </div>
+                  <table
+                    style={{
+                      width: "100%",
+                      borderCollapse: "collapse",
+                      fontSize: isThermal ? "10.5px" : "12px",
+                    }}
+                  >
+                    <thead>
+                      <tr style={{ backgroundColor: "#f8f9fa", borderTop: "1px solid #333", borderBottom: "1px solid #333" }}>
+                        {!isThermal && (
+                          <th style={{ border: "1px solid #333", padding: "4px 6px", textAlign: "left", width: "120px", whiteSpace: "nowrap" }}>
+                            Article Code
+                          </th>
+                        )}
+                        <th style={{ border: "1px solid #333", padding: "4px 6px", textAlign: "left" }}>
+                          Returned Item
+                        </th>
+                        <th style={{ border: "1px solid #333", padding: "4px 6px", textAlign: "right", width: isThermal ? "34px" : "46px", whiteSpace: "nowrap" }}>
+                          Qty
+                        </th>
+                        {!isThermal && (
+                          <th style={{ border: "1px solid #333", padding: "4px 6px", textAlign: "right", width: "86px", whiteSpace: "nowrap" }}>
+                            Net Rate
+                          </th>
+                        )}
+                        <th style={{ border: "1px solid #333", padding: "4px 6px", textAlign: "right", width: isThermal ? "68px" : "96px", whiteSpace: "nowrap" }}>
+                          Adjustment
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {returnedItems.map((ret: any, rIdx: number) => (
+                        <tr key={rIdx}>
+                          {!isThermal && (
+                            <td style={{ border: "1px solid #333", padding: "4px 6px", whiteSpace: "nowrap", fontWeight: 500 }}>
+                              {ret.articleCode || "—"}
+                            </td>
+                          )}
+                          <td style={{ border: "1px solid #333", padding: "4px 6px" }}>
+                            <span style={{ fontWeight: 600 }}>
+                              {isThermal && ret.articleCode ? `${ret.articleCode} - ${ret.name}` : ret.name}
+                            </span>
+                            {ret.isRestocked === false && (
+                              <span style={{ fontSize: "10px", color: "#b91c1c", marginLeft: "4px" }}>
+                                (Damaged)
+                              </span>
+                            )}
+                          </td>
+                          <td style={{ border: "1px solid #333", padding: "4px 6px", textAlign: "right" }}>
+                            {Number(ret.quantity || 0)}
+                          </td>
+                          {!isThermal && (
+                            <td style={{ border: "1px solid #333", padding: "4px 6px", textAlign: "right", whiteSpace: "nowrap" }}>
+                              {fmt(Number(ret.netUnitRate || 0))}
+                            </td>
+                          )}
+                          <td style={{ border: "1px solid #333", padding: "4px 6px", textAlign: "right", fontWeight: 600, whiteSpace: "nowrap" }}>
+                            -{fmt(Number(ret.adjustmentAmount || 0))}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              {/* ITEM TABLE: A4 7-column layout vs compact 80mm/58mm thermal layout */}
+              {isExchange && (
+                <div
+                  style={{
+                    fontWeight: 700,
+                    fontSize: isThermal ? "11px" : "12px",
+                    textTransform: "uppercase",
+                    letterSpacing: "0.5px",
+                    marginBottom: "4px",
+                    color: "#111",
+                  }}
+                >
+                  Replacement Items
+                </div>
+              )}
               <table
                 style={{
                   width: "100%",
@@ -389,24 +524,31 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
               >
                 <thead>
                   <tr style={{ backgroundColor: "#f2f2f2", borderTop: "1.5px solid #111", borderBottom: "1.5px solid #111" }}>
-                    <th style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "center", width: "42px" }}>
-                      Sr #
-                    </th>
+                    {!isThermal && (
+                      <th style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "center", width: "38px", whiteSpace: "nowrap" }}>
+                        Sr #
+                      </th>
+                    )}
+                    {!isThermal && (
+                      <th style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "left", width: "120px", whiteSpace: "nowrap" }}>
+                        Article Code
+                      </th>
+                    )}
                     <th style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "left" }}>
                       Item Name
                     </th>
-                    <th style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "right", width: "54px" }}>
+                    <th style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "right", width: isThermal ? "36px" : "46px", whiteSpace: "nowrap" }}>
                       Qty
                     </th>
-                    <th style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "right", width: "92px" }}>
+                    <th style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "right", width: isThermal ? "62px" : "82px", whiteSpace: "nowrap" }}>
                       Rate
                     </th>
-                    {items.some((it: any) => Number(it.discountAmount || 0) > 0) && (
-                      <th style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "right", width: "92px" }}>
+                    {!isThermal && (
+                      <th style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "right", width: "118px", whiteSpace: "nowrap" }}>
                         Item Disc / Pcs
                       </th>
                     )}
-                    <th style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "right", width: "105px" }}>
+                    <th style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "right", width: isThermal ? "68px" : "92px", whiteSpace: "nowrap" }}>
                       Amount
                     </th>
                   </tr>
@@ -418,17 +560,31 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
                     const lineDisc = Number(it.discountAmount || 0);
                     const amount = Number(it.totalPrice ?? Math.max(0, rate * qty - lineDisc));
                     const variantLabel = [it.color, it.size].filter(Boolean).join(" / ");
-                    const hasAnyItemDisc = items.some((x: any) => Number(x.discountAmount || 0) > 0);
+                    const perUnitDiscLabel = formatPerUnitDiscountDisplay(lineDisc, qty, fmt);
                     return (
                       <tr key={idx}>
-                        <td style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "center", verticalAlign: "top" }}>
-                          {idx + 1}
-                        </td>
+                        {!isThermal && (
+                          <td style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "center", verticalAlign: "top" }}>
+                            {idx + 1}
+                          </td>
+                        )}
+                        {!isThermal && (
+                          <td style={{ border: "1px solid #333", padding: "5px 6px", verticalAlign: "top", fontWeight: 500, whiteSpace: "nowrap" }}>
+                            {it.articleCode || "—"}
+                          </td>
+                        )}
                         <td style={{ border: "1px solid #333", padding: "5px 6px", verticalAlign: "top" }}>
-                          <div style={{ fontWeight: 600 }}>{it.name}</div>
+                          <div style={{ fontWeight: 600 }}>
+                            {isThermal && it.articleCode ? `${it.articleCode} - ${it.name}` : it.name}
+                          </div>
                           {variantLabel && (
-                            <div style={{ fontSize: "11px", color: "#444" }}>
+                            <div style={{ fontSize: "10.5px", color: "#444" }}>
                               Variant: {variantLabel}
+                            </div>
+                          )}
+                          {isThermal && lineDisc > 0 && (
+                            <div style={{ fontSize: "10.5px", color: "#b91c1c" }}>
+                              Disc: {perUnitDiscLabel}/pc (-{fmt(lineDisc)})
                             </div>
                           )}
                         </td>
@@ -438,12 +594,12 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
                         <td style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "right", verticalAlign: "top" }}>
                           {fmt(rate)}
                         </td>
-                        {hasAnyItemDisc && (
-                          <td style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "right", verticalAlign: "top" }}>
-                            {formatPerUnitDiscountDisplay(lineDisc, qty, fmt)}
+                        {!isThermal && (
+                          <td style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "right", verticalAlign: "top", whiteSpace: "nowrap" }}>
+                            {lineDisc > 0 ? perUnitDiscLabel : fmt(0)}
                           </td>
                         )}
-                        <td style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "right", fontWeight: 600, verticalAlign: "top" }}>
+                        <td style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "right", fontWeight: 600, verticalAlign: "top", whiteSpace: "nowrap" }}>
                           {fmt(amount)}
                         </td>
                       </tr>
@@ -489,20 +645,26 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
                       </div>
                     );
                   })}
-                  <div style={{ display: "flex", justifyContent: "space-between", marginTop: "4px", paddingTop: "4px", borderTop: "1px dashed #999" }}>
-                    <span>Paid Amount:</span>
-                    <strong>{fmt(paidAmount)}</strong>
-                  </div>
-                  {changeDue > 0 && dueAmount <= 0 && (
-                    <div style={{ display: "flex", justifyContent: "space-between", fontWeight: 700, marginTop: "4px" }}>
-                      <span>Change Returned:</span>
-                      <span>{fmt(changeDue)}</span>
+                  {displayAdvanceUsed > 0 && (
+                    <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "3px" }}>
+                      <span>Customer Advance Used:</span>
+                      <span>{fmt(displayAdvanceUsed)}</span>
                     </div>
                   )}
-                  {dueAmount > 0 && (
+                  <div style={{ display: "flex", justifyContent: "space-between", marginTop: "4px", paddingTop: "4px", borderTop: "1px dashed #999" }}>
+                    <span>Paid Amount:</span>
+                    <strong>{fmt(displayPaidAmount)}</strong>
+                  </div>
+                  {displayChangeDue > 0 && displayDueAmount <= 0 && (
+                    <div style={{ display: "flex", justifyContent: "space-between", fontWeight: 700, marginTop: "4px" }}>
+                      <span>Change Returned:</span>
+                      <span>{fmt(displayChangeDue)}</span>
+                    </div>
+                  )}
+                  {displayDueAmount > 0 && (
                     <div style={{ display: "flex", justifyContent: "space-between", fontWeight: 700, color: "#b91c1c", marginTop: "4px" }}>
                       <span>Balance Due:</span>
-                      <span>{fmt(dueAmount)}</span>
+                      <span>{fmt(displayDueAmount)}</span>
                     </div>
                   )}
                 </div>
@@ -519,9 +681,25 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
                     <tr>
                       <td style={{ border: "1px solid #333", padding: "5px 8px" }}>Gross Amount</td>
                       <td style={{ border: "1px solid #333", padding: "5px 8px", textAlign: "right", fontWeight: 600 }}>
-                        {fmt(subtotal)}
+                        {fmt(grossAmount)}
                       </td>
                     </tr>
+                    {itemDiscountTotal > 0 && (
+                      <>
+                        <tr>
+                          <td style={{ border: "1px solid #333", padding: "5px 8px" }}>Item Discounts</td>
+                          <td style={{ border: "1px solid #333", padding: "5px 8px", textAlign: "right", fontWeight: 600 }}>
+                            -{fmt(itemDiscountTotal)}
+                          </td>
+                        </tr>
+                        <tr>
+                          <td style={{ border: "1px solid #333", padding: "5px 8px" }}>Sub Total</td>
+                          <td style={{ border: "1px solid #333", padding: "5px 8px", textAlign: "right", fontWeight: 600 }}>
+                            {fmt(subtotal)}
+                          </td>
+                        </tr>
+                      </>
+                    )}
                     {discountAmount > 0 && (
                       <tr>
                         <td style={{ border: "1px solid #333", padding: "5px 8px" }}>
@@ -529,7 +707,7 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
                             ? (data as any)?.customerDiscountType === "FIXED"
                               ? `Customer Discount (Rs ${Number((data as any).customerDiscountPercent)})`
                               : `Customer Discount (${Number((data as any).customerDiscountPercent)}%)`
-                            : "Bill Adjustment / Discount"}
+                            : "Overall Discount"}
                         </td>
                         <td style={{ border: "1px solid #333", padding: "5px 8px", textAlign: "right", fontWeight: 600 }}>
                           -{fmt(discountAmount)}
@@ -539,7 +717,7 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
                     {taxAmount > 0 && (
                       <tr>
                         <td style={{ border: "1px solid #333", padding: "5px 8px" }}>
-                          Sales Tax{businessSettings?.tax?.rate ? ` (${businessSettings.tax.rate}%)` : ""}
+                          Sales Tax
                         </td>
                         <td style={{ border: "1px solid #333", padding: "5px 8px", textAlign: "right", fontWeight: 600 }}>
                           {fmt(taxAmount)}
@@ -562,14 +740,53 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
                         </td>
                       </tr>
                     )}
-                    <tr style={{ backgroundColor: "#f2f2f2" }}>
-                      <td style={{ border: "1.5px solid #111", padding: "6px 8px", fontWeight: 800, fontSize: isThermal ? "13px" : "14px" }}>
-                        Net Bill
-                      </td>
-                      <td style={{ border: "1.5px solid #111", padding: "6px 8px", textAlign: "right", fontWeight: 800, fontSize: isThermal ? "13px" : "14px" }}>
-                        {fmt(netBill)}
-                      </td>
-                    </tr>
+                    {isExchange ? (
+                      <>
+                        <tr>
+                          <td style={{ border: "1px solid #333", padding: "5px 8px", fontWeight: 700 }}>
+                            New Bill Total
+                          </td>
+                          <td style={{ border: "1px solid #333", padding: "5px 8px", textAlign: "right", fontWeight: 700 }}>
+                            {fmt(netBill)}
+                          </td>
+                        </tr>
+                        <tr>
+                          <td style={{ border: "1px solid #333", padding: "5px 8px", color: "#15803d", fontWeight: 600 }}>
+                            Previous Bill Adjustment
+                          </td>
+                          <td style={{ border: "1px solid #333", padding: "5px 8px", textAlign: "right", color: "#15803d", fontWeight: 700 }}>
+                            -{fmt(previousBillAdjustment)}
+                          </td>
+                        </tr>
+                        {creditReductionOnOrigSale > 0 && (
+                          <tr>
+                            <td style={{ border: "1px solid #333", padding: "5px 8px", fontSize: "11px" }}>
+                              Orig. Invoice Due Reduced
+                            </td>
+                            <td style={{ border: "1px solid #333", padding: "5px 8px", textAlign: "right", fontSize: "11px" }}>
+                              -{fmt(creditReductionOnOrigSale)}
+                            </td>
+                          </tr>
+                        )}
+                        <tr style={{ backgroundColor: "#f2f2f2" }}>
+                          <td style={{ border: "1.5px solid #111", padding: "6px 8px", fontWeight: 800, fontSize: isThermal ? "13px" : "14px" }}>
+                            Remaining Payable
+                          </td>
+                          <td style={{ border: "1.5px solid #111", padding: "6px 8px", textAlign: "right", fontWeight: 800, fontSize: isThermal ? "13px" : "14px" }}>
+                            {fmt(remainingPayable)}
+                          </td>
+                        </tr>
+                      </>
+                    ) : (
+                      <tr style={{ backgroundColor: "#f2f2f2" }}>
+                        <td style={{ border: "1.5px solid #111", padding: "6px 8px", fontWeight: 800, fontSize: isThermal ? "13px" : "14px" }}>
+                          Net Bill
+                        </td>
+                        <td style={{ border: "1.5px solid #111", padding: "6px 8px", textAlign: "right", fontWeight: 800, fontSize: isThermal ? "13px" : "14px" }}>
+                          {fmt(netBill)}
+                        </td>
+                      </tr>
+                    )}
                   </tbody>
                 </table>
               </div>

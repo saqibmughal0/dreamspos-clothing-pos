@@ -124,12 +124,47 @@ describe("DreamsPOS Frontend POS Store & Clothing Variants", () => {
     store.setShippingFee(5);
 
     const state = usePosStore.getState();
-    // Subtotal = (89 * 3) - 10 = 267 - 10 = 257
+    // Gross = 89 * 3 = 267; Line Discount = 10; Net Taxable Subtotal = 257
+    expect(state.getGrossSubtotal()).toBeCloseTo(267, 2);
+    expect(state.getTotalItemDiscount()).toBeCloseTo(10, 2);
     expect(state.getSubtotal()).toBeCloseTo(257, 2);
-    // Tax = (89 * 0.10) * 3 = 8.90 * 3 = 26.70
-    expect(state.getTotalTax()).toBeCloseTo(26.70, 2);
-    // Grand Total = 257 - 15 (order discount) + 26.70 (tax) + 5 (shipping) = 273.70
-    expect(state.getGrandTotal()).toBeCloseTo(273.70, 2);
+    // Product Tax (10% on discounted net line) = 257 * 0.10 = 25.70
+    expect(state.getAutoTax()).toBeCloseTo(25.70, 2);
+    expect(state.getTotalTax()).toBeCloseTo(25.70, 2);
+    // Grand Total = 257 - 15 (order discount) + 25.70 (tax) + 5 (shipping) = 272.70
+    expect(state.getGrandTotal()).toBeCloseTo(272.70, 2);
+  });
+
+  it("distinguishes product percentage tax from manual Sales Tax (Rs) after discounts", () => {
+    const store = usePosStore.getState();
+
+    store.addItem({
+      id: "prod-suit-01",
+      name: "Embroidered Suit",
+      sku: "EMT-01",
+      sellingPrice: 1000,
+      taxRate: 6,
+      taxType: "EXCLUSIVE",
+      stockQty: 20,
+    });
+
+    // Qty 2 => Gross 2000; Per-piece discount Rs 250 => Item Disc 500; Net = 1500
+    store.updateQuantity("prod-suit-01", 2);
+    store.updateUnitDiscount("prod-suit-01", 250);
+    // Order discount Rs 100; Manual Sales Tax Rs 40
+    store.setOrderDiscount(100);
+    store.setOrderTax(40);
+
+    const state = usePosStore.getState();
+    expect(state.getGrossSubtotal()).toBeCloseTo(2000, 2);
+    expect(state.getTotalItemDiscount()).toBeCloseTo(500, 2);
+    expect(state.getSubtotal()).toBeCloseTo(1500, 2);
+    // Product percentage tax = 6% of net line 1500 = 90
+    expect(state.getAutoTax()).toBeCloseTo(90, 2);
+    // Combined tax = 90 (product %) + 40 (manual Sales Tax Rs) = 130
+    expect(state.getTotalTax()).toBeCloseTo(130, 2);
+    // Grand Total = 1500 - 100 + 130 = 1530
+    expect(state.getGrandTotal()).toBeCloseTo(1530, 2);
   });
 
   it("should hold an active order and recall it accurately", () => {

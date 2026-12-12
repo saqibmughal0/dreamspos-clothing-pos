@@ -1,5 +1,15 @@
 import { Request, Response, NextFunction } from "express";
 import { reportsService } from "./reports.service";
+import { resolveAuthorizedStoreScope } from "../../utils/branchScope";
+
+function resolveAuthorizedReportStoreId(req: Request, rawStoreId?: unknown): string | undefined {
+  return resolveAuthorizedStoreScope(
+    req.user?.role,
+    req.user?.storeId,
+    typeof rawStoreId === "string" ? rawStoreId : undefined,
+    "You are not authorized to view reports for another store/branch."
+  );
+}
 
 export class ReportsController {
   async getSalesReport(req: Request, res: Response, next: NextFunction): Promise<void> {
@@ -10,7 +20,7 @@ export class ReportsController {
       const report = await reportsService.getSalesReport(companyId, {
         startDate: startDate as string | undefined,
         endDate: endDate as string | undefined,
-        storeId: storeId as string | undefined,
+        storeId: resolveAuthorizedReportStoreId(req, storeId),
         productId: productId as string | undefined,
         cashierId: cashierId as string | undefined,
         page: page ? parseInt(page as string, 10) : 1,
@@ -90,7 +100,7 @@ export class ReportsController {
       const report = await reportsService.getPurchasesReport(companyId, {
         startDate: startDate as string | undefined,
         endDate: endDate as string | undefined,
-        storeId: storeId as string | undefined,
+        storeId: resolveAuthorizedReportStoreId(req, storeId),
         productId: productId as string | undefined,
         supplierId: supplierId as string | undefined,
         page: page ? parseInt(page as string, 10) : 1,
@@ -141,7 +151,7 @@ export class ReportsController {
 
       const report = await reportsService.getAnnualReport(companyId, {
         year: year !== undefined && year !== "" ? Number(year) : undefined,
-        storeId: storeId as string | undefined,
+        storeId: resolveAuthorizedReportStoreId(req, storeId),
       });
 
       res.status(200).json({ success: true, data: report });

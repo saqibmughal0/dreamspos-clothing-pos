@@ -67,6 +67,7 @@ const Users = () => {
 
   const [searchText, setSearchText] = useState("");
   const [statusFilter, setStatusFilter] = useState(STATUS_FILTER_OPTIONS[0]);
+  const [stores, setStores] = useState([]);
 
   // Add User modal state
   const [showAddModal, setShowAddModal] = useState(false);
@@ -75,6 +76,8 @@ const Users = () => {
     phone: "",
     email: "",
     role: null,
+    storeId: "",
+    registerId: "",
     password: "",
     confirmPassword: "",
     description: "",
@@ -95,6 +98,8 @@ const Users = () => {
     name: "",
     phone: "",
     role: null,
+    storeId: "",
+    registerId: "",
     isActive: true,
     description: "",
   });
@@ -150,12 +155,32 @@ const Users = () => {
     fetchUsers();
   }, [fetchUsers]);
 
+  useEffect(() => {
+    apiClient
+      .get("/catalog/stores")
+      .then((res) => {
+        if (res.data?.success && Array.isArray(res.data.data?.items)) {
+          setStores(res.data.data.items.filter((s) => s.isActive !== false));
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  const getRegistersForStore = (storeId) => {
+    const st = stores.find((s) => s.id === storeId);
+    return Array.isArray(st?.registers) ? st.registers : [];
+  };
+
   const handleOpenAddModal = () => {
+    const defaultStore = stores[0] || null;
+    const defaultRegs = defaultStore ? getRegistersForStore(defaultStore.id) : [];
     setAddForm({
       name: "",
       phone: "",
       email: "",
       role: null,
+      storeId: defaultStore?.id || "",
+      registerId: defaultRegs.length === 1 ? defaultRegs[0].id : "",
       password: "",
       confirmPassword: "",
       description: "",
@@ -236,6 +261,8 @@ const Users = () => {
       fd.append("phone", addForm.phone.trim());
       fd.append("email", addForm.email.trim().toLowerCase());
       fd.append("role", addForm.role.value);
+      if (addForm.storeId) fd.append("storeId", addForm.storeId);
+      if (addForm.registerId) fd.append("registerId", addForm.registerId);
       fd.append("password", addForm.password);
       fd.append("description", addForm.description.trim());
 
@@ -258,6 +285,9 @@ const Users = () => {
 
   const handleOpenEditModal = (record) => {
     setEditUser(record);
+    const storeRegs = record.storeId ? getRegistersForStore(record.storeId) : [];
+    const autoRegId =
+      record.registerId || (storeRegs.length === 1 ? storeRegs[0].id : "");
     setEditForm({
       name: record.name || "",
       phone: record.phone || "",
@@ -266,6 +296,8 @@ const Users = () => {
           value: record.role,
           label: formatRoleLabel(record.role),
         },
+      storeId: record.storeId || "",
+      registerId: autoRegId,
       isActive: Boolean(record.isActive),
       description: record.description || "",
     });
@@ -302,6 +334,8 @@ const Users = () => {
       fd.append("name", editForm.name.trim());
       fd.append("phone", editForm.phone.trim());
       fd.append("description", editForm.description.trim());
+      fd.append("storeId", editForm.storeId || "");
+      fd.append("registerId", editForm.registerId || "");
       if (!editUser.isPrimarySuperAdmin && editUser.role !== "SUPER_ADMIN") {
         if (editForm.role?.value) fd.append("role", editForm.role.value);
         fd.append("isActive", String(editForm.isActive));
@@ -385,6 +419,19 @@ const Users = () => {
         </span>
       ),
       sorter: (a, b) => (a.role || "").localeCompare(b.role || ""),
+    },
+    {
+      title: "Branch / Register",
+      dataIndex: "storeName",
+      render: (_text, record) => (
+        <div>
+          <span className="fw-medium text-dark fs-13">
+            {record.storeName || "—"}
+            {record.registerReference ? ` — ${record.registerReference}` : ""}
+          </span>
+        </div>
+      ),
+      sorter: (a, b) => (a.storeName || "").localeCompare(b.storeName || ""),
     },
     {
       title: "Created On",
@@ -668,6 +715,54 @@ const Users = () => {
 
                     <div className="col-md-6">
                       <label className="form-label fw-medium">
+                        Assigned Store / Branch <span className="text-danger">*</span>
+                      </label>
+                      <select
+                        className="form-select"
+                        value={addForm.storeId}
+                        onChange={(e) => {
+                          const nextStoreId = e.target.value;
+                          const regs = getRegistersForStore(nextStoreId);
+                          setAddForm({
+                            ...addForm,
+                            storeId: nextStoreId,
+                            registerId: regs.length === 1 ? regs[0].id : "",
+                          });
+                        }}
+                      >
+                        <option value="">Select Store / Branch</option>
+                        {stores.map((st) => (
+                          <option key={st.id} value={st.id}>
+                            {st.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="col-md-6">
+                      <label className="form-label fw-medium">Assigned Cash Register</label>
+                      <select
+                        className="form-select"
+                        value={addForm.registerId}
+                        onChange={(e) => setAddForm({ ...addForm, registerId: e.target.value })}
+                        disabled={!addForm.storeId}
+                      >
+                        <option value="">Auto-select branch register</option>
+                        {getRegistersForStore(addForm.storeId).map((reg) => (
+                          <option key={reg.id} value={reg.id}>
+                            {reg.name} ({reg.terminalId})
+                          </option>
+                        ))}
+                      </select>
+                      {addForm.storeId && getRegistersForStore(addForm.storeId).length === 0 && (
+                        <small className="text-warning d-block mt-1">
+                          No active cash register configured for this branch yet. Configure one in Settings → App Settings → POS.
+                        </small>
+                      )}
+                    </div>
+
+                    <div className="col-md-6">
+                      <label className="form-label fw-medium">
                         Password <span className="text-danger">*</span>
                       </label>
                       <div className="input-group">
@@ -798,6 +893,13 @@ const Users = () => {
                       <td>{viewUser.phone || "—"}</td>
                     </tr>
                     <tr>
+                      <th>Branch / Store</th>
+                      <td>
+                        {viewUser.storeName || "—"}
+                        {viewUser.registerReference ? ` (${viewUser.registerReference})` : ""}
+                      </td>
+                    </tr>
+                    <tr>
                       <th>Status</th>
                       <td>{viewUser.status}</td>
                     </tr>
@@ -918,6 +1020,52 @@ const Users = () => {
                         <option value="active">Active</option>
                         <option value="inactive">Inactive</option>
                       </select>
+                    </div>
+
+                    <div className="col-md-6">
+                      <label className="form-label fw-medium">Assigned Store / Branch</label>
+                      <select
+                        className="form-select"
+                        value={editForm.storeId}
+                        onChange={(e) => {
+                          const nextStoreId = e.target.value;
+                          const regs = getRegistersForStore(nextStoreId);
+                          setEditForm({
+                            ...editForm,
+                            storeId: nextStoreId,
+                            registerId: regs.length === 1 ? regs[0].id : "",
+                          });
+                        }}
+                      >
+                        <option value="">Unassigned</option>
+                        {stores.map((st) => (
+                          <option key={st.id} value={st.id}>
+                            {st.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="col-md-6">
+                      <label className="form-label fw-medium">Assigned Cash Register</label>
+                      <select
+                        className="form-select"
+                        value={editForm.registerId}
+                        onChange={(e) => setEditForm({ ...editForm, registerId: e.target.value })}
+                        disabled={!editForm.storeId}
+                      >
+                        <option value="">Auto-select branch register</option>
+                        {getRegistersForStore(editForm.storeId).map((reg) => (
+                          <option key={reg.id} value={reg.id}>
+                            {reg.name} ({reg.terminalId})
+                          </option>
+                        ))}
+                      </select>
+                      {editForm.storeId && getRegistersForStore(editForm.storeId).length === 0 && (
+                        <small className="text-warning d-block mt-1">
+                          No active cash register configured for this branch yet. Configure one in Settings → App Settings → POS.
+                        </small>
+                      )}
                     </div>
 
                     <div className="col-12">

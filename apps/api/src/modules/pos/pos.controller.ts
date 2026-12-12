@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from "express";
 import { posService } from "./pos.service";
-import { BadRequestError } from "../../utils/errors";
+import { BadRequestError, ForbiddenError } from "../../utils/errors";
+import { isMultiBranchRole, resolveAuthorizedStoreScope } from "../../utils/branchScope";
 
 function parseNonNegativeNumber(raw: any, fieldLabel: string): number {
   if (raw === undefined || raw === null || raw === "") {
@@ -29,7 +30,10 @@ export class PosController {
   async getReceiptData(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const saleId = String(req.params.saleId);
-      const receipt = await posService.getReceiptData(saleId, req.user!.companyId);
+      const receipt = await posService.getReceiptData(saleId, req.user!.companyId, {
+        role: req.user!.role,
+        userStoreId: req.user!.storeId || null,
+      });
       if (!receipt) {
         res.status(404).json({ success: false, message: "Receipt not found" });
         return;
@@ -61,14 +65,40 @@ export class PosController {
     }
   }
 
+  async getRegisterContext(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const data = await posService.getRegisterContext({
+        companyId: req.user!.companyId,
+        userId: req.user!.id,
+        role: req.user!.role,
+        userStoreId: req.user!.storeId || null,
+      });
+      res.status(200).json({ success: true, data });
+    } catch (err) {
+      next(err);
+    }
+  }
+
   async openRegister(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const companyId = req.user!.companyId;
       const userId = req.user!.id;
-      const storeId = req.user!.storeId || req.body.storeId || null;
+      const userStoreId = req.user!.storeId || null;
+      const requestedStoreId =
+        typeof req.body.storeId === "string" && req.body.storeId.trim()
+          ? req.body.storeId.trim()
+          : null;
+      const requestedRegisterId =
+        typeof req.body.registerId === "string" && req.body.registerId.trim()
+          ? req.body.registerId.trim()
+          : null;
       const openingFloat = parseNonNegativeNumber(req.body.openingFloat, "Opening cash amount");
 
-      const session = await posService.openRegister(companyId, storeId, userId, openingFloat);
+      const session = await posService.openRegister(companyId, userStoreId, userId, openingFloat, {
+        role: req.user!.role,
+        requestedStoreId,
+        requestedRegisterId,
+      });
       res.status(201).json({ success: true, data: session, message: "Cash register shift opened successfully." });
     } catch (err) {
       next(err);
@@ -136,10 +166,16 @@ export class PosController {
     try {
       const companyId = req.user!.companyId;
       const { startDate, endDate, storeId, cashierId, registerId } = req.query as Record<string, string | undefined>;
+      const effectiveStoreId = resolveAuthorizedStoreScope(
+        req.user!.role,
+        req.user!.storeId,
+        storeId,
+        "You are not authorized to view register history for another branch."
+      );
       const data = await posService.getRegisterOverview(companyId, {
         startDate,
         endDate,
-        storeId,
+        storeId: effectiveStoreId,
         cashierId,
         registerId,
       });

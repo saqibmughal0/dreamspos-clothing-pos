@@ -58,6 +58,11 @@ model Company {
   customerPayments          CustomerPayment[]
   customerPaymentAllocations CustomerPaymentAllocation[]
   customerLedgerEntries     CustomerLedgerEntry[]
+  stockTransferReceipts     StockTransferReceipt[]
+  stockCounts               StockCount[]
+  damagedStocks             DamagedStock[]
+  appNotifications          AppNotification[]
+  salesOrders               SalesOrder[]
 
   @@map("companies")
 }
@@ -79,6 +84,7 @@ model Store {
   salesReturns          SalesReturn[]
   customerPayments      CustomerPayment[]
   customerLedgerEntries CustomerLedgerEntry[]
+  salesOrders           SalesOrder[]
 
   @@map("stores")
 }
@@ -101,6 +107,10 @@ model Warehouse {
   stockAdjustments StockAdjustment[]
   transfersFrom    StockTransfer[]   @relation("TransfersFrom")
   transfersTo      StockTransfer[]   @relation("TransfersTo")
+  transferReceipts StockTransferReceipt[]
+  stockCounts      StockCount[]
+  damagedStocks    DamagedStock[]
+  salesOrders      SalesOrder[]
 
   @@map("warehouses")
 }
@@ -283,6 +293,10 @@ model Product {
   purchaseReturnItems  PurchaseReturnItem[]
   stockAdjustmentItems StockAdjustmentItem[]
   stockTransferItems   StockTransferItem[]
+  transferReceiptItems StockTransferReceiptItem[]
+  stockCountItems      StockCountItem[]
+  damagedStocks        DamagedStock[]
+  salesOrderItems      SalesOrderItem[]
 
   @@map("products")
 }
@@ -315,9 +329,10 @@ model ProductVariant {
 model StockBalance {
   id          String   @id @default(uuid())
   productId   String   @map("product_id")
-  warehouseId String   @map("warehouse_id")
-  quantity    Decimal  @default(0.0000) @db.Decimal(14, 4)
-  updatedAt   DateTime @updatedAt @map("updated_at")
+  warehouseId      String   @map("warehouse_id")
+  quantity         Decimal  @default(0.0000) @db.Decimal(14, 4)
+  reservedQuantity Decimal  @default(0.0000) @map("reserved_quantity") @db.Decimal(14, 4)
+  updatedAt        DateTime @updatedAt @map("updated_at")
 
   product     Product   @relation(fields: [productId], references: [id], onDelete: Cascade)
   warehouse   Warehouse @relation(fields: [warehouseId], references: [id], onDelete: Cascade)
@@ -330,9 +345,13 @@ model StockMovement {
   id            String   @id @default(uuid())
   productId     String   @map("product_id")
   warehouseId   String   @map("warehouse_id")
-  type          String
-  quantity      Decimal  @db.Decimal(14, 4)
-  referenceType String?  @map("reference_type")
+  type              String
+  quantity          Decimal  @db.Decimal(14, 4)
+  previousQuantity  Decimal? @map("previous_quantity") @db.Decimal(14, 4)
+  resultingQuantity Decimal? @map("resulting_quantity") @db.Decimal(14, 4)
+  stockBucket       String?  @map("stock_bucket")
+  performedById     String?  @map("performed_by_id")
+  referenceType     String?  @map("reference_type")
   referenceId   String?  @map("reference_id")
   notes         String?  @db.Text
   createdAt     DateTime @default(now()) @map("created_at")
@@ -386,32 +405,253 @@ model StockTransfer {
   toWarehouseId   String   @map("to_warehouse_id")
   transferNumber  String   @unique @map("transfer_number")
   status          String   @default("COMPLETED")
-  shippingCharge  Decimal  @default(0.0000) @map("shipping_charge") @db.Decimal(14, 4)
-  notes           String?  @db.Text
-  createdAt       DateTime @default(now()) @map("created_at")
+  shippingCharge    Decimal   @default(0.0000) @map("shipping_charge") @db.Decimal(14, 4)
+  notes             String?   @db.Text
+  dispatchedAt      DateTime? @map("dispatched_at")
+  dispatchedById    String?   @map("dispatched_by_id")
+  expectedArrivalAt DateTime? @map("expected_arrival_at")
+  completedAt       DateTime? @map("completed_at")
+  createdAt         DateTime  @default(now()) @map("created_at")
 
-  company         Company             @relation(fields: [companyId], references: [id])
-  fromWarehouse   Warehouse           @relation("TransfersFrom", fields: [fromWarehouseId], references: [id])
-  toWarehouse     Warehouse           @relation("TransfersTo", fields: [toWarehouseId], references: [id])
+  company         Company                @relation(fields: [companyId], references: [id])
+  fromWarehouse   Warehouse              @relation("TransfersFrom", fields: [fromWarehouseId], references: [id])
+  toWarehouse     Warehouse              @relation("TransfersTo", fields: [toWarehouseId], references: [id])
   items           StockTransferItem[]
+  receipts        StockTransferReceipt[]
 
   @@map("stock_transfers")
 }
 
 model StockTransferItem {
   id         String  @id @default(uuid())
-  transferId String  @map("transfer_id")
+  transferId          String  @map("transfer_id")
+  dispatchedQty       Decimal @default(0.0000) @map("dispatched_qty") @db.Decimal(14, 4)
+  receivedSellableQty Decimal @default(0.0000) @map("received_sellable_qty") @db.Decimal(14, 4)
+  receivedDamagedQty  Decimal @default(0.0000) @map("received_damaged_qty") @db.Decimal(14, 4)
+  missingResolvedQty  Decimal @default(0.0000) @map("missing_resolved_qty") @db.Decimal(14, 4)
   productId  String  @map("product_id")
   variantId  String? @map("variant_id")
   quantity   Decimal @db.Decimal(14, 4)
   unitCost   Decimal @default(0.0000) @map("unit_cost") @db.Decimal(14, 4)
   subtotal   Decimal @default(0.0000) @db.Decimal(14, 4)
 
-  transfer   StockTransfer   @relation(fields: [transferId], references: [id], onDelete: Cascade)
-  product    Product         @relation(fields: [productId], references: [id])
-  variant    ProductVariant? @relation(fields: [variantId], references: [id])
+  transfer     StockTransfer              @relation(fields: [transferId], references: [id], onDelete: Cascade)
+  product      Product                    @relation(fields: [productId], references: [id])
+  variant      ProductVariant?            @relation(fields: [variantId], references: [id])
+  receiptItems StockTransferReceiptItem[]
 
   @@map("stock_transfer_items")
+}
+
+model StockTransferReceipt {
+  id                    String    @id @default(uuid())
+  companyId             String    @map("company_id")
+  transferId            String    @map("transfer_id")
+  warehouseId           String    @map("warehouse_id")
+  receiptNumber         String    @unique @map("receipt_number")
+  receivedById          String?   @map("received_by_id")
+  notes                 String?   @db.Text
+  hasDiscrepancy        Boolean   @default(false) @map("has_discrepancy")
+  discrepancyStatus     String    @default("NONE") @map("discrepancy_status")
+  discrepancyResolution String?   @map("discrepancy_resolution") @db.Text
+  resolvedById          String?   @map("resolved_by_id")
+  resolvedAt            DateTime? @map("resolved_at")
+  createdAt             DateTime  @default(now()) @map("created_at")
+
+  company   Company                    @relation(fields: [companyId], references: [id])
+  transfer  StockTransfer              @relation(fields: [transferId], references: [id], onDelete: Cascade)
+  warehouse Warehouse                  @relation(fields: [warehouseId], references: [id])
+  items     StockTransferReceiptItem[]
+
+  @@map("stock_transfer_receipts")
+}
+
+model StockTransferReceiptItem {
+  id                  String  @id @default(uuid())
+  receiptId           String  @map("receipt_id")
+  transferItemId      String  @map("transfer_item_id")
+  productId           String  @map("product_id")
+  actualReceivedQty   Decimal @db.Decimal(14, 4) @map("actual_received_qty")
+  damagedQty          Decimal @default(0.0000) @db.Decimal(14, 4) @map("damaged_qty")
+  acceptedSellableQty Decimal @db.Decimal(14, 4) @map("accepted_sellable_qty")
+  missingQty          Decimal @default(0.0000) @db.Decimal(14, 4) @map("missing_qty")
+  remarks             String? @db.Text
+
+  receipt      StockTransferReceipt @relation(fields: [receiptId], references: [id], onDelete: Cascade)
+  transferItem StockTransferItem    @relation(fields: [transferItemId], references: [id], onDelete: Cascade)
+  product      Product              @relation(fields: [productId], references: [id])
+
+  @@map("stock_transfer_receipt_items")
+}
+
+model StockCount {
+  id                 String    @id @default(uuid())
+  companyId          String    @map("company_id")
+  warehouseId        String    @map("warehouse_id")
+  auditNumber        String    @unique @map("audit_number")
+  countType          String    @default("FULL") @map("count_type")
+  status             String    @default("DRAFT")
+  countedById        String?   @map("counted_by_id")
+  approvedById       String?   @map("approved_by_id")
+  linkedTransferId   String?   @map("linked_transfer_id")
+  linkedAdjustmentId String?   @map("linked_adjustment_id")
+  baselineAt         DateTime  @default(now()) @map("baseline_at")
+  notes              String?   @db.Text
+  approvedAt         DateTime? @map("approved_at")
+  createdAt          DateTime  @default(now()) @map("created_at")
+  updatedAt          DateTime  @updatedAt @map("updated_at")
+
+  company   Company          @relation(fields: [companyId], references: [id])
+  warehouse Warehouse        @relation(fields: [warehouseId], references: [id])
+  items     StockCountItem[]
+
+  @@map("stock_counts")
+}
+
+model StockCountItem {
+  id           String  @id @default(uuid())
+  stockCountId String  @map("stock_count_id")
+  productId    String  @map("product_id")
+  systemQty    Decimal @db.Decimal(14, 4) @map("system_qty")
+  physicalQty  Decimal @db.Decimal(14, 4) @map("physical_qty")
+  shortageQty  Decimal @default(0.0000) @db.Decimal(14, 4) @map("shortage_qty")
+  excessQty    Decimal @default(0.0000) @db.Decimal(14, 4) @map("excess_qty")
+  variance     Decimal @default(0.0000) @db.Decimal(14, 4)
+  remarks      String? @db.Text
+
+  stockCount StockCount @relation(fields: [stockCountId], references: [id], onDelete: Cascade)
+  product    Product    @relation(fields: [productId], references: [id])
+
+  @@map("stock_count_items")
+}
+
+model DamagedStock {
+  id               String    @id @default(uuid())
+  companyId        String    @map("company_id")
+  warehouseId      String    @map("warehouse_id")
+  productId        String    @map("product_id")
+  damageNumber     String    @unique @map("damage_number")
+  quantity         Decimal   @db.Decimal(14, 4)
+  remainingQty     Decimal   @db.Decimal(14, 4) @map("remaining_qty")
+  source           String    @default("WAREHOUSE")
+  reason           String
+  description      String?   @db.Text
+  imageUrl         String?   @map("image_url")
+  linkedTransferId String?   @map("linked_transfer_id")
+  linkedReturnId   String?   @map("linked_return_id")
+  reportedById     String?   @map("reported_by_id")
+  proposedAction   String    @default("HOLD_FOR_INSPECTION") @map("proposed_action")
+  approvalStatus   String    @default("PENDING") @map("approval_status")
+  resolutionStatus String    @default("OPEN") @map("resolution_status")
+  resolvedById     String?   @map("resolved_by_id")
+  resolvedAt       DateTime? @map("resolved_at")
+  createdAt        DateTime  @default(now()) @map("created_at")
+  updatedAt        DateTime  @updatedAt @map("updated_at")
+
+  company   Company   @relation(fields: [companyId], references: [id])
+  warehouse Warehouse @relation(fields: [warehouseId], references: [id])
+  product   Product   @relation(fields: [productId], references: [id])
+
+  @@map("damaged_stocks")
+}
+
+model AppNotification {
+  id               String    @id @default(uuid())
+  companyId        String    @map("company_id")
+  userId           String?   @map("user_id")
+  storeId          String?   @map("store_id")
+  warehouseId      String?   @map("warehouse_id")
+  eventType        String    @map("event_type")
+  title            String
+  message          String    @db.Text
+  referenceType    String?   @map("reference_type")
+  referenceId      String?   @map("reference_id")
+  transferNumber   String?   @map("transfer_number")
+  actionUrl        String?   @map("action_url")
+  metadata         String?   @db.Text
+  isRead           Boolean   @default(false) @map("is_read")
+  readAt           DateTime? @map("read_at")
+  deliveryChannels String?   @map("delivery_channels") @db.Text
+  createdAt        DateTime  @default(now()) @map("created_at")
+
+  company Company @relation(fields: [companyId], references: [id])
+
+  @@index([companyId, userId, isRead])
+  @@map("app_notifications")
+}
+
+model SalesOrder {
+  id                   String    @id @default(uuid())
+  companyId            String    @map("company_id")
+  storeId              String    @map("store_id")
+  warehouseId          String    @map("warehouse_id")
+  customerId           String?   @map("customer_id")
+  salespersonId        String?   @map("salesperson_id")
+  orderNumber          String    @unique @map("order_number")
+  status               String    @default("DRAFT")
+  orderDate            DateTime  @default(now()) @map("order_date")
+  expectedDeliveryDate DateTime? @map("expected_delivery_date")
+  deliveryAddress      String?   @map("delivery_address") @db.Text
+  customerReference    String?   @map("customer_reference")
+  notes                String?   @db.Text
+  grossAmount          Decimal   @default(0.0000) @map("gross_amount") @db.Decimal(14, 4)
+  itemDiscountTotal    Decimal   @default(0.0000) @map("item_discount_total") @db.Decimal(14, 4)
+  subtotal             Decimal   @default(0.0000) @db.Decimal(14, 4)
+  discountAmount       Decimal   @default(0.0000) @map("discount_amount") @db.Decimal(14, 4)
+  taxAmount            Decimal   @default(0.0000) @map("tax_amount") @db.Decimal(14, 4)
+  totalAmount          Decimal   @default(0.0000) @map("total_amount") @db.Decimal(14, 4)
+  advanceReceived      Decimal   @default(0.0000) @map("advance_received") @db.Decimal(14, 4)
+  advanceApplied       Decimal   @default(0.0000) @map("advance_applied") @db.Decimal(14, 4)
+  invoicedAmount       Decimal   @default(0.0000) @map("invoiced_amount") @db.Decimal(14, 4)
+  confirmedAt          DateTime? @map("confirmed_at")
+  cancelledAt          DateTime? @map("cancelled_at")
+  cancelReason         String?   @map("cancel_reason") @db.Text
+  createdAt            DateTime  @default(now()) @map("created_at")
+  updatedAt            DateTime  @updatedAt @map("updated_at")
+
+  company      Company                 @relation(fields: [companyId], references: [id])
+  store        Store                   @relation(fields: [storeId], references: [id])
+  warehouse    Warehouse               @relation(fields: [warehouseId], references: [id])
+  customer     Customer?               @relation(fields: [customerId], references: [id])
+  items        SalesOrderItem[]
+  fulfillments SalesOrderFulfillment[]
+
+  @@map("sales_orders")
+}
+
+model SalesOrderItem {
+  id              String  @id @default(uuid())
+  salesOrderId    String  @map("sales_order_id")
+  productId       String  @map("product_id")
+  orderedQty      Decimal @map("ordered_qty") @db.Decimal(14, 4)
+  reservedQty     Decimal @default(0.0000) @map("reserved_qty") @db.Decimal(14, 4)
+  fulfilledQty    Decimal @default(0.0000) @map("fulfilled_qty") @db.Decimal(14, 4)
+  unitPrice       Decimal @map("unit_price") @db.Decimal(14, 4)
+  perUnitDiscount Decimal @default(0.0000) @map("per_unit_discount") @db.Decimal(14, 4)
+  discountAmount  Decimal @default(0.0000) @map("discount_amount") @db.Decimal(14, 4)
+  taxAmount       Decimal @default(0.0000) @map("tax_amount") @db.Decimal(14, 4)
+  lineTotal       Decimal @map("line_total") @db.Decimal(14, 4)
+
+  salesOrder SalesOrder @relation(fields: [salesOrderId], references: [id], onDelete: Cascade)
+  product    Product    @relation(fields: [productId], references: [id])
+
+  @@map("sales_order_items")
+}
+
+model SalesOrderFulfillment {
+  id             String   @id @default(uuid())
+  companyId      String   @map("company_id")
+  salesOrderId   String   @map("sales_order_id")
+  saleId         String   @map("sale_id")
+  idempotencyKey String?  @unique @map("idempotency_key")
+  fulfilledById  String?  @map("fulfilled_by_id")
+  advanceUsed    Decimal  @default(0.0000) @map("advance_used") @db.Decimal(14, 4)
+  notes          String?  @db.Text
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  salesOrder SalesOrder @relation(fields: [salesOrderId], references: [id], onDelete: Cascade)
+
+  @@map("sales_order_fulfillments")
 }
 
 model Customer {
@@ -445,6 +685,7 @@ model Customer {
   sales            Sale[]
   customerPayments CustomerPayment[]
   ledgerEntries    CustomerLedgerEntry[]
+  salesOrders      SalesOrder[]
 
   @@map("customers")
 }
@@ -1194,8 +1435,9 @@ model Biller {
 model CustomerPayment {
   id               String    @id @default(uuid())
   companyId        String    @map("company_id")
-  storeId          String?   @map("store_id")
-  customerId       String    @map("customer_id")
+  storeId           String?   @map("store_id")
+  registerSessionId String?   @map("register_session_id")
+  customerId        String    @map("customer_id")
   receivedById     String    @map("received_by_id")
   receiptNumber    String    @unique @map("receipt_number")
   idempotencyKey   String?   @map("idempotency_key")

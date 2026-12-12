@@ -64,6 +64,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     cart,
     customer,
     orderDiscount,
+    orderTax,
     appliedCoupon,
     shippingFee,
     getGrandTotal,
@@ -77,6 +78,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     setLastCompletedSale,
   } = usePosStore();
   const grandTotal = getGrandTotal();
+  const totalTax = getTotalTax();
   const effectiveOrderDiscount = getEffectiveOrderDiscount();
   const activeCustomerDiscountType = getCustomerDiscountType();
   const activeCustomerDiscountPct = getCustomerDiscountPercent();
@@ -240,6 +242,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
           taxAmount: i.taxAmount,
         })),
         orderDiscount: appliedCoupon || activeCustomerDiscountPct > 0 ? 0 : orderDiscount,
+        orderTax: Number(orderTax || 0) > 0 ? Number(orderTax) : 0,
         couponCode: appliedCoupon?.code || null,
         shippingFee,
         payments,
@@ -265,7 +268,17 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
             (activeCustomerDiscountPct > 0 ? activeCustomerDiscountPct : null),
           shippingFee: res.data.data?.shippingFee ?? shippingFee,
           totalAmount: res.data.data?.totalAmount ?? grandTotal,
-          items: Array.isArray(res.data.data?.items) && res.data.data.items.length > 0 ? res.data.data.items : cart,
+          items:
+            Array.isArray(res.data.data?.items) && res.data.data.items.length > 0
+              ? res.data.data.items.map((returnedItem: any, idx: number) => ({
+                  ...returnedItem,
+                  articleCode:
+                    returnedItem?.articleCode ||
+                    returnedItem?.product?.articleCode ||
+                    cart[idx]?.articleCode ||
+                    null,
+                }))
+              : cart,
           payments,
           changeDue: res.data.data?.changeDue ?? changeDue,
           customerName: res.data.data?.customerName || customer?.name || "Walk-in Customer",
@@ -316,7 +329,12 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                         ? activeCustomerDiscountType === "FIXED"
                           ? `Customer Discount (Rs ${activeCustomerDiscountPct}): -${fmt(effectiveOrderDiscount)}`
                           : `Customer Discount (${activeCustomerDiscountPct}%): -${fmt(effectiveOrderDiscount)}`
-                        : `Discount: -${fmt(effectiveOrderDiscount)}`}
+                        : `Overall Discount: -${fmt(effectiveOrderDiscount)}`}
+                  </div>
+                )}
+                {totalTax > 0 && (
+                  <div className="small text-muted mt-1">
+                    Sales Tax: {fmt(totalTax)}
                   </div>
                 )}
               </div>

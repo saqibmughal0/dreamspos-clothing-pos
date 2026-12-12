@@ -69,6 +69,8 @@ describe("Phase A — No Fake / Demo Data Fallbacks Verification", () => {
 
   it("4. InventoryService.getValuation returns empty items and zero totals when no stock exists", async () => {
     vi.spyOn(prisma.product, "findMany").mockResolvedValue([]);
+    vi.spyOn(prisma.stockTransfer, "findMany").mockResolvedValue([] as any);
+    vi.spyOn(prisma.damagedStock, "findMany").mockResolvedValue([] as any);
 
     const valuation = await inventoryService.getValuation(mockCompanyId);
 

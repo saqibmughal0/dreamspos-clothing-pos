@@ -1,6 +1,7 @@
 import { prisma } from "@dreamspos/database";
 import { StockAdjustmentCreateInput, StockTransferCreateInput } from "@dreamspos/shared";
 import { AppError } from "../../utils/errors";
+import { deductAvailableSellableStockTx } from "../../utils/branchScope";
 
 export class InventoryService {
   /**
@@ -59,15 +60,8 @@ export class InventoryService {
 
         const currentBalanceQty = balance ? Number(balance.quantity) : 0;
 
-        // If subtracting, strictly prevent negative stock
+        // If subtracting, strictly prevent negative or reserved stock infringement
         if (item.type === "SUBTRACT") {
-          if (currentBalanceQty < item.quantity) {
-            throw new AppError(
-              400,
-              `Insufficient stock for "${product.name}". Available warehouse stock is ${currentBalanceQty}, requested adjustment is -${item.quantity}. Negative stock is disallowed.`
-            );
-          }
-
           if (item.variantId) {
             const variant = await tx.productVariant.findFirst({
               where: { id: item.variantId, productId: item.productId }
@@ -87,16 +81,19 @@ export class InventoryService {
             });
           }
 
-          // Deduct warehouse stock
-          await tx.stockBalance.update({
-            where: {
-              productId_warehouseId: {
-                productId: item.productId,
-                warehouseId: input.warehouseId
-              }
-            },
-            data: { quantity: { decrement: item.quantity } }
-          });
+          // Deduct available warehouse sellable stock (physical - reserved)
+          const balRes = await deductAvailableSellableStockTx(
+            tx,
+            item.productId,
+            input.warehouseId,
+            item.quantity
+          );
+          if (!balRes.deducted) {
+            throw new AppError(
+              400,
+              `Insufficient stock for "${product.name}". Available sellable stock is ${balRes.availableQty} (Physical: ${balRes.physicalQty}, Reserved for Orders: ${balRes.reservedQty}), requested adjustment is -${item.quantity}. Negative or reserved stock infringement is disallowed.`
+            );
+          }
 
           // Log movement
           await tx.stockMovement.create({
@@ -271,12 +268,6 @@ export class InventoryService {
             }
           });
           const currentBalanceQty = balance ? Number(balance.quantity) : 0;
-          if (currentBalanceQty < qty) {
-            throw new AppError(
-              409,
-              `Cannot reverse "${original.adjustmentNumber}" because reversing +${qty} for "${item.product.name}" would result in negative warehouse stock (available: ${currentBalanceQty}).`
-            );
-          }
 
           if (item.variantId) {
             const variant = await tx.productVariant.findUnique({ where: { id: item.variantId } });
@@ -294,15 +285,18 @@ export class InventoryService {
             }
           }
 
-          await tx.stockBalance.update({
-            where: {
-              productId_warehouseId: {
-                productId: item.productId,
-                warehouseId: original.warehouseId
-              }
-            },
-            data: { quantity: { decrement: qty } }
-          });
+          const balRes = await deductAvailableSellableStockTx(
+            tx,
+            item.productId,
+            original.warehouseId,
+            qty
+          );
+          if (!balRes.deducted) {
+            throw new AppError(
+              409,
+              `Cannot reverse "${original.adjustmentNumber}" because reversing +${qty} for "${item.product.name}" would breach available sellable stock (Available: ${balRes.availableQty}, Physical: ${balRes.physicalQty}, Reserved: ${balRes.reservedQty}).`
+            );
+          }
 
           await tx.stockMovement.create({
             data: {
@@ -577,31 +571,20 @@ export class InventoryService {
         const unitCost = item.unitCost !== undefined ? item.unitCost : Number(product.costPrice || 0);
         const subtotal = item.quantity * unitCost;
 
-        // Atomic concurrency-safe deduction from source warehouse (prevents negative stock on concurrent transfers)
-        const deducted = await tx.stockBalance.updateMany({
-          where: {
-            productId: item.productId,
-            warehouseId: input.fromWarehouseId,
-            quantity: { gte: item.quantity }
-          },
-          data: { quantity: { decrement: item.quantity } }
-        });
-
-        if (deducted.count === 0) {
-          const balance = await tx.stockBalance.findUnique({
-            where: {
-              productId_warehouseId: {
-                productId: item.productId,
-                warehouseId: input.fromWarehouseId
-              }
-            }
-          });
-          const currentQty = balance ? Number(balance.quantity) : 0;
+        // Atomic concurrency-safe deduction from source warehouse (protects reserved stock & prevents negative stock)
+        const balRes = await deductAvailableSellableStockTx(
+          tx,
+          item.productId,
+          input.fromWarehouseId,
+          item.quantity
+        );
+        if (!balRes.deducted) {
           throw new AppError(
             400,
-            `Insufficient stock to transfer "${product.name}". Source warehouse "${fromWh.name}" has ${currentQty}, requested transfer is ${item.quantity}.`
+            `Insufficient stock to transfer "${product.name}". Source warehouse "${fromWh.name}" has ${balRes.availableQty} available (Physical: ${balRes.physicalQty}, Reserved: ${balRes.reservedQty}), requested transfer is ${item.quantity}.`
           );
         }
+        const balance = { quantity: balRes.physicalQty };
 
         // Add exact same quantity to destination warehouse (company-wide total remains unchanged)
         await tx.stockBalance.upsert({
@@ -757,29 +740,17 @@ export class InventoryService {
       for (const item of original.items) {
         const qty = Number(item.quantity);
 
-        // Atomic check & deduction from destination warehouse (prevents negative stock)
-        const deducted = await tx.stockBalance.updateMany({
-          where: {
-            productId: item.productId,
-            warehouseId: original.toWarehouseId,
-            quantity: { gte: qty }
-          },
-          data: { quantity: { decrement: qty } }
-        });
-
-        if (deducted.count === 0) {
-          const bal = await tx.stockBalance.findUnique({
-            where: {
-              productId_warehouseId: {
-                productId: item.productId,
-                warehouseId: original.toWarehouseId
-              }
-            }
-          });
-          const avail = bal ? Number(bal.quantity) : 0;
+        // Atomic check & deduction from destination warehouse (protects reserved stock)
+        const balRes = await deductAvailableSellableStockTx(
+          tx,
+          item.productId,
+          original.toWarehouseId,
+          qty
+        );
+        if (!balRes.deducted) {
           throw new AppError(
             409,
-            `Cannot reverse "${original.transferNumber}" because destination warehouse "${original.toWarehouse.name}" only has ${avail} of "${item.product.name}" (required: ${qty}).`
+            `Cannot reverse "${original.transferNumber}" because destination warehouse "${original.toWarehouse.name}" only has ${balRes.availableQty} available sellable stock of "${item.product.name}" (Physical: ${balRes.physicalQty}, Reserved: ${balRes.reservedQty}, required: ${qty}).`
           );
         }
 
@@ -1110,19 +1081,60 @@ export class InventoryService {
    * Inventory Valuation Report
    */
   async getValuation(companyId: string) {
-    const products = await prisma.product.findMany({
-      where: { companyId, isActive: true },
-      include: {
-        category: { select: { name: true } },
-        unit: { select: { shortName: true } },
-        variants: { where: { isActive: true } },
-        stockBalances: {
-          include: {
-            warehouse: { select: { id: true, name: true } }
+    const [products, inTransitTransfers, damagedRows] = await Promise.all([
+      prisma.product.findMany({
+        where: { companyId, isActive: true },
+        include: {
+          category: { select: { name: true } },
+          unit: { select: { shortName: true } },
+          variants: { where: { isActive: true } },
+          stockBalances: {
+            include: {
+              warehouse: { select: { id: true, name: true } }
+            }
           }
         }
+      }),
+      prisma.stockTransfer?.findMany
+        ? prisma.stockTransfer.findMany({
+            where: {
+              companyId,
+              status: { in: ["DISPATCHED", "IN_TRANSIT", "PARTIALLY_RECEIVED", "RECEIVING_DISCREPANCY"] },
+            },
+            include: { items: true },
+          })
+        : Promise.resolve([]),
+      prisma.damagedStock?.findMany
+        ? prisma.damagedStock.findMany({
+            where: { companyId, remainingQty: { gt: 0 } },
+          })
+        : Promise.resolve([]),
+    ]);
+
+    const inTransitByProduct: Record<string, number> = {};
+    for (const tr of inTransitTransfers || []) {
+      for (const it of (tr as any).items || []) {
+        const disp = Number(it.dispatchedQty) > 0 ? Number(it.dispatchedQty) : Number(it.quantity);
+        const accounted =
+          Number(it.receivedSellableQty || 0) +
+          Number(it.receivedDamagedQty || 0) +
+          Number(it.missingResolvedQty || 0);
+        const rem = Math.max(0, Math.round((disp - accounted + Number.EPSILON) * 10000) / 10000);
+        if (rem > 0) {
+          inTransitByProduct[it.productId] =
+            Math.round(((inTransitByProduct[it.productId] || 0) + rem + Number.EPSILON) * 10000) / 10000;
+        }
       }
-    });
+    }
+
+    const damagedByProduct: Record<string, number> = {};
+    for (const d of damagedRows || []) {
+      const rem = Number((d as any).remainingQty || 0);
+      if (rem > 0) {
+        damagedByProduct[d.productId] =
+          Math.round(((damagedByProduct[d.productId] || 0) + rem + Number.EPSILON) * 10000) / 10000;
+      }
+    }
 
     let totalQuantity = 0;
     let totalCostValue = 0;
@@ -1130,11 +1142,25 @@ export class InventoryService {
 
     const productBreakdown = products.map(p => {
       const warehouseStock = p.stockBalances.reduce((acc, b) => acc + Number(b.quantity), 0);
+      const reservedStock = p.stockBalances.reduce(
+        (acc, b) => acc + Number((b as any).reservedQuantity || 0),
+        0
+      );
       const variantStock = p.variants.reduce((acc, v) => acc + Number(v.stockQty), 0);
       const qty = Math.max(warehouseStock, variantStock);
+      const availableStock = Math.max(
+        0,
+        Math.round((qty - reservedStock + Number.EPSILON) * 10000) / 10000
+      );
+      const inTransitStock = inTransitByProduct[p.id] || 0;
+      const damagedStock = damagedByProduct[p.id] || 0;
+      // Consolidated = Physical On-Hand Sellable + In-Transit + Damaged (reservedStock is inside physical qty, never double-counted)
+      const consolidatedAccountedStock =
+        Math.round((qty + inTransitStock + damagedStock + Number.EPSILON) * 10000) / 10000;
+
       const alertQty = Number(p.alertQuantity ?? 10);
       const stockStatus =
-        qty <= 0 ? "Out of Stock" : qty <= alertQty ? "Low Stock" : "In Stock";
+        availableStock <= 0 ? "Out of Stock" : availableStock <= alertQty ? "Low Stock" : "In Stock";
 
       const costPrice = Number(p.costPrice);
       const sellingPrice = Number(p.sellingPrice);
@@ -1156,15 +1182,27 @@ export class InventoryService {
         unit: p.unit?.shortName || "Pcs",
         alertQuantity: alertQty,
         quantity: qty,
+        physicalStock: qty,
+        reservedStock,
+        availableStock,
+        inTransitStock,
+        damagedStock,
+        consolidatedAccountedStock,
         warehouseStock,
         variantStock,
         stockMismatch: p.variants.length > 0 && p.stockBalances.length > 0 && warehouseStock !== variantStock,
         stockStatus,
-        warehouses: p.stockBalances.map(b => ({
-          warehouseId: b.warehouseId,
-          warehouseName: b.warehouse?.name || "Main Warehouse",
-          quantity: Number(b.quantity)
-        })),
+        warehouses: p.stockBalances.map(b => {
+          const bPhys = Number(b.quantity);
+          const bRes = Number((b as any).reservedQuantity || 0);
+          return {
+            warehouseId: b.warehouseId,
+            warehouseName: b.warehouse?.name || "Main Warehouse",
+            quantity: bPhys,
+            reservedQuantity: bRes,
+            availableQuantity: Math.max(0, Math.round((bPhys - bRes + Number.EPSILON) * 10000) / 10000),
+          };
+        }),
         variants: p.variants.map(v => ({
           id: v.id,
           sku: v.sku,
@@ -1216,7 +1254,17 @@ export class InventoryService {
     const outOfStockItems: any[] = [];
 
     for (const p of products) {
-      const totalStock = p.variants.reduce((sum, v) => sum + Number(v.stockQty), 0);
+      const variantStock = p.variants.reduce((sum, v) => sum + Number(v.stockQty), 0);
+      const whPhysical = p.stockBalances.reduce((sum, b) => sum + Number(b.quantity), 0);
+      const whReserved = p.stockBalances.reduce(
+        (sum, b) => sum + Number((b as any).reservedQuantity || 0),
+        0
+      );
+      const physicalStock = p.stockBalances.length > 0 ? whPhysical : variantStock;
+      const totalStock =
+        p.stockBalances.length > 0
+          ? Math.max(0, Math.round((whPhysical - whReserved + Number.EPSILON) * 10000) / 10000)
+          : variantStock;
 
       if (totalStock === 0) {
         outOfStockItems.push({
@@ -1226,6 +1274,8 @@ export class InventoryService {
           sku: p.sku,
           category: p.category.name,
           stockQuantity: 0,
+          physicalStock,
+          reservedStock: whReserved,
           alertQuantity: p.alertQuantity,
           status: "OUT_OF_STOCK"
         });
@@ -1237,6 +1287,8 @@ export class InventoryService {
           sku: p.sku,
           category: p.category.name,
           stockQuantity: totalStock,
+          physicalStock,
+          reservedStock: whReserved,
           alertQuantity: p.alertQuantity,
           status: "LOW_STOCK"
         });

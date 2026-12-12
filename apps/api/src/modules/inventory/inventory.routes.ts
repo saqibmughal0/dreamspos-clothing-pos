@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { inventoryController } from "./inventory.controller";
+import { stockLifecycleController } from "./stockLifecycle.controller";
 import { authenticate, requireRoles } from "../../middleware/auth";
 import { validateBody } from "../../middleware/validate";
 import { StockAdjustmentCreateSchema, StockTransferCreateSchema, UserRole } from "@dreamspos/shared";
@@ -7,6 +8,12 @@ import { StockAdjustmentCreateSchema, StockTransferCreateSchema, UserRole } from
 export const inventoryRouter = Router();
 
 inventoryRouter.use(authenticate);
+
+// In-App Notifications accessible to authenticated users (backend enforces branch/role scoping)
+inventoryRouter.get("/notifications", stockLifecycleController.listNotifications);
+inventoryRouter.post("/notifications/:id/read", stockLifecycleController.markNotificationRead);
+inventoryRouter.post("/notifications/read-all", stockLifecycleController.markAllNotificationsRead);
+
 inventoryRouter.use(
   requireRoles([
     UserRole.SUPER_ADMIN,
@@ -43,3 +50,29 @@ inventoryRouter.post("/transfers/:id/reverse", requireRoles(adjustmentReverseRol
 inventoryRouter.get("/valuation", inventoryController.getValuation);
 inventoryRouter.get("/low-stock", inventoryController.getLowStockAlerts);
 inventoryRouter.get("/movements", inventoryController.getMovements);
+inventoryRouter.get("/movements/history", stockLifecycleController.getEnhancedMovements);
+inventoryRouter.get("/stock-buckets", stockLifecycleController.getStockBuckets);
+
+// Multi-Branch Stock Transfer Lifecycle (Draft -> Dispatch -> In-Transit -> Receiving -> Discrepancy Resolution)
+inventoryRouter.post("/transfers/draft", requireRoles(adjustmentWriteRoles), stockLifecycleController.createDraftTransfer);
+inventoryRouter.post("/transfers/dispatch-new", requireRoles(adjustmentWriteRoles), stockLifecycleController.createAndDispatchTransfer);
+inventoryRouter.post("/transfers/:id/dispatch", requireRoles(adjustmentWriteRoles), stockLifecycleController.dispatchTransfer);
+inventoryRouter.post("/transfers/:id/receive", requireRoles(adjustmentWriteRoles), stockLifecycleController.receiveTransfer);
+inventoryRouter.post("/transfers/:id/resolve-discrepancy", requireRoles(adjustmentReverseRoles), stockLifecycleController.resolveDiscrepancy);
+inventoryRouter.get("/receiving", stockLifecycleController.listReceiving);
+
+// Physical Stock Count / Audit
+inventoryRouter.get("/counts", stockLifecycleController.listCounts);
+inventoryRouter.post("/counts", requireRoles(adjustmentWriteRoles), stockLifecycleController.createCount);
+inventoryRouter.post("/counts/:id/submit", requireRoles(adjustmentWriteRoles), stockLifecycleController.submitCount);
+inventoryRouter.post("/counts/:id/approve", requireRoles(adjustmentReverseRoles), stockLifecycleController.approveCount);
+inventoryRouter.post("/counts/:id/reject", requireRoles(adjustmentReverseRoles), stockLifecycleController.rejectCount);
+
+// Damaged Stock Management
+inventoryRouter.get("/damaged", stockLifecycleController.listDamaged);
+inventoryRouter.post("/damaged", requireRoles(adjustmentWriteRoles), stockLifecycleController.reportDamaged);
+inventoryRouter.post("/damaged/:id/resolve", requireRoles(adjustmentReverseRoles), stockLifecycleController.resolveDamaged);
+
+// Notification Settings (Admin / Super Admin only)
+inventoryRouter.get("/notification-settings", requireRoles([UserRole.SUPER_ADMIN, UserRole.ADMIN]), stockLifecycleController.getNotificationSettings);
+inventoryRouter.put("/notification-settings", requireRoles([UserRole.SUPER_ADMIN, UserRole.ADMIN]), stockLifecycleController.updateNotificationSettings);

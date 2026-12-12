@@ -63,13 +63,14 @@ export const authenticate = async (req: Request, res: Response, next: NextFuncti
       try {
         const dbUser = await prisma.user.findUnique({
           where: { id: payload.id },
-          select: { isActive: true, email: true, role: { select: { name: true } } },
+          select: { isActive: true, email: true, storeId: true, role: { select: { name: true } } },
         });
         if (!dbUser || !dbUser.isActive) {
           res.status(401).json({ success: false, message: "Unauthorized: Account is inactive" });
           return;
         }
         payload.role = resolveEffectiveRole(dbUser.email, dbUser.role.name as UserRole);
+        payload.storeId = dbUser.storeId ?? null;
       } catch {
         // Fallback to token claims if DB lookup is temporarily unavailable
         payload.role = resolveEffectiveRole(payload.email, payload.role);

@@ -24,6 +24,9 @@ export const CashRegisterModal: React.FC<CashRegisterModalProps> = ({
   onReturnToDashboard,
 }) => {
   const [activeSession, setActiveSession] = useState<any>(null);
+  const [registerContext, setRegisterContext] = useState<any>(null);
+  const [selectedStoreId, setSelectedStoreId] = useState<string>("");
+  const [selectedRegisterId, setSelectedRegisterId] = useState<string>("");
   const [loading, setLoading] = useState<boolean>(true);
 
   // Explicit user input (no hardcoded default opening cash)
@@ -47,9 +50,22 @@ export const CashRegisterModal: React.FC<CashRegisterModalProps> = ({
     try {
       setLoading(true);
       setError("");
-      const res = await apiClient.get("/pos/register/active");
-      if (res.data?.success) {
-        const session = res.data.data || null;
+      const [activeRes, ctxRes] = await Promise.all([
+        apiClient.get("/pos/register/active"),
+        apiClient.get("/pos/register/context").catch(() => ({ data: null })),
+      ]);
+      if (ctxRes?.data?.success && ctxRes.data.data) {
+        const ctx = ctxRes.data.data;
+        setRegisterContext(ctx);
+        setSelectedStoreId(ctx.assignedStoreId || ctx.eligibleStores?.[0]?.id || "");
+        setSelectedRegisterId(
+          ctx.assignedRegisterId ||
+            ctx.eligibleStores?.[0]?.registers?.[0]?.id ||
+            ""
+        );
+      }
+      if (activeRes.data?.success) {
+        const session = activeRes.data.data || null;
         setActiveSession(session);
         setClosingCashInput("");
         setClosingNotes("");
@@ -106,7 +122,12 @@ export const CashRegisterModal: React.FC<CashRegisterModalProps> = ({
 
     try {
       setSubmitting(true);
-      const res = await apiClient.post("/pos/register/open", { openingFloat: parsed });
+      const payload: any = { openingFloat: parsed };
+      if (registerContext?.isMultiBranch) {
+        if (selectedStoreId) payload.storeId = selectedStoreId;
+        if (selectedRegisterId) payload.registerId = selectedRegisterId;
+      }
+      const res = await apiClient.post("/pos/register/open", payload);
       if (res.data?.success && res.data.data) {
         const openedSession = res.data.data;
         setActiveSession(openedSession);
@@ -263,7 +284,15 @@ export const CashRegisterModal: React.FC<CashRegisterModalProps> = ({
               <form onSubmit={handleCloseRegister} noValidate>
                 <div className="d-flex justify-content-between align-items-center mb-3 p-3 bg-light rounded border">
                   <div>
-                    <h6 className="fw-bold mb-1">{activeSession.registerName || "Checkout Register"}</h6>
+                    <h6 className="fw-bold mb-1">
+                      {activeSession.registerReference || activeSession.registerName || "Checkout Register"}
+                    </h6>
+                    {activeSession.storeName && (
+                      <div className="fs-12 text-primary fw-semibold mb-1">
+                        <i className="ti ti-map-pin me-1" />
+                        {activeSession.storeName}
+                      </div>
+                    )}
                     <div className="fs-12 text-muted">
                       Cashier: <strong>{activeSession.cashierName}</strong>
                     </div>
@@ -447,9 +476,76 @@ export const CashRegisterModal: React.FC<CashRegisterModalProps> = ({
               </form>
             ) : (
               <form onSubmit={handleOpenRegister} noValidate>
-                <div className="alert alert-light border fs-13 mb-3">
-                  <strong>Shift Required:</strong> Please count and enter your actual opening cash float to unlock POS selling. Enter <strong>0</strong> if starting with zero cash.
-                </div>
+                {registerContext?.configurationError ? (
+                  <div className="alert alert-danger fs-13 mb-3">
+                    <strong>Branch / Register Configuration Required:</strong>{" "}
+                    {registerContext.configurationError}
+                  </div>
+                ) : (
+                  <>
+                    <div className="alert alert-light border fs-13 mb-3">
+                      <strong>Shift Required:</strong> Please count and enter your actual opening cash float to unlock POS selling. Enter <strong>0</strong> if starting with zero cash.
+                    </div>
+                    {registerContext && !registerContext.isMultiBranch && registerContext.assignedStoreName && (
+                      <div className="d-flex align-items-center justify-content-between p-2 px-3 bg-light rounded border mb-3">
+                        <div>
+                          <div className="fs-11 text-muted text-uppercase fw-semibold">Assigned Branch</div>
+                          <div className="fs-13 fw-bold text-dark">
+                            <i className="ti ti-map-pin me-1 text-primary" />
+                            {registerContext.assignedStoreName}
+                          </div>
+                        </div>
+                        <span className="badge badge-dark fs-12 fw-semibold">
+                          {registerContext.assignedRegisterReference || registerContext.assignedRegisterName || "Register"}
+                        </span>
+                      </div>
+                    )}
+                    {registerContext?.isMultiBranch && (!registerContext.eligibleStores || registerContext.eligibleStores.length === 0) && (
+                      <div className="alert alert-warning fs-13 mb-3">
+                        <strong>Setup Required:</strong> No active stores or cash registers exist yet. Please create a store and cash register before opening a POS shift.
+                      </div>
+                    )}
+                    {registerContext?.isMultiBranch && Array.isArray(registerContext.eligibleStores) && registerContext.eligibleStores.length > 0 && (
+                      <div className="row g-2 mb-3">
+                        <div className="col-6">
+                          <label className="form-label fs-12 fw-semibold mb-1">Branch / Store</label>
+                          <select
+                            className="form-select form-select-sm"
+                            value={selectedStoreId}
+                            onChange={(e) => {
+                              const nextStoreId = e.target.value;
+                              setSelectedStoreId(nextStoreId);
+                              const st = registerContext.eligibleStores.find((s: any) => s.id === nextStoreId);
+                              setSelectedRegisterId(st?.registers?.[0]?.id || "");
+                            }}
+                          >
+                            {registerContext.eligibleStores.map((st: any) => (
+                              <option key={st.id} value={st.id}>
+                                {st.name}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="col-6">
+                          <label className="form-label fs-12 fw-semibold mb-1">Cash Register</label>
+                          <select
+                            className="form-select form-select-sm"
+                            value={selectedRegisterId}
+                            onChange={(e) => setSelectedRegisterId(e.target.value)}
+                          >
+                            {(
+                              registerContext.eligibleStores.find((s: any) => s.id === selectedStoreId)?.registers || []
+                            ).map((reg: any) => (
+                              <option key={reg.id} value={reg.id}>
+                                {reg.registerReference} — {reg.name}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+                    )}
+                  </>
+                )}
                 <div className="mb-3">
                   <label className="form-label fs-13 fw-semibold">
                     Opening Cash Float ({currency?.symbol || "Rs"}) <span className="text-danger">*</span>
@@ -462,6 +558,10 @@ export const CashRegisterModal: React.FC<CashRegisterModalProps> = ({
                     placeholder="Enter actual opening cash amount"
                     value={openingFloatInput}
                     onChange={(e) => setOpeningFloatInput(e.target.value)}
+                    disabled={
+                      Boolean(registerContext?.configurationError) ||
+                      Boolean(registerContext?.isMultiBranch && (!registerContext.eligibleStores || registerContext.eligibleStores.length === 0))
+                    }
                     autoFocus
                     required
                   />
@@ -469,7 +569,11 @@ export const CashRegisterModal: React.FC<CashRegisterModalProps> = ({
                 <button
                   type="submit"
                   className="btn btn-primary w-100 py-2 fw-semibold mb-2"
-                  disabled={submitting}
+                  disabled={
+                    submitting ||
+                    Boolean(registerContext?.configurationError) ||
+                    Boolean(registerContext?.isMultiBranch && (!registerContext.eligibleStores || registerContext.eligibleStores.length === 0))
+                  }
                 >
                   {submitting ? "Opening Register..." : "Open Cash Drawer & Start Shift"}
                 </button>

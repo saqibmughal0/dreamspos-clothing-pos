@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { apiClient } from "../../core/apiClient";
 import { CustomerPaymentModal, exportPaymentReceiptPdf } from "../../core/modals/CustomerPaymentModal";
 import { generateBrandedReportPdf } from "../../core/utils/reportPdfTemplate";
@@ -8,7 +8,20 @@ const fmtRs = (v) =>
   `Rs ${Number(v || 0).toLocaleString("en-PK", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 const CustomerCreditDashboard = () => {
-  const [activeTab, setActiveTab] = useState("ACCOUNTS");
+  const [searchParams] = useSearchParams();
+  const resolveTabFromQuery = (raw) => {
+    const t = String(raw || "").toLowerCase();
+    if (t === "payments") return "PAYMENTS";
+    if (t === "reports") return "REPORTS";
+    return "ACCOUNTS";
+  };
+  const [activeTab, setActiveTab] = useState(() => resolveTabFromQuery(searchParams.get("tab")));
+  useEffect(() => {
+    const qTab = searchParams.get("tab");
+    if (qTab) {
+      setActiveTab(resolveTabFromQuery(qTab));
+    }
+  }, [searchParams]);
   const [loading, setLoading] = useState(true);
   const [loadFailed, setLoadFailed] = useState(false);
   const [dashboard, setDashboard] = useState({ kpis: {}, items: [], meta: { total: 0, page: 1, totalPages: 1 } });

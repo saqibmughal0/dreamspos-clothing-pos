@@ -77,7 +77,7 @@ export class AuthService {
         companyId: user.companyId,
         companyName: user.company?.name || "M. BILAL",
         storeId: user.storeId,
-        storeName: user.store?.name || "Main Store",
+        storeName: user.store?.name || null,
         name: user.name,
         email: user.email,
         phone: user.phone || "",

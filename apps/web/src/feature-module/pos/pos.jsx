@@ -27,6 +27,7 @@ const Pos = () => {
   const [businessSettings, setBusinessSettings] = useState(null);
   const [categories, setCategories] = useState([]);
   const [registerChecked, setRegisterChecked] = useState(false);
+  const [registerContext, setRegisterContext] = useState(null);
   const [registerNotice, setRegisterNotice] = useState('');
   const [loadingLastReceipt, setLoadingLastReceipt] = useState(false);
 
@@ -65,6 +66,7 @@ const Pos = () => {
     cart,
     customer,
     orderDiscount,
+    orderTax,
     appliedCoupon,
     shippingFee,
     heldOrders,
@@ -74,6 +76,8 @@ const Pos = () => {
     removeItem,
     updateQuantity,
     updateUnitDiscount,
+    setOrderDiscount,
+    setOrderTax,
     clearCart,
     setCustomer,
     setLastCompletedSale,
@@ -86,6 +90,7 @@ const Pos = () => {
     getGrossSubtotal,
     getTotalItemDiscount,
     getSubtotal,
+    getAutoTax,
     getTotalTax,
     getCustomerDiscountType,
     getCustomerDiscountPercent,
@@ -97,10 +102,14 @@ const Pos = () => {
 
   const grossSubtotal = getGrossSubtotal();
   const totalItemDiscount = getTotalItemDiscount();
+  const cartSubtotal = getSubtotal();
+  const autoItemTax = getAutoTax();
   const effectiveOrderDiscount = getEffectiveOrderDiscount();
   const activeCustomerDiscountType = getCustomerDiscountType();
   const activeCustomerDiscountPct = getCustomerDiscountPercent();
   const activeDiscountSource = getActiveDiscountSource();
+  const isManualOrderDiscountLocked = Boolean(appliedCoupon) || activeCustomerDiscountPct > 0;
+  const hasManualBillAdjustment = (!isManualOrderDiscountLocked && Number(orderDiscount || 0) > 0) || Number(orderTax || 0) > 0;
 
   const isRegisterOpen = Boolean(activeRegisterSession);
 
@@ -116,11 +125,12 @@ const Pos = () => {
     }
   });
 
-  // Fetch live products from backend
-  const loadProducts = () => {
+  // Fetch live products scoped to the active branch's warehouse
+  const loadProducts = useCallback((overrideStoreId) => {
     setProductsLoading(true);
     setProductsError(null);
-    apiClient.get('/products')
+    const scopedStoreId = overrideStoreId || activeRegisterSession?.storeId || undefined;
+    apiClient.get('/products', { params: scopedStoreId ? { storeId: scopedStoreId, limit: 100 } : { limit: 100 } })
       .then((res) => {
         if (res.data?.success && res.data.data?.items) {
           setProducts(res.data.data.items);
@@ -132,7 +142,7 @@ const Pos = () => {
         setProductsError(err.message || "Failed to load products. Check your connection.");
       })
       .finally(() => setProductsLoading(false));
-  };
+  }, [activeRegisterSession?.storeId]);
 
   const loadCustomers = useCallback(async () => {
     try {
@@ -176,10 +186,16 @@ const Pos = () => {
     }
   }, []);
 
-  // Check active cash register shift from backend (never rely on localStorage)
+  // Check active cash register shift & branch context from backend (never rely on localStorage)
   const checkActiveRegister = useCallback(async (autoOpenIfMissing = false) => {
     try {
-      const res = await apiClient.get('/pos/register/active');
+      const [res, ctxRes] = await Promise.all([
+        apiClient.get('/pos/register/active'),
+        apiClient.get('/pos/register/context').catch(() => ({ data: null })),
+      ]);
+      if (ctxRes?.data?.success && ctxRes.data.data) {
+        setRegisterContext(ctxRes.data.data);
+      }
       const session = res.data?.success ? res.data.data || null : null;
       setActiveRegisterSession(session);
       if (!session && autoOpenIfMissing) {
@@ -568,8 +584,38 @@ const Pos = () => {
     return found || { value: customer.id, label: customer.name };
   }, [customer, customerOptions]);
 
+  const activeBranchName =
+    activeRegisterSession?.storeName || registerContext?.assignedStoreName || '';
+
+  const visibleHeldOrders = useMemo(() => {
+    if (!activeRegisterSession?.storeId) return heldOrders;
+    return heldOrders.filter(
+      (ho) => !ho.storeId || ho.storeId === activeRegisterSession.storeId
+    );
+  }, [heldOrders, activeRegisterSession?.storeId]);
+
+  useEffect(() => {
+    if (activeRegisterSession?.storeId) {
+      loadProducts(activeRegisterSession.storeId);
+    }
+  }, [activeRegisterSession?.storeId, loadProducts]);
+
+  const registerStatusKind = activeRegisterSession
+    ? 'OPEN'
+    : registerContext?.configurationError
+      ? 'UNCONFIGURED'
+      : registerContext?.assignedRegisterReference
+        ? 'CLOSED'
+        : 'CLOSED';
+
   const registerBadgeLabel = useMemo(() => {
-    if (!activeRegisterSession) return 'Register Closed';
+    if (!activeRegisterSession) {
+      if (registerContext?.configurationError) return 'Register Not Configured';
+      if (registerContext?.assignedRegisterReference) {
+        return `${registerContext.assignedRegisterReference} · Shift Closed`;
+      }
+      return 'Register Closed';
+    }
     if (activeRegisterSession.registerNumber) {
       return `REG: ${activeRegisterSession.registerNumber}`;
     }
@@ -664,7 +710,7 @@ const Pos = () => {
                           }}
                         >
                           <i className="ti ti-repeat me-1" />
-                          Exchange / Return
+                          Return
                         </button>
                         <button
                           type="button"
@@ -834,16 +880,34 @@ const Pos = () => {
                         <h4 className="fw-bold mb-0">Active Register Cart</h4>
                       </div>
                       <div className="d-flex align-items-center gap-2">
-                        <span
-                          className="badge badge-dark fs-11 fw-semibold"
-                          title={
-                            activeRegisterSession
-                              ? `${activeRegisterSession.registerName || 'Cash Register'} — Active Shift`
-                              : 'No active cash register shift open'
-                          }
-                        >
-                          {registerBadgeLabel}
-                        </span>
+                        <div className="d-flex flex-column align-items-end">
+                          <span
+                            className={`badge fs-11 fw-semibold ${
+                              registerStatusKind === 'UNCONFIGURED'
+                                ? 'bg-danger text-white'
+                                : registerStatusKind === 'CLOSED'
+                                  ? 'bg-warning text-dark'
+                                  : 'badge-dark'
+                            }`}
+                            title={
+                              activeRegisterSession
+                                ? `${activeRegisterSession.registerName || 'Cash Register'} (${activeBranchName || 'Branch'}) — Active Shift`
+                                : registerContext?.configurationError || 'Cash register configured — Shift Closed'
+                            }
+                          >
+                            {registerBadgeLabel}
+                          </span>
+                          {activeBranchName && (
+                            <span
+                              className="text-muted fw-medium d-inline-flex align-items-center gap-1 mt-1"
+                              style={{ fontSize: '11px', lineHeight: 1.1 }}
+                              data-testid="pos-active-branch-name"
+                            >
+                              <i className="ti ti-map-pin" style={{ fontSize: '11px' }} />
+                              {activeBranchName}
+                            </span>
+                          )}
+                        </div>
                         <button
                           type="button"
                           className="btn btn-link link-danger fs-16 p-0 border-0"
@@ -1038,7 +1102,7 @@ const Pos = () => {
                       {/* Payment Summary */}
                       <div className="order-total bg-white p-0 mt-3 pt-2 border-top">
                         <h6 className="fw-bold mb-2">Payment Summary</h6>
-                        <table className="table table-borderless table-sm mb-0">
+                        <table className="table table-borderless table-sm mb-0 align-middle">
                           <tbody>
                             {totalItemDiscount > 0 && (
                               <>
@@ -1052,20 +1116,14 @@ const Pos = () => {
                                 </tr>
                               </>
                             )}
-                            <tr>
-                              <td className="text-muted fs-13 py-1">Sub Total</td>
-                              <td className="text-gray-9 fw-semibold text-end py-1">{formatCurrency(getSubtotal(), businessSettings?.currency, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}</td>
-                            </tr>
-                            {effectiveOrderDiscount > 0 && (
+                            {effectiveOrderDiscount > 0 && isManualOrderDiscountLocked && (
                               <tr>
                                 <td className="text-danger fs-13 py-1">
                                   {activeDiscountSource === 'COUPON' && appliedCoupon
                                     ? `Coupon (${appliedCoupon.code})`
-                                    : activeDiscountSource === 'CUSTOMER' && activeCustomerDiscountPct > 0
-                                      ? activeCustomerDiscountType === 'FIXED'
-                                        ? `Customer Discount (Rs ${activeCustomerDiscountPct})`
-                                        : `Customer Discount (${activeCustomerDiscountPct}%)`
-                                      : 'Discount'}
+                                    : activeCustomerDiscountType === 'FIXED'
+                                      ? `Customer Discount (Rs ${activeCustomerDiscountPct})`
+                                      : `Customer Discount (${activeCustomerDiscountPct}%)`}
                                 </td>
                                 <td className="text-danger fw-semibold text-end py-1">-{formatCurrency(effectiveOrderDiscount, businessSettings?.currency, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}</td>
                               </tr>
@@ -1080,8 +1138,79 @@ const Pos = () => {
                               </tr>
                             )}
                             <tr>
-                              <td className="text-muted fs-13 py-1">{cartTaxLabel}</td>
-                              <td className="text-gray-9 fw-semibold text-end py-1">{formatCurrency(getTotalTax(), businessSettings?.currency, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}</td>
+                              <td className="text-muted fs-13 py-1">Sub Total</td>
+                              <td className="text-gray-9 fw-semibold text-end py-1">{formatCurrency(cartSubtotal, businessSettings?.currency, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}</td>
+                            </tr>
+                            <tr>
+                              <td className="text-muted fs-13 py-1">
+                                <label htmlFor="posOverallDiscountInput" className="mb-0">Overall Discount (Rs)</label>
+                              </td>
+                              <td className="text-end py-1" style={{ width: "130px" }}>
+                                <input
+                                  id="posOverallDiscountInput"
+                                  type="number"
+                                  min="0"
+                                  max={cartSubtotal}
+                                  step="0.01"
+                                  className="form-control form-control-sm text-end"
+                                  style={{ width: "110px", marginLeft: "auto", fontSize: "13px" }}
+                                  value={isManualOrderDiscountLocked ? "" : (orderDiscount === 0 ? "" : orderDiscount)}
+                                  placeholder="0"
+                                  disabled={cart.length === 0 || isManualOrderDiscountLocked}
+                                  title={
+                                    isManualOrderDiscountLocked
+                                      ? "Disabled while an automatic Customer Discount or Coupon is active (no stacking)."
+                                      : "Optional fixed overall bill discount in PKR."
+                                  }
+                                  onChange={(e) => {
+                                    const rawVal = e.target.value;
+                                    if (rawVal === "") {
+                                      setOrderDiscount(0);
+                                      return;
+                                    }
+                                    const parsed = parseFloat(rawVal);
+                                    if (Number.isFinite(parsed) && parsed >= 0) {
+                                      setOrderDiscount(Math.min(cartSubtotal, parsed));
+                                    }
+                                  }}
+                                />
+                              </td>
+                            </tr>
+                            {autoItemTax > 0 && (
+                              <tr>
+                                <td className="text-muted fs-13 py-1">{cartTaxLabel} (Auto)</td>
+                                <td className="text-gray-9 fw-semibold text-end py-1">{formatCurrency(autoItemTax, businessSettings?.currency, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}</td>
+                              </tr>
+                            )}
+                            <tr>
+                              <td className="text-muted fs-13 py-1">
+                                <label htmlFor="posSalesTaxInput" className="mb-0">Sales Tax (Rs)</label>
+                              </td>
+                              <td className="text-end py-1" style={{ width: "130px" }}>
+                                <input
+                                  id="posSalesTaxInput"
+                                  type="number"
+                                  min="0"
+                                  step="0.01"
+                                  className="form-control form-control-sm text-end"
+                                  style={{ width: "110px", marginLeft: "auto", fontSize: "13px" }}
+                                  value={orderTax === 0 ? "" : orderTax}
+                                  placeholder="0"
+                                  disabled={cart.length === 0}
+                                  title="Optional manual invoice-level sales tax in PKR."
+                                  onChange={(e) => {
+                                    const rawVal = e.target.value;
+                                    if (rawVal === "") {
+                                      setOrderTax(0);
+                                      return;
+                                    }
+                                    const parsed = parseFloat(rawVal);
+                                    if (Number.isFinite(parsed) && parsed >= 0) {
+                                      setOrderTax(parsed);
+                                    }
+                                  }}
+                                />
+                              </td>
                             </tr>
                             {shippingFee > 0 && (
                               <tr>
@@ -1090,7 +1219,7 @@ const Pos = () => {
                               </tr>
                             )}
                             <tr className="border-top border-dashed">
-                              <td className="fw-bold fs-15 py-2">Total Payable</td>
+                              <td className="fw-bold fs-15 py-2">{hasManualBillAdjustment ? 'Grand Total' : 'Total Payable'}</td>
                               <td className="text-primary fw-bold text-end fs-16 py-2">{formatCurrency(getGrandTotal(), businessSettings?.currency, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}</td>
                             </tr>
                           </tbody>
@@ -1098,61 +1227,10 @@ const Pos = () => {
                       </div>
                     </div>
 
-                    {/* Quick Payment Tender Selectors */}
-                    <div className="card payment-method bg-light border p-2 mt-3 mb-3">
-                      <h6 className="fs-12 fw-bold text-muted mb-2 text-uppercase">Tender Method</h6>
-                      <div className="row g-2">
-                        <div className="col-3">
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-white border w-100 py-2 d-flex flex-column align-items-center"
-                            onClick={handleOpenCheckout}
-                            disabled={cart.length === 0}
-                          >
-                            <img src="assets/img/icons/cash-icon.svg" style={{ width: "20px" }} className="mb-1" alt="Cash" />
-                            <span className="fs-11 fw-semibold">Cash</span>
-                          </button>
-                        </div>
-                        <div className="col-3">
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-white border w-100 py-2 d-flex flex-column align-items-center"
-                            onClick={handleOpenCheckout}
-                            disabled={cart.length === 0}
-                          >
-                            <img src="assets/img/icons/card.svg" style={{ width: "20px" }} className="mb-1" alt="Card" />
-                            <span className="fs-11 fw-semibold">Card</span>
-                          </button>
-                        </div>
-                        <div className="col-3">
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-white border w-100 py-2 d-flex flex-column align-items-center"
-                            onClick={handleOpenCheckout}
-                            disabled={cart.length === 0}
-                          >
-                            <img src="assets/img/icons/scan-icon.svg" style={{ width: "20px" }} className="mb-1" alt="Bank" />
-                            <span className="fs-11 fw-semibold">Bank</span>
-                          </button>
-                        </div>
-                        <div className="col-3">
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-white border w-100 py-2 d-flex flex-column align-items-center"
-                            onClick={handleOpenCheckout}
-                            disabled={cart.length === 0}
-                          >
-                            <img src="assets/img/icons/split-bill.svg" style={{ width: "20px" }} className="mb-1" alt="Split" />
-                            <span className="fs-11 fw-semibold">Split</span>
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-
                     {/* Place Order Checkout Button */}
                     <button
                       type="button"
-                      className="btn btn-primary w-100 py-3 fw-bold fs-16 d-flex align-items-center justify-content-center shadow-sm"
+                      className="btn btn-primary w-100 py-3 mt-3 fw-bold fs-16 d-flex align-items-center justify-content-center shadow-sm"
                       onClick={handleOpenCheckout}
                       disabled={cart.length === 0}
                     >
@@ -1197,8 +1275,8 @@ const Pos = () => {
               >
                 <i className="ti ti-shopping-bag me-2" />
                 View Held Orders
-                {heldOrders.length > 0 && (
-                  <span className="badge bg-danger ms-2">{heldOrders.length}</span>
+                {visibleHeldOrders.length > 0 && (
+                  <span className="badge bg-danger ms-2">{visibleHeldOrders.length}</span>
                 )}
               </button>
               <button
@@ -1240,7 +1318,7 @@ const Pos = () => {
                 disabled={!isRegisterOpen}
               >
                 <i className="ti ti-repeat me-2" />
-                Clothing Exchange
+                Exchange
               </button>
             </div>
           </div>
@@ -1254,12 +1332,12 @@ const Pos = () => {
             <div className="modal-content">
               <div className="modal-header border-bottom py-3">
                 <h5 className="modal-title fs-16 fw-bold">
-                  <i className="ti ti-player-pause me-2 text-primary" /> Active Held Orders ({heldOrders.length})
+                  <i className="ti ti-player-pause me-2 text-primary" /> Active Held Orders ({visibleHeldOrders.length})
                 </h5>
                 <button type="button" className="btn-close" onClick={() => setShowHeldOrdersModal(false)}></button>
               </div>
               <div className="modal-body p-4">
-                {heldOrders.length === 0 ? (
+                {visibleHeldOrders.length === 0 ? (
                   <div className="text-center py-5 text-muted">
                     <i className="ti ti-inbox fs-40 mb-2 d-block" />
                     No orders currently on hold.
@@ -1278,7 +1356,7 @@ const Pos = () => {
                         </tr>
                       </thead>
                       <tbody>
-                        {heldOrders.map((h) => {
+                        {visibleHeldOrders.map((h) => {
                           const orderTotal = h.items.reduce((s, it) => s + (it.price * it.quantity - it.discount), 0);
                           return (
                             <tr key={h.id}>
@@ -1345,7 +1423,7 @@ const Pos = () => {
         mandatoryOpen={!isRegisterOpen}
         currency={businessSettings?.currency}
         hasUnpaidCart={cart.length > 0}
-        heldOrdersCount={heldOrders.length}
+        heldOrdersCount={visibleHeldOrders.length}
         onClose={() => {
           if (isRegisterOpen) {
             setShowRegisterModal(false);
@@ -1364,10 +1442,18 @@ const Pos = () => {
         onReturnToDashboard={() => navigate(all_routes.newdashboard || '/index')}
       />
 
-      {/* Clothing Size / Color Exchange Modal */}
+      {/* Product-to-Product Clothing Exchange Modal */}
       <ClothingExchangeModal
         isOpen={showExchangeModal}
         onClose={() => setShowExchangeModal(false)}
+        onExchangeSuccess={(exchangeData) => {
+          setShowExchangeModal(false);
+          if (exchangeData) {
+            setLastCompletedSale(exchangeData);
+            setShowReceiptModal(true);
+          }
+          loadProducts();
+        }}
       />
 
       {/* Quick Add Customer Modal (wired to POST /api/customers) */}

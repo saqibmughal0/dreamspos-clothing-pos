@@ -35,8 +35,60 @@ export interface CleanupCliOptions {
   keepCategoryIds?: string[];
   keepExpenseCategoryIds?: string[];
   keepIncomeCategoryIds?: string[];
+  /** Explicit opt-in to permanently remove an approved allowlist of inactive users (default: preserve ALL users). */
+  removeInactiveUsers?: boolean;
+  /** Exact primary keys of verified inactive users approved for removal. */
+  approvedInactiveUserIds?: string[];
+  /** Exact primary keys of protected active users that must remain intact. */
+  protectedUserIds?: string[];
+  /** Explicit opt-in complete Fresh-Setup mode (clears stores, warehouses, registers, brands, units, obsolete settings, and unassigns users.storeId). OFF by default. */
+  freshSetupMode?: boolean;
+  /** Required secondary confirmation flag paired with --fresh-setup. */
+  confirmFreshSetup?: boolean;
   /** Test-only hook for failure-injection rollback verification. */
   injectFailureAfterTable?: string;
+}
+
+export interface FreshSetupCleanupPlan {
+  enabled: boolean;
+  storesToDeleteIds: string[];
+  warehousesToDeleteIds: string[];
+  cashRegistersToDeleteIds: string[];
+  usersToUnassignStoreIds: string[];
+  obsoleteSettingIdsToDelete: string[];
+  preservedSettingDetails: PreservedRecordDetail[];
+  freshSetupUserIdentityFingerprintSha256: string;
+  preservedCompaniesAndSettingsFingerprintSha256: string;
+}
+
+export interface InactiveUserDependencyDetail {
+  userId: string;
+  name: string;
+  email: string;
+  role: string;
+  isActive: boolean;
+  refreshTokensCount: number;
+  userSpecificSettingIds: string[];
+  cashRegisterSessionsCount: number;
+  salesCount: number;
+  customerPaymentsCount: number;
+  stockActorRefsCount: number;
+  salesOrderActorRefsCount: number;
+  appNotificationsCount: number;
+  preservedSecurityAuditLogsAsActorCount: number;
+  preservedSecurityAuditLogsAsEntityCount: number;
+}
+
+export interface InactiveUserCleanupPlan {
+  enabled: boolean;
+  approvedInactiveUserIds: string[];
+  protectedUserIds: string[];
+  inactiveRefreshTokensToDelete: number;
+  inactiveUserSettingIdsToDelete: string[];
+  perUserDependencies: InactiveUserDependencyDetail[];
+  protectedUsersFingerprintSha256: string;
+  protectedRemainingConfigFingerprintSha256: string;
+  securityAuditHistoryConflictCount: number;
 }
 
 export interface PreservedRecordDetail {
@@ -132,6 +184,8 @@ export interface CleanupManifest {
   deletionOrder: string[];
   tableClassification: TablePlanEntry[];
   categoryEPlan: CategoryEResolutionPlan;
+  inactiveUserPlan?: InactiveUserCleanupPlan;
+  freshSetupPlan?: FreshSetupCleanupPlan;
   unresolvedDependencies: string[];
   summary: {
     totalTablesClassified: number;
@@ -139,6 +193,9 @@ export interface CleanupManifest {
     transactionRecordsToDelete: number;
     testingMasterRecordsToDelete: number;
     categoryERecordsToDelete: number;
+    inactiveUsersToDelete: number;
+    inactiveRefreshTokensToDelete: number;
+    inactiveSettingsToDelete: number;
     accountsToResetBalance: number;
     walkInCustomersToReset: number;
     testingCustomersToDelete: number;
@@ -158,8 +215,11 @@ export interface CleanupResult {
   deletedCounts: Record<string, number>;
   accountsReset: number;
   walkInCustomersReset: number;
+  usersUnassignedStoreCount?: number;
   postCleanupUserRbacFingerprint?: UserRbacFingerprint;
   postCleanupConfigFingerprint?: ProtectedConfigFingerprint;
+  postCleanupProtectedUsersFingerprintSha256?: string;
+  postCleanupFreshSetupUserIdentityFingerprintSha256?: string;
   auditLogRecorded?: boolean;
 }
 
@@ -189,15 +249,19 @@ export function loadEnvFileSafe(envFilePath: string): Record<string, string> {
 }
 
 /**
- * Exact FK-safe child-to-parent deletion order for Category B (30 tables) + Category C (12 tables).
- * Verified against database/prisma/schema.prisma and all 9 MySQL migrations.
+ * Exact FK-safe child-to-parent deletion order for Category B (39 tables) + Category C (12 tables).
+ * Verified against database/prisma/schema.prisma and all 11 MySQL migrations (75 tables total).
  */
 export const FK_SAFE_DELETION_PLAN: Array<{
   model: string;
   table: string;
   category: "B_TRANSACTION" | "C_TESTING_MASTER";
 }> = [
-  // --- Category B: Business Transaction Data (30 tables) ---
+  // --- Category B: Business Transaction Data (39 tables) ---
+  { model: "appNotification", table: "app_notifications", category: "B_TRANSACTION" },
+  { model: "salesOrderFulfillment", table: "sales_order_fulfillments", category: "B_TRANSACTION" },
+  { model: "salesOrderItem", table: "sales_order_items", category: "B_TRANSACTION" },
+  { model: "salesOrder", table: "sales_orders", category: "B_TRANSACTION" },
   { model: "customerPaymentAllocation", table: "customer_payment_allocations", category: "B_TRANSACTION" },
   { model: "customerLedgerEntry", table: "customer_ledger_entries", category: "B_TRANSACTION" },
   { model: "customerPayment", table: "customer_payments", category: "B_TRANSACTION" },
@@ -214,8 +278,13 @@ export const FK_SAFE_DELETION_PLAN: Array<{
   { model: "supplierPayment", table: "supplier_payments", category: "B_TRANSACTION" },
   { model: "purchaseItem", table: "purchase_items", category: "B_TRANSACTION" },
   { model: "purchase", table: "purchases", category: "B_TRANSACTION" },
+  { model: "damagedStock", table: "damaged_stocks", category: "B_TRANSACTION" },
+  { model: "stockCountItem", table: "stock_count_items", category: "B_TRANSACTION" },
+  { model: "stockCount", table: "stock_counts", category: "B_TRANSACTION" },
   { model: "stockAdjustmentItem", table: "stock_adjustment_items", category: "B_TRANSACTION" },
   { model: "stockAdjustment", table: "stock_adjustments", category: "B_TRANSACTION" },
+  { model: "stockTransferReceiptItem", table: "stock_transfer_receipt_items", category: "B_TRANSACTION" },
+  { model: "stockTransferReceipt", table: "stock_transfer_receipts", category: "B_TRANSACTION" },
   { model: "stockTransferItem", table: "stock_transfer_items", category: "B_TRANSACTION" },
   { model: "stockTransfer", table: "stock_transfers", category: "B_TRANSACTION" },
   { model: "stockMovement", table: "stock_movements", category: "B_TRANSACTION" },
@@ -278,6 +347,40 @@ const PROTECTED_AUDIT_ENTITIES = new Set(["USER", "ROLE", "PERMISSION", "AUTH", 
 
 const OFFICIAL_MBILAL_BRAND_REGEX = /^m\.?\s*bilal(\s+collections?)?$/i;
 const LEGITIMATE_PIECES_UNIT_NAME_REGEX = /^(piece|pieces|pc|pcs)$/i;
+const TEMPLATE_PLACEHOLDER_SETTING_REGEX =
+  /dreams\s*apparel|dreamsapparel\.com|100\s+fashion\s+avenue|new\s+york,\s*ny\s*10001|us-tax-8829104|\+1\s*800\s*555\s*0199/i;
+
+export function isObsoleteFreshSetupSetting(setting: {
+  group?: string | null;
+  key?: string | null;
+  value?: string | null;
+}): boolean {
+  const grp = String(setting.group || "").toUpperCase();
+  if (grp === "USER_REGISTER_ASSIGNMENT") return true;
+  if (grp === "BUSINESS") {
+    return TEMPLATE_PLACEHOLDER_SETTING_REGEX.test(String(setting.value || ""));
+  }
+  return false;
+}
+
+export const FORBIDDEN_CLEANUP_DATABASES = new Set([
+  "mrbilal_pos",
+  "mysql",
+  "sys",
+  "information_schema",
+  "performance_schema",
+]);
+
+export function isLocalCleanupHost(hostWithPort: string): boolean {
+  const bareHost = String(hostWithPort || "").split(":")[0].trim().toLowerCase();
+  return bareHost === "localhost" || bareHost === "127.0.0.1";
+}
+
+export function isApprovedLocalCleanupDatabase(databaseName: string): boolean {
+  const lower = String(databaseName || "").trim().toLowerCase();
+  if (!lower || FORBIDDEN_CLEANUP_DATABASES.has(lower)) return false;
+  return lower === "dreamspos" || lower.endsWith("_test") || lower.endsWith("_scratch");
+}
 
 export function parseSanitizedDatabaseUrl(databaseUrl: string): { host: string; database: string } {
   if (!databaseUrl || !databaseUrl.trim()) {
@@ -404,14 +507,20 @@ export async function computeUserRbacFingerprint(db: any): Promise<UserRbacFinge
   };
 }
 
-export async function computeProtectedConfigFingerprint(db: any): Promise<ProtectedConfigFingerprint> {
-  const [companies, stores, warehouses, cashRegisters, settings] = await Promise.all([
+export async function computeProtectedConfigFingerprint(
+  db: any,
+  excludedSettingIds: string[] = []
+): Promise<ProtectedConfigFingerprint> {
+  const excludedSet = new Set(excludedSettingIds);
+  const [companies, stores, warehouses, cashRegisters, rawSettings] = await Promise.all([
     db.company.findMany({ select: { id: true, name: true, code: true, email: true, currency: true }, orderBy: { id: "asc" } }),
     db.store.findMany({ select: { id: true, companyId: true, name: true, code: true, isActive: true }, orderBy: { id: "asc" } }),
     db.warehouse.findMany({ select: { id: true, companyId: true, name: true, code: true }, orderBy: { id: "asc" } }),
     db.cashRegister.findMany({ select: { id: true, storeId: true, name: true, terminalId: true, isActive: true }, orderBy: { id: "asc" } }),
     db.setting.findMany({ select: { id: true, companyId: true, group: true, key: true, value: true }, orderBy: { id: "asc" } }),
   ]);
+
+  const settings = excludedSet.size > 0 ? rawSettings.filter((s: any) => !excludedSet.has(s.id)) : rawSettings;
 
   const fingerprintSha256 = sha256(
     JSON.stringify({ companies, stores, warehouses, cashRegisters, settings })
@@ -427,14 +536,186 @@ export async function computeProtectedConfigFingerprint(db: any): Promise<Protec
   };
 }
 
+export async function computeProtectedUsersFingerprint(db: any, protectedUserIds: string[]): Promise<string> {
+  const sortedIds = [...new Set(protectedUserIds)].sort();
+  const [users, roles, permissions, rolePermissions, refreshTokens] = await Promise.all([
+    sortedIds.length > 0
+      ? db.user.findMany({
+          where: { id: { in: sortedIds } },
+          select: {
+            id: true,
+            companyId: true,
+            storeId: true,
+            roleId: true,
+            name: true,
+            email: true,
+            passwordHash: true,
+            avatar: true,
+            phone: true,
+            emailVerified: true,
+            googleId: true,
+            pendingEmail: true,
+            isActive: true,
+          },
+          orderBy: { id: "asc" },
+        })
+      : Promise.resolve([]),
+    db.role.findMany({
+      select: { id: true, name: true, description: true, isSystem: true },
+      orderBy: { id: "asc" },
+    }),
+    db.permission.findMany({
+      select: { id: true, slug: true, module: true, description: true },
+      orderBy: { id: "asc" },
+    }),
+    db.rolePermission.findMany({
+      select: { roleId: true, permissionId: true },
+      orderBy: [{ roleId: "asc" }, { permissionId: "asc" }],
+    }),
+    sortedIds.length > 0
+      ? db.refreshToken.findMany({
+          where: { userId: { in: sortedIds } },
+          select: { id: true, userId: true, tokenHash: true },
+          orderBy: { id: "asc" },
+        })
+      : Promise.resolve([]),
+  ]);
+
+  const sanitizedUsers = users.map((u: any) => ({
+    id: u.id,
+    companyId: u.companyId,
+    storeId: u.storeId,
+    roleId: u.roleId,
+    name: u.name,
+    email: u.email,
+    passwordDigest: sha256(String(u.passwordHash || "")),
+    avatar: u.avatar || null,
+    phone: u.phone || null,
+    emailVerified: Boolean(u.emailVerified),
+    googleIdDigest: u.googleId ? sha256(String(u.googleId)) : null,
+    pendingEmail: u.pendingEmail || null,
+    isActive: Boolean(u.isActive),
+  }));
+
+  const sanitizedTokens = refreshTokens.map((t: any) => ({
+    id: t.id,
+    userId: t.userId,
+    tokenDigest: sha256(String(t.tokenHash || "")),
+  }));
+
+  return sha256(
+    JSON.stringify({
+      users: sanitizedUsers,
+      roles,
+      permissions,
+      rolePermissions,
+      refreshTokens: sanitizedTokens,
+    })
+  );
+}
+
+/**
+ * Computes a deterministic identity & credential fingerprint for Fresh-Setup mode.
+ * Covers every surviving user's identity, role, active/verification flags, and password hash
+ * (excluding ONLY `storeId`, which Fresh-Setup intentionally sets to null before removing stores),
+ * plus all roles, permissions, rolePermissions, and surviving users' refreshTokens.
+ */
+export async function computeFreshSetupUserIdentityFingerprint(
+  db: any,
+  excludedUserIds: string[] = []
+): Promise<string> {
+  const excludedSet = new Set(excludedUserIds);
+  const [rawUsers, roles, permissions, rolePermissions, rawTokens] = await Promise.all([
+    db.user.findMany({
+      select: {
+        id: true,
+        companyId: true,
+        roleId: true,
+        name: true,
+        email: true,
+        passwordHash: true,
+        avatar: true,
+        phone: true,
+        emailVerified: true,
+        googleId: true,
+        pendingEmail: true,
+        isActive: true,
+      },
+      orderBy: { id: "asc" },
+    }),
+    db.role.findMany({
+      select: { id: true, name: true, description: true, isSystem: true },
+      orderBy: { id: "asc" },
+    }),
+    db.permission.findMany({
+      select: { id: true, slug: true, module: true, description: true },
+      orderBy: { id: "asc" },
+    }),
+    db.rolePermission.findMany({
+      select: { roleId: true, permissionId: true },
+      orderBy: [{ roleId: "asc" }, { permissionId: "asc" }],
+    }),
+    db.refreshToken.findMany({
+      select: { id: true, userId: true, tokenHash: true },
+      orderBy: { id: "asc" },
+    }),
+  ]);
+
+  const users = rawUsers
+    .filter((u: any) => !excludedSet.has(u.id))
+    .map((u: any) => ({
+      id: u.id,
+      companyId: u.companyId,
+      roleId: u.roleId,
+      name: u.name,
+      email: u.email,
+      passwordDigest: sha256(String(u.passwordHash || "")),
+      avatar: u.avatar || null,
+      phone: u.phone || null,
+      emailVerified: Boolean(u.emailVerified),
+      googleIdDigest: u.googleId ? sha256(String(u.googleId)) : null,
+      pendingEmail: u.pendingEmail || null,
+      isActive: Boolean(u.isActive),
+    }));
+
+  const tokens = rawTokens
+    .filter((t: any) => !excludedSet.has(t.userId))
+    .map((t: any) => ({
+      id: t.id,
+      userId: t.userId,
+      tokenDigest: sha256(String(t.tokenHash || "")),
+    }));
+
+  return sha256(JSON.stringify({ users, roles, permissions, rolePermissions, refreshTokens: tokens }));
+}
+
+export async function computePreservedCompaniesAndSettingsFingerprint(
+  db: any,
+  excludedSettingIds: string[] = []
+): Promise<string> {
+  const excludedSet = new Set(excludedSettingIds);
+  const [companies, rawSettings] = await Promise.all([
+    db.company.findMany({
+      select: { id: true, name: true, code: true, email: true, currency: true },
+      orderBy: { id: "asc" },
+    }),
+    db.setting.findMany({
+      select: { id: true, companyId: true, group: true, key: true, value: true },
+      orderBy: { id: "asc" },
+    }),
+  ]);
+  const settings = excludedSet.size > 0 ? rawSettings.filter((s: any) => !excludedSet.has(s.id)) : rawSettings;
+  return sha256(JSON.stringify({ companies, settings }));
+}
+
 export async function inspectSchemaAndEngines(db: any, databaseName: string): Promise<SchemaVerificationReport> {
   if (typeof db.$queryRaw !== "function") {
     return {
       checkedViaInformationSchema: false,
       tableCount: PRESERVED_SYSTEM_TABLES.length + FK_SAFE_DELETION_PLAN.length + 2 + AMBIGUOUS_REVIEW_TABLES.length + 1,
-      migrationCount: 9,
+      migrationCount: 11,
       nonTransactionalTables: [],
-      schemaFingerprintSha256: sha256(`simulated-schema:${databaseName}:66`),
+      schemaFingerprintSha256: sha256(`simulated-schema:${databaseName}:75`),
     };
   }
 
@@ -532,6 +813,8 @@ export function computeManifestHash(payload: {
   datasetIdentitySha256: string;
   tableClassification: TablePlanEntry[];
   categoryEPlan: CategoryEResolutionPlan;
+  inactiveUserPlan?: InactiveUserCleanupPlan;
+  freshSetupPlan?: FreshSetupCleanupPlan;
 }): string {
   return sha256(
     JSON.stringify({
@@ -543,6 +826,14 @@ export function computeManifestHash(payload: {
       datasetIdentitySha256: payload.datasetIdentitySha256,
       applyCategoryE: payload.categoryEPlan.applyCategoryE,
       pruneBusinessAuditLogs: payload.categoryEPlan.pruneBusinessAuditLogs,
+      removeInactiveUsers: Boolean(payload.inactiveUserPlan?.enabled),
+      approvedInactiveUserIds: payload.inactiveUserPlan?.approvedInactiveUserIds || [],
+      protectedUserIds: payload.inactiveUserPlan?.protectedUserIds || [],
+      freshSetupMode: Boolean(payload.freshSetupPlan?.enabled),
+      freshSetupStoreIds: payload.freshSetupPlan?.storesToDeleteIds || [],
+      freshSetupWarehouseIds: payload.freshSetupPlan?.warehousesToDeleteIds || [],
+      freshSetupRegisterIds: payload.freshSetupPlan?.cashRegistersToDeleteIds || [],
+      freshSetupObsoleteSettingIds: payload.freshSetupPlan?.obsoleteSettingIdsToDelete || [],
       counts: payload.tableClassification.map((t) => ({
         table: t.table,
         action: t.action,
@@ -560,12 +851,30 @@ export async function buildCleanupManifest(
   databaseUrl: string,
   options: Pick<
     CleanupCliOptions,
-    "applyCategoryE" | "pruneBusinessAuditLogs" | "keepCategoryIds" | "keepExpenseCategoryIds" | "keepIncomeCategoryIds"
+    | "applyCategoryE"
+    | "pruneBusinessAuditLogs"
+    | "keepCategoryIds"
+    | "keepExpenseCategoryIds"
+    | "keepIncomeCategoryIds"
+    | "removeInactiveUsers"
+    | "approvedInactiveUserIds"
+    | "protectedUserIds"
+    | "freshSetupMode"
+    | "confirmFreshSetup"
   > = {}
 ): Promise<CleanupManifest> {
   const { host, database } = parseSanitizedDatabaseUrl(databaseUrl);
   const blockers: string[] = [];
   const unresolvedDependencies: string[] = [];
+
+  if (!isLocalCleanupHost(host)) {
+    blockers.push(`Remote database host "${host}" is strictly refused. Only localhost or 127.0.0.1 is permitted.`);
+  }
+  if (!isApprovedLocalCleanupDatabase(database)) {
+    blockers.push(
+      `Database target "${database}" is strictly refused. Only authorized local "dreamspos" or isolated *_test/*_scratch targets are permitted.`
+    );
+  }
 
   const [userRbacFingerprint, protectedConfigFingerprint, schemaVerification, datasetIdentitySha256] =
     await Promise.all([
@@ -584,9 +893,272 @@ export async function buildCleanupManifest(
     );
   }
 
-  // Resolve preserved user emails to protect any user-linked employee records & their HRM dependencies
-  const preservedUsers: Array<{ email: string }> = await db.user.findMany({ select: { email: true } });
-  const userEmailSet = new Set(preservedUsers.map((u) => (u.email || "").toLowerCase()));
+  // Resolve optional explicit inactive user cleanup (default: false = preserve ALL users)
+  const removeInactiveUsers = Boolean(options.removeInactiveUsers);
+  const freshSetupMode = Boolean(options.freshSetupMode);
+  const confirmFreshSetup = Boolean(options.confirmFreshSetup);
+
+  if (confirmFreshSetup && !freshSetupMode) {
+    blockers.push("--confirm-fresh-setup cannot be used without --fresh-setup.");
+  }
+  if (freshSetupMode && !confirmFreshSetup) {
+    blockers.push("--fresh-setup requires explicit --confirm-fresh-setup authorization.");
+  }
+  if (freshSetupMode && !options.applyCategoryE) {
+    blockers.push("--fresh-setup requires --apply-category-e so testing categories, brands, and units are cleanly removed.");
+  }
+
+  const approvedInactiveUserIds = [...new Set((options.approvedInactiveUserIds || []).map((id) => String(id).trim()).filter(Boolean))].sort();
+  const protectedUserIds = [...new Set((options.protectedUserIds || []).map((id) => String(id).trim()).filter(Boolean))].sort();
+  const approvedInactiveSet = new Set(approvedInactiveUserIds);
+  const protectedUserSet = new Set(protectedUserIds);
+
+  const allUsers: Array<{
+    id: string;
+    name: string;
+    email: string;
+    storeId?: string | null;
+    isActive: boolean;
+    role?: { name: string } | null;
+  }> = await db.user.findMany({
+    select: { id: true, name: true, email: true, storeId: true, isActive: true, role: { select: { name: true } } },
+    orderBy: { id: "asc" },
+  });
+
+  // Fetch audit logs and settings early so inactive user dependency & security log checks are exact
+  const allAuditLogsRaw: Array<{ id: string; userId?: string | null; action: string; entityType: string; entityId?: string | null }> =
+    await db.auditLog.findMany({
+      select: { id: true, userId: true, action: true, entityType: true, entityId: true },
+      orderBy: { id: "asc" },
+    });
+
+  const allSettingsRaw: Array<{ id: string; companyId: string; group: string; key: string; value: string }> =
+    await db.setting.findMany({
+      select: { id: true, companyId: true, group: true, key: true, value: true },
+      orderBy: { id: "asc" },
+    });
+
+  let inactiveRefreshTokenRowsToDelete: Array<{ id: string; userId: string }> = [];
+  let inactiveUserSettingIdsToDelete: string[] = [];
+  const perUserDependencies: InactiveUserDependencyDetail[] = [];
+  let securityAuditHistoryConflictCount = 0;
+  let protectedUsersFingerprintSha256 = userRbacFingerprint.fingerprintSha256;
+  let protectedRemainingConfigFingerprintSha256 = protectedConfigFingerprint.fingerprintSha256;
+
+  if (removeInactiveUsers) {
+    if (approvedInactiveUserIds.length === 0) {
+      blockers.push("--remove-inactive-users requires a non-empty --remove-inactive-user-ids allowlist.");
+    }
+    if (protectedUserIds.length === 0) {
+      blockers.push("--remove-inactive-users requires a non-empty --protected-user-ids allowlist.");
+    }
+    for (const id of approvedInactiveUserIds) {
+      if (protectedUserSet.has(id)) {
+        blockers.push(`User ID "${id}" appears in both --remove-inactive-user-ids and --protected-user-ids.`);
+      }
+    }
+
+    const userById = new Map(allUsers.map((u) => [u.id, u]));
+    for (const id of protectedUserIds) {
+      const u = userById.get(id);
+      if (!u) {
+        blockers.push(`Protected user ID "${id}" was not found in target database.`);
+      } else if (!u.isActive) {
+        blockers.push(`Protected user "${u.name}" (${u.email}) is unexpectedly inactive.`);
+      }
+    }
+    for (const id of approvedInactiveUserIds) {
+      const u = userById.get(id);
+      if (!u) {
+        blockers.push(`Approved inactive user ID "${id}" was not found in target database.`);
+      } else if (u.isActive) {
+        blockers.push(`Refusing to remove active user "${u.name}" (${u.email}, ID ${id}). Only verified inactive users may be removed.`);
+      }
+    }
+    for (const u of allUsers) {
+      if (u.isActive && !protectedUserSet.has(u.id)) {
+        blockers.push(`Active user "${u.name}" (${u.email}, ID ${u.id}) is not included in --protected-user-ids. Aborting.`);
+      } else if (!u.isActive && !approvedInactiveSet.has(u.id) && !protectedUserSet.has(u.id)) {
+        blockers.push(`Unexpected user "${u.name}" (${u.email}, ID ${u.id}) outside approved inactive/protected allowlists. Aborting.`);
+      }
+    }
+
+    if (approvedInactiveUserIds.length > 0) {
+      inactiveRefreshTokenRowsToDelete = await db.refreshToken.findMany({
+        where: { userId: { in: approvedInactiveUserIds } },
+        select: { id: true, userId: true },
+        orderBy: { id: "asc" },
+      });
+
+      for (const s of allSettingsRaw) {
+        const keyTrimmed = String(s.key || "").trim();
+        const valStr = String(s.value || "");
+        if (approvedInactiveSet.has(keyTrimmed) && !protectedUserSet.has(keyTrimmed)) {
+          inactiveUserSettingIdsToDelete.push(s.id);
+        } else {
+          for (const inactiveId of approvedInactiveUserIds) {
+            if (valStr.includes(inactiveId)) {
+              blockers.push(
+                `Setting ${s.group}.${s.key} (${s.id}) contains value reference to inactive user ${inactiveId}; manual review required.`
+              );
+            }
+          }
+        }
+      }
+
+      const [
+        allSessions,
+        allSales,
+        allCustomerPayments,
+        allStockMovements,
+        allStockTransfers,
+        allStockTransferReceipts,
+        allStockCounts,
+        allDamagedStocks,
+        allSalesOrders,
+        allSalesOrderFulfillments,
+        allAppNotifications,
+      ] = await Promise.all([
+        db.cashRegisterSession.findMany({ select: { userId: true } }),
+        db.sale.findMany({ select: { cashierId: true } }),
+        db.customerPayment.findMany({ select: { receivedById: true, reversedById: true } }),
+        db.stockMovement.findMany({ select: { performedById: true } }),
+        db.stockTransfer.findMany({ select: { dispatchedById: true } }),
+        db.stockTransferReceipt.findMany({ select: { receivedById: true, resolvedById: true } }),
+        db.stockCount.findMany({ select: { countedById: true, approvedById: true } }),
+        db.damagedStock.findMany({ select: { reportedById: true, resolvedById: true } }),
+        db.salesOrder.findMany({ select: { salespersonId: true } }),
+        db.salesOrderFulfillment.findMany({ select: { fulfilledById: true } }),
+        db.appNotification.findMany({ select: { userId: true } }),
+      ]);
+
+      for (const id of approvedInactiveUserIds) {
+        const u = userById.get(id);
+        const rtCount = inactiveRefreshTokenRowsToDelete.filter((t) => t.userId === id).length;
+        const userSettingIds = allSettingsRaw
+          .filter((s) => approvedInactiveSet.has(String(s.key || "").trim()) && String(s.key || "").trim() === id)
+          .map((s) => s.id);
+        const sessionsCount = allSessions.filter((r: any) => r.userId === id).length;
+        const salesCount = allSales.filter((r: any) => r.cashierId === id).length;
+        const cpCount = allCustomerPayments.filter((r: any) => r.receivedById === id || r.reversedById === id).length;
+        const stockActorRefsCount =
+          allStockMovements.filter((r: any) => r.performedById === id).length +
+          allStockTransfers.filter((r: any) => r.dispatchedById === id).length +
+          allStockTransferReceipts.filter((r: any) => r.receivedById === id || r.resolvedById === id).length +
+          allStockCounts.filter((r: any) => r.countedById === id || r.approvedById === id).length +
+          allDamagedStocks.filter((r: any) => r.reportedById === id || r.resolvedById === id).length;
+        const soActorRefsCount =
+          allSalesOrders.filter((r: any) => r.salespersonId === id).length +
+          allSalesOrderFulfillments.filter((r: any) => r.fulfilledById === id).length;
+        const notifCount = allAppNotifications.filter((r: any) => r.userId === id).length;
+
+        const preservedLogsAsActor = allAuditLogsRaw.filter(
+          (l) =>
+            l.userId === id &&
+            (PROTECTED_AUDIT_ACTIONS_REGEX.test(l.action || "") ||
+              PROTECTED_AUDIT_ENTITIES.has((l.entityType || "").toUpperCase()) ||
+              !options.pruneBusinessAuditLogs)
+        );
+        const preservedLogsAsEntity = allAuditLogsRaw.filter(
+          (l) =>
+            l.entityId === id &&
+            (PROTECTED_AUDIT_ACTIONS_REGEX.test(l.action || "") ||
+              PROTECTED_AUDIT_ENTITIES.has((l.entityType || "").toUpperCase()) ||
+              !options.pruneBusinessAuditLogs)
+        );
+
+        if (preservedLogsAsActor.length > 0) {
+          securityAuditHistoryConflictCount += preservedLogsAsActor.length;
+          blockers.push(
+            `Audit log FK conflict: ${preservedLogsAsActor.length} preserved audit log(s) reference inactive user "${u?.email || id}" via user_id (ON DELETE SET NULL would erase actor link).`
+          );
+        }
+
+        perUserDependencies.push({
+          userId: id,
+          name: u?.name || "(missing)",
+          email: u?.email || "(missing)",
+          role: u?.role?.name || "(unknown)",
+          isActive: Boolean(u?.isActive),
+          refreshTokensCount: rtCount,
+          userSpecificSettingIds: userSettingIds,
+          cashRegisterSessionsCount: sessionsCount,
+          salesCount,
+          customerPaymentsCount: cpCount,
+          stockActorRefsCount,
+          salesOrderActorRefsCount: soActorRefsCount,
+          appNotificationsCount: notifCount,
+          preservedSecurityAuditLogsAsActorCount: preservedLogsAsActor.length,
+          preservedSecurityAuditLogsAsEntityCount: preservedLogsAsEntity.length,
+        });
+      }
+    }
+
+    const [protUsersFp, remConfigFp] = await Promise.all([
+      computeProtectedUsersFingerprint(db, protectedUserIds),
+      computeProtectedConfigFingerprint(db, inactiveUserSettingIdsToDelete),
+    ]);
+    protectedUsersFingerprintSha256 = protUsersFp;
+    protectedRemainingConfigFingerprintSha256 = remConfigFp.fingerprintSha256;
+  }
+
+  // Resolve optional explicit Fresh-Setup plan (default: false = preserve stores, warehouses, registers, M. Bilal brand, Piece unit)
+  const [allStoresRaw, allWarehousesRaw, allRegistersRaw] = freshSetupMode
+    ? await Promise.all([
+        db.store.findMany({ select: { id: true, name: true, code: true }, orderBy: { id: "asc" } }),
+        db.warehouse.findMany({ select: { id: true, name: true, code: true }, orderBy: { id: "asc" } }),
+        db.cashRegister.findMany({ select: { id: true, name: true, terminalId: true, storeId: true }, orderBy: { id: "asc" } }),
+      ])
+    : [[], [], []];
+
+  const freshSetupObsoleteSettingIds = freshSetupMode
+    ? allSettingsRaw.filter((s) => isObsoleteFreshSetupSetting(s)).map((s) => s.id)
+    : [];
+  const combinedSettingDeleteIds = Array.from(
+    new Set([...inactiveUserSettingIdsToDelete, ...freshSetupObsoleteSettingIds])
+  ).sort();
+  const combinedSettingDeleteSet = new Set(combinedSettingDeleteIds);
+  const preservedFreshSettings = freshSetupMode
+    ? allSettingsRaw
+        .filter((s) => !combinedSettingDeleteSet.has(s.id))
+        .map((s) => ({
+          id: s.id,
+          label: `${s.group}.${s.key}`,
+          reason: "Preserved application/system setting",
+        }))
+    : [];
+
+  const usersToUnassignStoreIds = freshSetupMode
+    ? allUsers
+        .filter((u) => !(removeInactiveUsers && approvedInactiveSet.has(u.id)) && Boolean(u.storeId))
+        .map((u) => u.id)
+    : [];
+
+  const [freshSetupUserIdentityFingerprintSha256, preservedCompaniesAndSettingsFingerprintSha256] =
+    freshSetupMode
+      ? await Promise.all([
+          computeFreshSetupUserIdentityFingerprint(db, removeInactiveUsers ? approvedInactiveUserIds : []),
+          computePreservedCompaniesAndSettingsFingerprint(db, combinedSettingDeleteIds),
+        ])
+      : ["", ""];
+
+  const freshSetupPlan: FreshSetupCleanupPlan = {
+    enabled: freshSetupMode,
+    storesToDeleteIds: allStoresRaw.map((s: any) => s.id),
+    warehousesToDeleteIds: allWarehousesRaw.map((w: any) => w.id),
+    cashRegistersToDeleteIds: allRegistersRaw.map((r: any) => r.id),
+    usersToUnassignStoreIds,
+    obsoleteSettingIdsToDelete: combinedSettingDeleteIds,
+    preservedSettingDetails: preservedFreshSettings,
+    freshSetupUserIdentityFingerprintSha256,
+    preservedCompaniesAndSettingsFingerprintSha256,
+  };
+
+  // Resolve surviving user emails to protect any user-linked employee records & their HRM dependencies
+  const survivingUsers = removeInactiveUsers
+    ? allUsers.filter((u) => !approvedInactiveSet.has(u.id))
+    : allUsers;
+  const userEmailSet = new Set(survivingUsers.map((u) => (u.email || "").toLowerCase()));
   const allEmployees: Array<{
     id: string;
     empCode?: string;
@@ -606,18 +1178,126 @@ export async function buildCleanupManifest(
   // Category A: Preserved System Tables (10 Prisma models + _prisma_migrations)
   for (const item of PRESERVED_SYSTEM_TABLES) {
     const count = await db[item.model].count();
-    tableClassification.push({
-      model: item.model,
-      table: item.table,
-      category: "A_PRESERVE",
-      action: "PRESERVE",
-      currentCount: count,
-      proposedDeleteCount: 0,
-      proposedPreserveCount: count,
-      proposedResetCount: 0,
-      expectedPostCleanupCount: count,
-      notes: item.notes,
-    });
+    if (removeInactiveUsers && item.model === "user") {
+      const delCount = approvedInactiveUserIds.filter((id) => allUsers.some((u) => u.id === id)).length;
+      const keepCount = count - delCount;
+      tableClassification.push({
+        model: item.model,
+        table: item.table,
+        category: "A_PRESERVE",
+        action: "SELECTIVE_CLEANUP",
+        currentCount: count,
+        proposedDeleteCount: delCount,
+        proposedPreserveCount: keepCount,
+        proposedResetCount: 0,
+        expectedPostCleanupCount: keepCount,
+        preservedRecords: allUsers
+          .filter((u) => protectedUserSet.has(u.id))
+          .map((u) => ({ id: u.id, label: `${u.name} (${u.email})`, reason: "Explicitly protected active user" })),
+        proposedDeleteIds: approvedInactiveUserIds,
+        notes: "Remove strictly allowlisted inactive users; preserve protected active users",
+      });
+    } else if (removeInactiveUsers && item.model === "refreshToken") {
+      const delCount = inactiveRefreshTokenRowsToDelete.length;
+      const keepCount = count - delCount;
+      tableClassification.push({
+        model: item.model,
+        table: item.table,
+        category: "A_PRESERVE",
+        action: delCount > 0 ? "SELECTIVE_CLEANUP" : "PRESERVE",
+        currentCount: count,
+        proposedDeleteCount: delCount,
+        proposedPreserveCount: keepCount,
+        proposedResetCount: 0,
+        expectedPostCleanupCount: keepCount,
+        proposedDeleteIds: inactiveRefreshTokenRowsToDelete.map((t) => t.id),
+        notes: "Preserve protected active users' refresh tokens; remove inactive users' tokens",
+      });
+    } else if (removeInactiveUsers && item.model === "setting") {
+      const delCount = inactiveUserSettingIdsToDelete.length;
+      const keepCount = count - delCount;
+      tableClassification.push({
+        model: item.model,
+        table: item.table,
+        category: "A_PRESERVE",
+        action: delCount > 0 ? "SELECTIVE_CLEANUP" : "PRESERVE",
+        currentCount: count,
+        proposedDeleteCount: delCount,
+        proposedPreserveCount: keepCount,
+        proposedResetCount: 0,
+        expectedPostCleanupCount: keepCount,
+        proposedDeleteIds: inactiveUserSettingIdsToDelete,
+        notes: "Preserve global POS settings and active user register assignments; remove inactive user-scoped settings",
+      });
+    } else if (freshSetupMode && (item.model === "store" || item.model === "warehouse" || item.model === "cashRegister")) {
+      const ids =
+        item.model === "store"
+          ? freshSetupPlan.storesToDeleteIds
+          : item.model === "warehouse"
+          ? freshSetupPlan.warehousesToDeleteIds
+          : freshSetupPlan.cashRegistersToDeleteIds;
+      tableClassification.push({
+        model: item.model,
+        table: item.table,
+        category: "A_PRESERVE",
+        action: "DELETE_ALL",
+        currentCount: count,
+        proposedDeleteCount: count,
+        proposedPreserveCount: 0,
+        proposedResetCount: 0,
+        expectedPostCleanupCount: 0,
+        proposedDeleteIds: ids,
+        notes: "Fresh-Setup mode: remove existing testing/local configuration so client configures fresh",
+      });
+    } else if (freshSetupMode && item.model === "setting") {
+      const delCount = freshSetupPlan.obsoleteSettingIdsToDelete.length;
+      const keepCount = count - delCount;
+      tableClassification.push({
+        model: item.model,
+        table: item.table,
+        category: "A_PRESERVE",
+        action: delCount > 0 ? "SELECTIVE_CLEANUP" : "PRESERVE",
+        currentCount: count,
+        proposedDeleteCount: delCount,
+        proposedPreserveCount: keepCount,
+        proposedResetCount: 0,
+        expectedPostCleanupCount: keepCount,
+        preservedRecords: freshSetupPlan.preservedSettingDetails,
+        proposedDeleteIds: freshSetupPlan.obsoleteSettingIdsToDelete,
+        notes: "Fresh-Setup mode: remove obsolete USER_REGISTER_ASSIGNMENT and NY template placeholder BUSINESS settings; preserve required application settings",
+      });
+    } else if (freshSetupMode && item.model === "user") {
+      tableClassification.push({
+        model: item.model,
+        table: item.table,
+        category: "A_PRESERVE",
+        action: "PRESERVE",
+        currentCount: count,
+        proposedDeleteCount: 0,
+        proposedPreserveCount: count,
+        proposedResetCount: freshSetupPlan.usersToUnassignStoreIds.length,
+        expectedPostCleanupCount: count,
+        preservedRecords: allUsers.map((u) => ({
+          id: u.id,
+          label: `${u.name} (${u.email})`,
+          reason: "Preserved active user (obsolete storeId cleared to null; credentials/role intact)",
+        })),
+        notes: "Preserve ALL active users, passwords, and roles; set obsolete storeId = null before deleting stores",
+      });
+    } else {
+      tableClassification.push({
+        model: item.model,
+        table: item.table,
+        category: "A_PRESERVE",
+        action: "PRESERVE",
+        currentCount: count,
+        proposedDeleteCount: 0,
+        proposedPreserveCount: count,
+        proposedResetCount: 0,
+        expectedPostCleanupCount: count,
+        notes: item.notes,
+      });
+    }
   }
 
   // Category B & C: Transaction & Testing Master Tables
@@ -713,7 +1393,6 @@ export async function buildCleanupManifest(
     designations,
     shifts,
     leaveTypes,
-    auditLogs,
   ] = await Promise.all([
     db.brand.findMany({ select: { id: true, name: true }, orderBy: { id: "asc" } }),
     db.unit.findMany({ select: { id: true, name: true, shortName: true }, orderBy: { id: "asc" } }),
@@ -725,13 +1404,25 @@ export async function buildCleanupManifest(
     db.designation.findMany({ select: { id: true, name: true }, orderBy: { id: "asc" } }),
     db.shift.findMany({ select: { id: true, name: true }, orderBy: { id: "asc" } }),
     db.leaveType.findMany({ select: { id: true, name: true }, orderBy: { id: "asc" } }),
-    db.auditLog.findMany({ select: { id: true, action: true, entityType: true }, orderBy: { id: "asc" } }),
   ]);
+  const auditLogs = allAuditLogsRaw;
+
+  const inactiveUserPlan: InactiveUserCleanupPlan = {
+    enabled: removeInactiveUsers,
+    approvedInactiveUserIds,
+    protectedUserIds,
+    inactiveRefreshTokensToDelete: inactiveRefreshTokenRowsToDelete.length,
+    inactiveUserSettingIdsToDelete,
+    perUserDependencies,
+    protectedUsersFingerprintSha256,
+    protectedRemainingConfigFingerprintSha256,
+    securityAuditHistoryConflictCount,
+  };
 
   const brandsToPreserve: PreservedRecordDetail[] = [];
   const brandsToDeleteIds: string[] = [];
   for (const b of brands) {
-    if (isOfficialMBilalBrand(b.name)) {
+    if (!freshSetupMode && isOfficialMBilalBrand(b.name)) {
       brandsToPreserve.push({ id: b.id, label: b.name, reason: "Official M. Bilal brand" });
     } else {
       brandsToDeleteIds.push(b.id);
@@ -741,13 +1432,13 @@ export async function buildCleanupManifest(
   const unitsToPreserve: PreservedRecordDetail[] = [];
   const unitsToDeleteIds: string[] = [];
   for (const u of units) {
-    if (isLegitimatePiecesUnit(u)) {
+    if (!freshSetupMode && isLegitimatePiecesUnit(u)) {
       unitsToPreserve.push({ id: u.id, label: `${u.name} (${u.shortName})`, reason: "Legitimate Pieces/Pcs system unit" });
     } else {
       unitsToDeleteIds.push(u.id);
     }
   }
-  if (unitsToPreserve.length === 0) {
+  if (!freshSetupMode && unitsToPreserve.length === 0) {
     categoryEWarnings.push("No legitimate Pieces/Pcs unit found; none will be auto-created during cleanup.");
   }
 
@@ -937,6 +1628,8 @@ export async function buildCleanupManifest(
     datasetIdentitySha256,
     tableClassification,
     categoryEPlan,
+    inactiveUserPlan,
+    freshSetupPlan,
   });
 
   const deletionOrder = [
@@ -947,8 +1640,8 @@ export async function buildCleanupManifest(
       ? [
           "subcategories (selective)",
           "categories (selective)",
-          "brands (selective — preserve M. Bilal)",
-          "units (selective — preserve Pieces/Pcs)",
+          freshSetupMode ? "brands (all — fresh-setup mode)" : "brands (selective — preserve M. Bilal)",
+          freshSetupMode ? "units (all — fresh-setup mode)" : "units (selective — preserve Pieces/Pcs)",
           "expense_categories (selective)",
           "income_categories (selective)",
           "departments (selective)",
@@ -958,10 +1651,26 @@ export async function buildCleanupManifest(
         ]
       : []),
     ...(pruneBusinessAuditLogs ? ["audit_logs (testing business logs only; auth/RBAC preserved)"] : []),
+    ...(removeInactiveUsers
+      ? [
+          "refresh_tokens (allowlisted inactive users only)",
+          "settings (allowlisted inactive user-scoped settings only)",
+          "users (explicitly allowlisted inactive users only)",
+        ]
+      : []),
+    ...(freshSetupMode
+      ? [
+          "settings (obsolete USER_REGISTER_ASSIGNMENT & template placeholders only)",
+          "users (set store_id = NULL on preserved active users)",
+          "cash_registers (all — fresh-setup mode)",
+          "stores (all — fresh-setup mode)",
+          "warehouses (all — fresh-setup mode)",
+        ]
+      : []),
   ];
 
   return {
-    version: "2.0.0",
+    version: "2.2.0",
     generatedAt: new Date().toISOString(),
     targetHost: host,
     targetDatabase: database,
@@ -972,6 +1681,8 @@ export async function buildCleanupManifest(
     deletionOrder,
     tableClassification,
     categoryEPlan,
+    inactiveUserPlan,
+    freshSetupPlan,
     unresolvedDependencies,
     summary: {
       totalTablesClassified: tableClassification.length + 1, // + _prisma_migrations
@@ -979,6 +1690,9 @@ export async function buildCleanupManifest(
       transactionRecordsToDelete,
       testingMasterRecordsToDelete,
       categoryERecordsToDelete,
+      inactiveUsersToDelete: removeInactiveUsers ? approvedInactiveUserIds.length : 0,
+      inactiveRefreshTokensToDelete: removeInactiveUsers ? inactiveRefreshTokenRowsToDelete.length : 0,
+      inactiveSettingsToDelete: removeInactiveUsers ? inactiveUserSettingIdsToDelete.length : 0,
       accountsToResetBalance: accountCount,
       walkInCustomersToReset: walkInCustomers.length,
       testingCustomersToDelete: testingCustomers.length,
@@ -1098,8 +1812,15 @@ export async function runHandoverCleanup(
   const deletedCounts: Record<string, number> = {};
   let accountsReset = 0;
   let walkInCustomersReset = 0;
+  let usersUnassignedStoreCount = 0;
   let postUserFingerprint: UserRbacFingerprint | undefined;
   let postConfigFingerprint: ProtectedConfigFingerprint | undefined;
+  let postProtectedUsersFingerprintSha256: string | undefined;
+  let postFreshSetupUserIdentityFingerprintSha256: string | undefined;
+  const inactivePlan = liveManifest.inactiveUserPlan;
+  const inactiveRemovalEnabled = Boolean(inactivePlan?.enabled);
+  const freshPlan = liveManifest.freshSetupPlan;
+  const freshSetupEnabled = Boolean(freshPlan?.enabled);
 
   // --- SINGLE ATOMIC TRANSACTIONAL CLEANUP ---
   await prismaClient.$transaction(
@@ -1113,11 +1834,31 @@ export async function runHandoverCleanup(
         throw new Error("Protected system config changed immediately before transaction start. Aborting.");
       }
 
+      const preTxProtectedUsersFp = inactiveRemovalEnabled
+        ? await computeProtectedUsersFingerprint(tx, inactivePlan!.protectedUserIds)
+        : undefined;
+      const preTxRemainingConfigFp = inactiveRemovalEnabled
+        ? await computeProtectedConfigFingerprint(tx, inactivePlan!.inactiveUserSettingIdsToDelete)
+        : undefined;
+      const preTxFreshUserIdFp = freshSetupEnabled
+        ? await computeFreshSetupUserIdentityFingerprint(
+            tx,
+            inactiveRemovalEnabled ? inactivePlan!.approvedInactiveUserIds : []
+          )
+        : undefined;
+      const preTxFreshCompaniesAndSettingsFp = freshSetupEnabled
+        ? await computePreservedCompaniesAndSettingsFingerprint(tx, freshPlan!.obsoleteSettingIdsToDelete)
+        : undefined;
+
       // 1. Delete Category B + C in strict FK-safe order
       for (const item of FK_SAFE_DELETION_PLAN) {
         if (item.model === "employee") {
-          const preservedUsers: Array<{ email: string }> = await tx.user.findMany({ select: { email: true } });
-          const protectedEmails = preservedUsers.map((u) => u.email).filter(Boolean);
+          const allTxUsers: Array<{ id: string; email: string }> = await tx.user.findMany({
+            select: { id: true, email: true },
+          });
+          const inactiveSet = new Set(inactiveRemovalEnabled ? inactivePlan!.approvedInactiveUserIds : []);
+          const survivingUsers = allTxUsers.filter((u) => !inactiveSet.has(u.id));
+          const protectedEmails = survivingUsers.map((u) => u.email).filter(Boolean);
           const res = await tx.employee.deleteMany({
             where:
               protectedEmails.length > 0
@@ -1186,15 +1927,152 @@ export async function runHandoverCleanup(
         ).count;
       }
 
-      // 5. PRE-COMMIT USER, RBAC & PROTECTED CONFIG INTEGRITY GATES
-      postUserFingerprint = await computeUserRbacFingerprint(tx);
-      if (postUserFingerprint.fingerprintSha256 !== preTxUserFp.fingerprintSha256) {
-        throw new Error("CRITICAL INTEGRITY FAILURE: User/RBAC fingerprint changed during cleanup! Rolling back.");
+      // 4b. Explicit Approved Inactive User Cleanup (STRICT allowlist only — never runs by default)
+      if (inactiveRemovalEnabled && inactivePlan) {
+        const targetInactiveIds = inactivePlan.approvedInactiveUserIds;
+        const activeConflictCount = await tx.user.count({
+          where: { id: { in: targetInactiveIds }, isActive: true },
+        });
+        if (activeConflictCount > 0) {
+          throw new Error("CRITICAL SAFETY ABORT: One or more target user IDs became active before deletion.");
+        }
+
+        const remainingActorAuditRefs = await tx.auditLog.count({
+          where: { userId: { in: targetInactiveIds } },
+        });
+        if (remainingActorAuditRefs > 0) {
+          throw new Error(
+            `CRITICAL SAFETY ABORT: ${remainingActorAuditRefs} preserved audit log(s) reference removed user(s) via user_id.`
+          );
+        }
+
+        deletedCounts["refresh_tokens"] = (
+          await tx.refreshToken.deleteMany({ where: { userId: { in: targetInactiveIds } } })
+        ).count;
+
+        deletedCounts["settings"] =
+          inactivePlan.inactiveUserSettingIdsToDelete.length > 0
+            ? (await tx.setting.deleteMany({ where: { id: { in: inactivePlan.inactiveUserSettingIdsToDelete } } })).count
+            : 0;
+
+        const userDelRes = await tx.user.deleteMany({
+          where: { id: { in: targetInactiveIds }, isActive: false },
+        });
+        deletedCounts["users"] = userDelRes.count;
+        if (userDelRes.count !== targetInactiveIds.length) {
+          throw new Error(
+            `CRITICAL SAFETY ABORT: Expected to delete ${targetInactiveIds.length} inactive user(s), actually deleted ${userDelRes.count}.`
+          );
+        }
+
+        if (options.injectFailureAfterTable && options.injectFailureAfterTable === "users") {
+          throw new Error('Injected failure after cleaning table "users" to verify atomic rollback.');
+        }
       }
 
+      // 4c. Explicit Complete Fresh-Setup Cleanup (ONLY with --fresh-setup --confirm-fresh-setup)
+      if (freshSetupEnabled && freshPlan) {
+        if (freshPlan.obsoleteSettingIdsToDelete.length > 0) {
+          const prevDel = deletedCounts["settings"] || 0;
+          const setDel = await tx.setting.deleteMany({
+            where: { id: { in: freshPlan.obsoleteSettingIdsToDelete } },
+          });
+          deletedCounts["settings"] = prevDel + setDel.count;
+        }
+
+        // Unassign obsolete storeId on surviving active users BEFORE deleting stores (never deletes users!)
+        const unassignRes = await tx.user.updateMany({
+          where: { storeId: { not: null } },
+          data: { storeId: null },
+        });
+        usersUnassignedStoreCount = unassignRes.count;
+
+        deletedCounts["cash_registers"] = (await tx.cashRegister.deleteMany({})).count;
+        if (options.injectFailureAfterTable === "cash_registers") {
+          throw new Error('Injected failure after cleaning table "cash_registers" to verify atomic rollback.');
+        }
+
+        deletedCounts["stores"] = (await tx.store.deleteMany({})).count;
+        if (options.injectFailureAfterTable === "stores") {
+          throw new Error('Injected failure after cleaning table "stores" to verify atomic rollback.');
+        }
+
+        deletedCounts["warehouses"] = (await tx.warehouse.deleteMany({})).count;
+        if (options.injectFailureAfterTable === "warehouses") {
+          throw new Error('Injected failure after cleaning table "warehouses" to verify atomic rollback.');
+        }
+      }
+
+      // 5. PRE-COMMIT USER, RBAC & PROTECTED CONFIG INTEGRITY GATES
+      postUserFingerprint = await computeUserRbacFingerprint(tx);
       postConfigFingerprint = await computeProtectedConfigFingerprint(tx);
-      if (postConfigFingerprint.fingerprintSha256 !== preTxConfigFp.fingerprintSha256) {
-        throw new Error("CRITICAL INTEGRITY FAILURE: Protected config fingerprint changed during cleanup! Rolling back.");
+
+      if (freshSetupEnabled && freshPlan) {
+        postFreshSetupUserIdentityFingerprintSha256 = await computeFreshSetupUserIdentityFingerprint(tx);
+        if (postFreshSetupUserIdentityFingerprintSha256 !== preTxFreshUserIdFp) {
+          throw new Error(
+            "CRITICAL INTEGRITY FAILURE: Surviving user identities, password hashes, or RBAC roles changed during fresh-setup cleanup! Rolling back."
+          );
+        }
+        const expectedSurvivingUsers = inactiveRemovalEnabled
+          ? inactivePlan!.protectedUserIds.length
+          : preTxUserFp.userCount;
+        if (postUserFingerprint.userCount !== expectedSurvivingUsers) {
+          throw new Error(
+            `CRITICAL INTEGRITY FAILURE: Expected ${expectedSurvivingUsers} surviving active users, found ${postUserFingerprint.userCount}.`
+          );
+        }
+        const remainingStoreAssigned = await tx.user.count({ where: { storeId: { not: null } } });
+        if (remainingStoreAssigned !== 0) {
+          throw new Error(
+            `CRITICAL INTEGRITY FAILURE: ${remainingStoreAssigned} user(s) still reference a deleted storeId.`
+          );
+        }
+        if (
+          postConfigFingerprint.storeCount !== 0 ||
+          postConfigFingerprint.warehouseCount !== 0 ||
+          postConfigFingerprint.cashRegisterCount !== 0
+        ) {
+          throw new Error(
+            `CRITICAL INTEGRITY FAILURE: Fresh-Setup expected 0 stores/warehouses/registers, found stores=${postConfigFingerprint.storeCount}, warehouses=${postConfigFingerprint.warehouseCount}, registers=${postConfigFingerprint.cashRegisterCount}.`
+          );
+        }
+        const postCompaniesAndSettingsFp = await computePreservedCompaniesAndSettingsFingerprint(tx);
+        if (postCompaniesAndSettingsFp !== preTxFreshCompaniesAndSettingsFp) {
+          throw new Error(
+            "CRITICAL INTEGRITY FAILURE: Preserved company record or non-template system settings changed during fresh-setup cleanup! Rolling back."
+          );
+        }
+      } else if (inactiveRemovalEnabled && inactivePlan) {
+        postProtectedUsersFingerprintSha256 = await computeProtectedUsersFingerprint(tx, inactivePlan.protectedUserIds);
+        if (postProtectedUsersFingerprintSha256 !== preTxProtectedUsersFp) {
+          throw new Error(
+            "CRITICAL INTEGRITY FAILURE: Protected active users or RBAC state changed during cleanup! Rolling back."
+          );
+        }
+        if (postUserFingerprint.userCount !== inactivePlan.protectedUserIds.length) {
+          throw new Error(
+            `CRITICAL INTEGRITY FAILURE: Expected ${inactivePlan.protectedUserIds.length} surviving users, found ${postUserFingerprint.userCount}.`
+          );
+        }
+        const survivingInactiveCount = await tx.user.count({ where: { isActive: false } });
+        if (survivingInactiveCount !== 0) {
+          throw new Error(
+            `CRITICAL INTEGRITY FAILURE: ${survivingInactiveCount} inactive user(s) still remain after approved cleanup.`
+          );
+        }
+        if (postConfigFingerprint.fingerprintSha256 !== preTxRemainingConfigFp!.fingerprintSha256) {
+          throw new Error(
+            "CRITICAL INTEGRITY FAILURE: Global POS configuration or active user register settings changed during cleanup! Rolling back."
+          );
+        }
+      } else {
+        if (postUserFingerprint.fingerprintSha256 !== preTxUserFp.fingerprintSha256) {
+          throw new Error("CRITICAL INTEGRITY FAILURE: User/RBAC fingerprint changed during cleanup! Rolling back.");
+        }
+        if (postConfigFingerprint.fingerprintSha256 !== preTxConfigFp.fingerprintSha256) {
+          throw new Error("CRITICAL INTEGRITY FAILURE: Protected config fingerprint changed during cleanup! Rolling back.");
+        }
       }
 
       // 6. PRE-COMMIT ZERO-TRANSACTION ASSERTION
@@ -1218,10 +2096,13 @@ export async function runHandoverCleanup(
               executedAt: new Date().toISOString(),
               preservedUsers: postUserFingerprint.userCount,
               preservedRoles: postUserFingerprint.roleCount,
+              removedInactiveUsers: inactiveRemovalEnabled ? deletedCounts["users"] || 0 : 0,
               accountsReset,
               walkInCustomersReset,
               applyCategoryE: catE.applyCategoryE,
               pruneBusinessAuditLogs: catE.pruneBusinessAuditLogs,
+              freshSetupMode: freshSetupEnabled,
+              usersUnassignedStoreCount,
               deletedCounts,
             }),
           },
@@ -1238,8 +2119,11 @@ export async function runHandoverCleanup(
     deletedCounts,
     accountsReset,
     walkInCustomersReset,
+    usersUnassignedStoreCount,
     postCleanupUserRbacFingerprint: postUserFingerprint,
     postCleanupConfigFingerprint: postConfigFingerprint,
+    postCleanupProtectedUsersFingerprintSha256: postProtectedUsersFingerprintSha256,
+    postCleanupFreshSetupUserIdentityFingerprintSha256: postFreshSetupUserIdentityFingerprintSha256,
     auditLogRecorded: true,
   };
 }
@@ -1265,6 +2149,14 @@ export function parseCleanupArgs(argv: string[]): CleanupCliOptions {
     else if (arg === "--keep-category-ids") opts.keepCategoryIds = (argv[++i] || "").split(",").filter(Boolean);
     else if (arg === "--keep-expense-category-ids") opts.keepExpenseCategoryIds = (argv[++i] || "").split(",").filter(Boolean);
     else if (arg === "--keep-income-category-ids") opts.keepIncomeCategoryIds = (argv[++i] || "").split(",").filter(Boolean);
+    else if (arg === "--remove-inactive-users") opts.removeInactiveUsers = true;
+    else if (arg === "--remove-inactive-user-ids") opts.approvedInactiveUserIds = (argv[++i] || "").split(",").map((s) => s.trim()).filter(Boolean);
+    else if (arg === "--protected-user-ids") opts.protectedUserIds = (argv[++i] || "").split(",").map((s) => s.trim()).filter(Boolean);
+    else if (arg === "--fresh-setup") opts.freshSetupMode = true;
+    else if (arg === "--confirm-fresh-setup") opts.confirmFreshSetup = true;
+    else if (arg.startsWith("--")) {
+      throw new Error(`Unsupported CLI option: "${arg}"`);
+    }
   }
   return opts;
 }

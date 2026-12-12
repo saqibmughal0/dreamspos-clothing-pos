@@ -135,6 +135,7 @@ describe("Stock Adjustment Operations — Real Data, Atomic Stock, RBAC & Safe R
 
     vi.spyOn(prisma, "$transaction").mockImplementation(async (cb: any) => {
       const tx = {
+        $queryRaw: vi.fn().mockResolvedValue([{ quantity: 1, reserved_quantity: 0 }]),
         warehouse: { findFirst: vi.fn().mockResolvedValue({ id: whId, companyId: companyA }) },
         stockAdjustment: {
           create: vi.fn().mockResolvedValue({ id: adjId }),
@@ -179,6 +180,7 @@ describe("Stock Adjustment Operations — Real Data, Atomic Stock, RBAC & Safe R
   it("4. Blocks SUBTRACT stock adjustment when stock is insufficient (prevents negative stock)", async () => {
     vi.spyOn(prisma, "$transaction").mockImplementation(async (cb: any) => {
       const tx = {
+        $queryRaw: vi.fn().mockResolvedValue([{ quantity: 1, reserved_quantity: 0 }]),
         warehouse: { findFirst: vi.fn().mockResolvedValue({ id: whId, companyId: companyA }) },
         stockAdjustment: { create: vi.fn().mockResolvedValue({ id: adjId }) },
         product: { findFirst: vi.fn().mockResolvedValue({ id: prodId, name: "Product-1", costPrice: 1000 }) },
@@ -230,6 +232,7 @@ describe("Stock Adjustment Operations — Real Data, Atomic Stock, RBAC & Safe R
           updateMany: vi.fn().mockResolvedValue({ count: 1 }),
           create: vi.fn().mockResolvedValue({ id: "rev-1", adjustmentNumber: "REV-1001" }),
         },
+        $queryRaw: vi.fn().mockResolvedValue([{ quantity: 5, reserved_quantity: 0 }]),
         stockBalance: {
           findUnique: vi.fn().mockResolvedValue({ quantity: 5 }),
           update: balanceUpdate,

@@ -120,6 +120,11 @@ import StoreList from "../core/modals/peoples/storelist";
 import Managestock from "../feature-module/stock/managestock";
 import StockAdjustment from "../feature-module/stock/stockAdjustment";
 import StockTransfer from "../feature-module/stock/stockTransfer";
+import StockReceiving from "../feature-module/stock/stockReceiving";
+import StockCount from "../feature-module/stock/stockCount";
+import InTransitStock from "../feature-module/stock/inTransitStock";
+import DamagedStock from "../feature-module/stock/damagedStock";
+import StockMovementHistory from "../feature-module/stock/stockMovementHistory";
 import SalesReport from "../feature-module/Reports/salesreport";
 import PurchaseReport from "../feature-module/Reports/purchasereport";
 import InventoryReport from "../feature-module/Reports/inventoryreport";
@@ -145,6 +150,9 @@ import AttendanceAdmin from "../feature-module/hrm/attendanceadmin";
 import Payslip from "../feature-module/hrm/payslip";
 import Holidays from "../feature-module/hrm/holidays";
 import SalesList from "../feature-module/sales/saleslist";
+import CreateSale from "../feature-module/sales/createSale";
+import SalesOrders from "../feature-module/sales/salesOrders";
+import CashRegisterShifts from "../feature-module/sales/cashRegisterShifts";
 import SalesReturn from "../feature-module/sales/salesreturn";
 import QuotationList from "../feature-module/sales/quotationlist";
 import Notes from "../feature-module/Application/notes";
@@ -1199,6 +1207,41 @@ export const publicRoutes = [
     route: Route,
   },
   {
+    id: 891,
+    path: routes.stockreceiving,
+    name: "stockreceiving",
+    element: <StockReceiving />,
+    route: Route,
+  },
+  {
+    id: 892,
+    path: routes.stockcount,
+    name: "stockcount",
+    element: <StockCount />,
+    route: Route,
+  },
+  {
+    id: 893,
+    path: routes.intransitstock,
+    name: "intransitstock",
+    element: <InTransitStock />,
+    route: Route,
+  },
+  {
+    id: 894,
+    path: routes.damagedstock,
+    name: "damagedstock",
+    element: <DamagedStock />,
+    route: Route,
+  },
+  {
+    id: 895,
+    path: routes.stockmovementhistory,
+    name: "stockmovementhistory",
+    element: <StockMovementHistory />,
+    route: Route,
+  },
+  {
     id: 90,
     path: routes.salesreport,
     name: "salesreport",
@@ -1379,6 +1422,27 @@ export const publicRoutes = [
     path: routes.saleslist,
     name: "saleslist",
     element: <SalesList />,
+    route: Route,
+  },
+  {
+    id: 1021,
+    path: routes.createsale,
+    name: "createsale",
+    element: <CreateSale />,
+    route: Route,
+  },
+  {
+    id: 1022,
+    path: routes.salesorders,
+    name: "salesorders",
+    element: <SalesOrders />,
+    route: Route,
+  },
+  {
+    id: 1023,
+    path: routes.cashregistershifts,
+    name: "cashregistershifts",
+    element: <CashRegisterShifts />,
     route: Route,
   },
   {

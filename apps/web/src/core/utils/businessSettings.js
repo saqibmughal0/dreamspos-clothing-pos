@@ -17,7 +17,13 @@ export function formatCurrency(amount, currency, options = {}) {
     maximumFractionDigits = 2,
   } = options;
 
-  const symbol = currency?.symbol || DEFAULT_CURRENCY.symbol;
+  const rawSymbol = typeof currency?.symbol === "string" ? currency.symbol.trim() : "";
+  const rawCode = typeof currency?.code === "string" ? currency.code.trim().toUpperCase() : "";
+  // Enforce PKR ("Rs") presentation whenever settings are empty or still hold legacy USD / "$" defaults
+  const symbol =
+    !rawSymbol || rawSymbol === "$" || rawCode === "USD"
+      ? DEFAULT_CURRENCY.symbol
+      : rawSymbol;
   const position = currency?.position || DEFAULT_CURRENCY.position;
 
   const isNegative = num < 0;

@@ -68,7 +68,7 @@ const AccountListModal = () => {
                                                     <input
                                                         type="text"
                                                         className="form-control"
-                                                        defaultValue="Rs 200"
+                                                        placeholder="0.00"
                                                     />
                                                 </div>
                                             </div>
@@ -178,7 +178,7 @@ const AccountListModal = () => {
                                                     <input
                                                         type="text"
                                                         className="form-control"
-                                                        defaultValue="Rs 200"
+                                                        placeholder="0.00"
                                                     />
                                                 </div>
                                             </div>

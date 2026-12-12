@@ -10,6 +10,8 @@ describe("Manage Stock — Inventory Valuation & Movement Isolation", () => {
   });
 
   it("1. Returns company-scoped stock breakdown with warehouses, variants, status, and mismatch detection", async () => {
+    vi.spyOn(prisma.stockTransfer, "findMany").mockResolvedValue([] as any);
+    vi.spyOn(prisma.damagedStock, "findMany").mockResolvedValue([] as any);
     const findManySpy = vi.spyOn(prisma.product, "findMany").mockResolvedValue([
       {
         id: "prod-1",

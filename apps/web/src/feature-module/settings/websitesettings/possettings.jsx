@@ -29,6 +29,43 @@ const PosSettings = () => {
     const [error, setError] = useState('');
     const [success, setSuccess] = useState('');
 
+    // Cash Registers Management state (Settings -> App Settings -> POS Settings -> Cash Registers)
+    const [registers, setRegisters] = useState([]);
+    const [stores, setStores] = useState([]);
+    const [registersLoading, setRegistersLoading] = useState(true);
+    const [regError, setRegError] = useState('');
+    const [regSuccess, setRegSuccess] = useState('');
+    const [showRegModal, setShowRegModal] = useState(false);
+    const [editingReg, setEditingReg] = useState(null);
+    const [regForm, setRegForm] = useState({
+        name: '',
+        registerCode: '',
+        storeId: '',
+        isActive: true,
+    });
+    const [savingReg, setSavingReg] = useState(false);
+
+    const loadRegisters = useCallback(async () => {
+        setRegistersLoading(true);
+        setRegError('');
+        try {
+            const [regRes, storeRes] = await Promise.all([
+                apiClient.get('/catalog/registers'),
+                apiClient.get('/catalog/stores'),
+            ]);
+            if (regRes.data?.success && Array.isArray(regRes.data.data?.items)) {
+                setRegisters(regRes.data.data.items);
+            }
+            if (storeRes.data?.success && Array.isArray(storeRes.data.data?.items)) {
+                setStores(storeRes.data.data.items.filter((s) => s.isActive !== false));
+            }
+        } catch (err) {
+            setRegError(extractApiError(err, 'Failed to load cash registers.'));
+        } finally {
+            setRegistersLoading(false);
+        }
+    }, []);
+
     const loadSettings = useCallback(async () => {
         setLoading(true);
         setError('');
@@ -59,7 +96,102 @@ const PosSettings = () => {
 
     useEffect(() => {
         loadSettings();
-    }, [loadSettings]);
+        loadRegisters();
+    }, [loadSettings, loadRegisters]);
+
+    const handleOpenAddRegister = () => {
+        setEditingReg(null);
+        setRegError('');
+        setRegSuccess('');
+        setRegForm({
+            name: '',
+            registerCode: '',
+            storeId: stores[0]?.id || '',
+            isActive: true,
+        });
+        setShowRegModal(true);
+    };
+
+    const handleOpenEditRegister = (reg) => {
+        setEditingReg(reg);
+        setRegError('');
+        setRegSuccess('');
+        setRegForm({
+            name: reg.name || '',
+            registerCode: reg.registerNumber || reg.terminalId || '',
+            storeId: reg.storeId || '',
+            isActive: Boolean(reg.isActive),
+        });
+        setShowRegModal(true);
+    };
+
+    const handleSaveRegister = async (e) => {
+        e.preventDefault();
+        setRegError('');
+        setRegSuccess('');
+        if (!regForm.name.trim()) {
+            setRegError('Register name is required.');
+            return;
+        }
+        if (!regForm.storeId) {
+            setRegError('Store / Branch is required.');
+            return;
+        }
+        if (!regForm.registerCode.trim()) {
+            setRegError('Register code (e.g. 01, 02) is required.');
+            return;
+        }
+        setSavingReg(true);
+        try {
+            const payload = {
+                name: regForm.name.trim(),
+                registerCode: regForm.registerCode.trim(),
+                storeId: regForm.storeId,
+                isActive: Boolean(regForm.isActive),
+            };
+            if (editingReg) {
+                await apiClient.put(`/catalog/registers/${editingReg.id}`, payload);
+                setRegSuccess(`Cash register "${regForm.name.trim()}" updated successfully.`);
+            } else {
+                await apiClient.post('/catalog/registers', payload);
+                setRegSuccess(`Cash register "${regForm.name.trim()}" added successfully.`);
+            }
+            setShowRegModal(false);
+            await loadRegisters();
+        } catch (err) {
+            setRegError(extractApiError(err, 'Failed to save cash register.'));
+        } finally {
+            setSavingReg(false);
+        }
+    };
+
+    const handleToggleRegisterActive = async (reg) => {
+        setRegError('');
+        setRegSuccess('');
+        try {
+            await apiClient.put(`/catalog/registers/${reg.id}`, {
+                isActive: !reg.isActive,
+            });
+            setRegSuccess(
+                `Cash register "${reg.name}" ${!reg.isActive ? 'activated' : 'deactivated'} successfully.`
+            );
+            await loadRegisters();
+        } catch (err) {
+            setRegError(extractApiError(err, 'Failed to update cash register status.'));
+        }
+    };
+
+    const handleDeleteRegister = async (reg) => {
+        setRegError('');
+        setRegSuccess('');
+        try {
+            await apiClient.delete(`/catalog/registers/${reg.id}`);
+            setRegSuccess(`Cash register "${reg.name}" deleted successfully.`);
+            await loadRegisters();
+        } catch (err) {
+            setRegError(extractApiError(err, 'Failed to delete cash register.'));
+        }
+    };
 
     const handleSubmit = async (e) => {
         e.preventDefault();
@@ -328,6 +460,125 @@ const PosSettings = () => {
                                                 </div>
                                             </form>
                                         )}
+
+                                        {/* Cash Registers Management Section */}
+                                        <div className="mt-4 pt-4 border-top">
+                                            <div className="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-3">
+                                                <div>
+                                                    <h5 className="fs-16 fw-bold mb-1">
+                                                        <i className="ti ti-cash-register me-2 text-primary" />
+                                                        Branch Cash Registers
+                                                    </h5>
+                                                    <p className="text-muted fs-13 mb-0">
+                                                        Configure active cash registers (e.g. REG: 01, REG: 02) for each store/branch.
+                                                    </p>
+                                                </div>
+                                                <button
+                                                    type="button"
+                                                    className="btn btn-primary btn-sm"
+                                                    onClick={handleOpenAddRegister}
+                                                >
+                                                    <i className="ti ti-plus me-1" />
+                                                    Add Cash Register
+                                                </button>
+                                            </div>
+
+                                            {regError && (
+                                                <div className="alert alert-danger py-2 fs-13 mb-3">
+                                                    <i className="ti ti-alert-circle me-1" />
+                                                    {regError}
+                                                </div>
+                                            )}
+                                            {regSuccess && (
+                                                <div className="alert alert-success py-2 fs-13 mb-3">
+                                                    <i className="ti ti-circle-check me-1" />
+                                                    {regSuccess}
+                                                </div>
+                                            )}
+
+                                            {registersLoading ? (
+                                                <div className="text-center py-3 text-muted fs-13">
+                                                    Loading cash registers...
+                                                </div>
+                                            ) : registers.length === 0 ? (
+                                                <div className="alert alert-warning fs-13 mb-0">
+                                                    No cash registers configured yet. Click <strong>Add Cash Register</strong> to configure registers for your branches.
+                                                </div>
+                                            ) : (
+                                                <div className="table-responsive">
+                                                    <table className="table table-bordered table-hover align-middle mb-0">
+                                                        <thead className="table-light">
+                                                            <tr>
+                                                                <th>Register Code</th>
+                                                                <th>Register Name</th>
+                                                                <th>Store / Branch</th>
+                                                                <th>Current Shift</th>
+                                                                <th>Status</th>
+                                                                <th className="text-end">Actions</th>
+                                                            </tr>
+                                                        </thead>
+                                                        <tbody>
+                                                            {registers.map((reg) => (
+                                                                <tr key={reg.id}>
+                                                                    <td>
+                                                                        <span className="badge badge-dark fs-11 fw-semibold">
+                                                                            {reg.registerReference || reg.terminalId}
+                                                                        </span>
+                                                                    </td>
+                                                                    <td className="fw-medium">{reg.name}</td>
+                                                                    <td>{reg.storeName || '—'}</td>
+                                                                    <td>
+                                                                        {reg.hasOpenSession ? (
+                                                                            <span className="badge bg-success-transparent text-success">
+                                                                                Open{reg.openSessionCashier ? ` (${reg.openSessionCashier})` : ''}
+                                                                            </span>
+                                                                        ) : (
+                                                                            <span className="badge bg-light text-muted border">
+                                                                                Closed
+                                                                            </span>
+                                                                        )}
+                                                                    </td>
+                                                                    <td>
+                                                                        <span className={`badge ${reg.isActive ? 'bg-success' : 'bg-secondary'}`}>
+                                                                            {reg.isActive ? 'Active' : 'Inactive'}
+                                                                        </span>
+                                                                    </td>
+                                                                    <td className="text-end">
+                                                                        <div className="d-inline-flex gap-1">
+                                                                            <button
+                                                                                type="button"
+                                                                                className="btn btn-sm btn-outline-primary"
+                                                                                onClick={() => handleOpenEditRegister(reg)}
+                                                                            >
+                                                                                Edit
+                                                                            </button>
+                                                                            <button
+                                                                                type="button"
+                                                                                className={`btn btn-sm ${reg.isActive ? 'btn-outline-warning' : 'btn-outline-success'}`}
+                                                                                onClick={() => handleToggleRegisterActive(reg)}
+                                                                                disabled={reg.hasOpenSession && reg.isActive}
+                                                                                title={reg.hasOpenSession && reg.isActive ? 'Close active shift before deactivating' : ''}
+                                                                            >
+                                                                                {reg.isActive ? 'Deactivate' : 'Activate'}
+                                                                            </button>
+                                                                            {reg.sessionsCount === 0 && (
+                                                                                <button
+                                                                                    type="button"
+                                                                                    className="btn btn-sm btn-outline-danger"
+                                                                                    onClick={() => handleDeleteRegister(reg)}
+                                                                                >
+                                                                                    Delete
+                                                                                </button>
+                                                                            )}
+                                                                        </div>
+                                                                    </td>
+                                                                </tr>
+                                                            ))}
+                                                        </tbody>
+                                                    </table>
+                                                </div>
+                                            )}
+                                        </div>
                                     </div>
                                 </div>
                             </div>
@@ -336,6 +587,115 @@ const PosSettings = () => {
                 </div>
                 <CommonFooter />
             </div>
+
+            {showRegModal && (
+                <div
+                    className="modal fade show d-block"
+                    style={{ backgroundColor: 'rgba(0,0,0,0.55)', zIndex: 1060 }}
+                    role="dialog"
+                    aria-modal="true"
+                >
+                    <div className="modal-dialog modal-dialog-centered">
+                        <div className="modal-content">
+                            <div className="modal-header">
+                                <h5 className="modal-title fw-bold">
+                                    {editingReg ? 'Edit Cash Register' : 'Add New Cash Register'}
+                                </h5>
+                                <button
+                                    type="button"
+                                    className="btn-close"
+                                    onClick={() => setShowRegModal(false)}
+                                    aria-label="Close"
+                                />
+                            </div>
+                            <form onSubmit={handleSaveRegister}>
+                                <div className="modal-body">
+                                    {regError && (
+                                        <div className="alert alert-danger py-2 fs-13 mb-3">{regError}</div>
+                                    )}
+                                    <div className="mb-3">
+                                        <label className="form-label fw-medium">
+                                            Store / Branch <span className="text-danger">*</span>
+                                        </label>
+                                        <select
+                                            className="form-select"
+                                            value={regForm.storeId}
+                                            onChange={(e) => setRegForm({ ...regForm, storeId: e.target.value })}
+                                            disabled={Boolean(editingReg && editingReg.sessionsCount > 0)}
+                                            required
+                                        >
+                                            <option value="">Select Store / Branch</option>
+                                            {stores.map((st) => (
+                                                <option key={st.id} value={st.id}>
+                                                    {st.name}
+                                                </option>
+                                            ))}
+                                        </select>
+                                        {editingReg && editingReg.sessionsCount > 0 && (
+                                            <small className="text-muted">
+                                                Store cannot be changed on a register with historical shifts.
+                                            </small>
+                                        )}
+                                    </div>
+                                    <div className="mb-3">
+                                        <label className="form-label fw-medium">
+                                            Register Name <span className="text-danger">*</span>
+                                        </label>
+                                        <input
+                                            type="text"
+                                            className="form-control"
+                                            value={regForm.name}
+                                            onChange={(e) => setRegForm({ ...regForm, name: e.target.value })}
+                                            placeholder="e.g. Canal Road Register 01"
+                                            required
+                                        />
+                                    </div>
+                                    <div className="mb-3">
+                                        <label className="form-label fw-medium">
+                                            Register Code <span className="text-danger">*</span>
+                                        </label>
+                                        <input
+                                            type="text"
+                                            className="form-control"
+                                            value={regForm.registerCode}
+                                            onChange={(e) => setRegForm({ ...regForm, registerCode: e.target.value })}
+                                            placeholder="e.g. 01, 02, 03"
+                                            required
+                                        />
+                                        <small className="text-muted">
+                                            Leading zeros are preserved (e.g. 01 displays as REG: 01, 02 displays as REG: 02).
+                                        </small>
+                                    </div>
+                                    <div className="mb-0">
+                                        <label className="form-label fw-medium">Status</label>
+                                        <select
+                                            className="form-select"
+                                            value={regForm.isActive ? 'active' : 'inactive'}
+                                            onChange={(e) => setRegForm({ ...regForm, isActive: e.target.value === 'active' })}
+                                        >
+                                            <option value="active">Active</option>
+                                            <option value="inactive">Inactive</option>
+                                        </select>
+                                    </div>
+                                </div>
+                                <div className="modal-footer">
+                                    <button
+                                        type="button"
+                                        className="btn btn-secondary"
+                                        onClick={() => setShowRegModal(false)}
+                                        disabled={savingReg}
+                                    >
+                                        Cancel
+                                    </button>
+                                    <button type="submit" className="btn btn-primary" disabled={savingReg}>
+                                        {savingReg ? 'Saving...' : editingReg ? 'Update Register' : 'Create Register'}
+                                    </button>
+                                </div>
+                            </form>
+                        </div>
+                    </div>
+                </div>
+            )}
         </div>
     );
 };

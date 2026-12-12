@@ -39,6 +39,7 @@ export const SalesOrdersView = ({
 }) => {
   const navigate = useNavigate();
   const isPosChannel = channel === "POS";
+  const isAllChannels = channel === "ALL";
 
   const [dataSource, setDataSource] = useState([]);
   const [customers, setCustomers] = useState([]);
@@ -102,15 +103,18 @@ export const SalesOrdersView = ({
       setError(null);
 
       try {
+        const salesParams = { limit: 200 };
+        if (!isAllChannels && channel) salesParams.channel = channel;
+
         const [salesRes, custRes, prodRes, whRes] = await Promise.all([
-          apiClient.get("/sales", { params: { channel, limit: 200 } }),
+          apiClient.get("/sales", { params: salesParams }),
           apiClient.get("/customers", { params: { limit: 200 } }).catch(() => ({ data: { data: [] } })),
-          isPosChannel
+          isPosChannel || isAllChannels
             ? Promise.resolve({ data: { data: { items: [] } } })
             : apiClient
                 .get("/inventory/valuation")
                 .catch(() => ({ data: { data: { items: [] } } })),
-          isPosChannel
+          isPosChannel || isAllChannels
             ? Promise.resolve({ data: { data: { items: [] } } })
             : apiClient
                 .get("/catalog/warehouses")
@@ -122,12 +126,16 @@ export const SalesOrdersView = ({
           : custRes.data?.data?.items || [];
         setCustomers(rawCustomers);
 
-        if (!isPosChannel) {
+        if (!isPosChannel && !isAllChannels) {
           setProducts(prodRes.data?.data?.items || []);
           setWarehouses(whRes.data?.data?.items || []);
         }
 
-        const salesArr = Array.isArray(salesRes.data?.data) ? salesRes.data.data : [];
+        const salesArr = Array.isArray(salesRes.data?.data)
+          ? salesRes.data.data
+          : Array.isArray(salesRes.data?.data?.items)
+            ? salesRes.data.data.items
+            : [];
         setDataSource(
           salesArr.map((s) => {
             const totalNum = Number(s.totalAmount || 0);
@@ -139,7 +147,9 @@ export const SalesOrdersView = ({
               customerId: s.customerId || "WALK_IN",
               customer: s.customer?.name || "Walk-in Customer",
               reference: s.invoiceNumber,
-              channel: s.channel || channel,
+              branch: s.store?.name || "—",
+              registerRef: s.registerSession?.register?.terminalId || "",
+              channel: s.channel || (isAllChannels ? "POS" : channel),
               createdAt: s.createdAt,
               date: s.createdAt ? new Date(s.createdAt).toLocaleDateString("en-PK") : "—",
               rawStatus: String(s.status || "COMPLETED").toUpperCase(),

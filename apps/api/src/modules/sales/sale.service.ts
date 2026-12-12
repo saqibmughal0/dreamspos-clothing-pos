@@ -1,8 +1,15 @@
 import { prisma } from "@dreamspos/database";
-import { PosCheckoutInput } from "@dreamspos/shared";
+import { PosCheckoutInput, UserRole, hasPermission } from "@dreamspos/shared";
 import { addMoney, subMoney, mulMoney, roundMoney } from "../../utils/decimal";
 import { AppError, ForbiddenError } from "../../utils/errors";
-import { postLedgerEntryTx, deriveInvoicePaymentStatus } from "../customer-credit/customerCredit.service";
+import { postLedgerEntryTx, deriveInvoicePaymentStatus, isInvoiceOverdue } from "../customer-credit/customerCredit.service";
+import {
+  deductAvailableSellableStockTx,
+  formatRegisterDisplay,
+  getCommittedOrderAdvanceTx,
+  isMultiBranchRole,
+  resolveWarehouseForStore,
+} from "../../utils/branchScope";
 
 export interface SalesReturnItemInput {
   saleItemId: string;
@@ -32,6 +39,38 @@ export interface ClothingExchangeInput {
   reason?: string;
 }
 
+export interface ProductExchangeReturnItemInput {
+  saleItemId: string;
+  quantity: number;
+  isRestocked?: boolean;
+  condition?: string;
+}
+
+export interface ProductExchangeReplacementItemInput {
+  productId: string;
+  variantId?: string | null;
+  quantity: number;
+  unitDiscount?: number;
+  discountAmount?: number;
+  taxAmount?: number;
+}
+
+export interface ProductExchangeInput {
+  originalSaleId: string;
+  returnItems: ProductExchangeReturnItemInput[];
+  replacementItems: ProductExchangeReplacementItemInput[];
+  orderDiscount?: number;
+  orderTax?: number;
+  payments?: Array<{ method: string; amount: number; referenceNumber?: string }>;
+  useAdvanceAmount?: number;
+  dueDate?: string | null;
+  allowCreditOverride?: boolean;
+  overrideReason?: string;
+  reason?: string;
+  notes?: string;
+  idempotencyKey?: string;
+}
+
 export class SaleService {
   /**
    * Creates an Online-channel sale atomically (deducts stock, records payments, generates invoice).
@@ -46,19 +85,37 @@ export class SaleService {
     warehouseId?: string
   ) {
     return await prisma.$transaction(async (tx) => {
+      let customerRecord: any = null;
+      let savedCustomerDiscountType: "PERCENTAGE" | "FIXED" = "PERCENTAGE";
+      let savedCustomerDiscountValue = 0;
       if (input.customerId) {
         const customer = await tx.customer.findFirst({
           where: { id: input.customerId, companyId },
-          select: { id: true }
+          select: {
+            id: true,
+            discountType: true,
+            discountPercent: true,
+            creditLimit: true,
+            currentBalance: true,
+            advanceBalance: true,
+            allowCredit: true,
+            defaultDueDays: true,
+            blockCreditIfOverdue: true,
+            allowCreditOverride: true,
+            creditAccountStatus: true,
+          },
         });
         if (!customer) {
           throw new AppError(404, "Selected customer was not found for your company.");
         }
+        customerRecord = customer;
+        savedCustomerDiscountType = customer.discountType === "FIXED" ? "FIXED" : "PERCENTAGE";
+        savedCustomerDiscountValue = roundMoney(Number(customer.discountPercent || 0));
       }
 
       const warehouse = warehouseId
         ? await tx.warehouse.findFirst({ where: { id: warehouseId, companyId } })
-        : await tx.warehouse.findFirst({ where: { companyId }, orderBy: { createdAt: "asc" } });
+        : await resolveWarehouseForStore(tx, companyId, storeId);
 
       if (warehouseId && !warehouse) {
         throw new AppError(404, "Selected warehouse was not found for your company.");
@@ -107,22 +164,11 @@ export class SaleService {
         }
 
         if (warehouse) {
-          const decBal = await tx.stockBalance.updateMany({
-            where: {
-              productId: product.id,
-              warehouseId: warehouse.id,
-              quantity: { gte: reqItem.quantity }
-            },
-            data: { quantity: { decrement: reqItem.quantity } }
-          });
-          if (decBal.count === 0) {
-            const bal = await tx.stockBalance.findUnique({
-              where: { productId_warehouseId: { productId: product.id, warehouseId: warehouse.id } }
-            });
-            const availWh = bal ? Number(bal.quantity) : 0;
+          const balRes = await deductAvailableSellableStockTx(tx, product.id, warehouse.id, reqItem.quantity);
+          if (!balRes.deducted) {
             throw new AppError(
               400,
-              `Only ${availWh} pcs of "${product.name}" are available in ${warehouse.name || "the selected warehouse"}. Please reduce the quantity.`
+              `Only ${balRes.availableQty} pcs of "${product.name}" are available in ${warehouse.name || "the selected warehouse"} (Physical: ${balRes.physicalQty}, Reserved for Orders: ${balRes.reservedQty}). Please reduce the quantity.`
             );
           }
         }
@@ -156,20 +202,88 @@ export class SaleService {
         });
       }
 
-      const orderDiscount = roundMoney(Number((input as any).orderDiscount ?? 0));
+      // Authoritative non-stacking discount: Customer Automatic Discount vs Manual Overall Discount
+      let effectiveOrderDiscount = 0;
+      let appliedCustomerDiscountType: "PERCENTAGE" | "FIXED" | null = null;
+      let appliedCustomerDiscountPercent: number | null = null;
+      if (savedCustomerDiscountValue > 0) {
+        const computedCustDisc =
+          savedCustomerDiscountType === "FIXED"
+            ? roundMoney(savedCustomerDiscountValue)
+            : roundMoney((subtotal * savedCustomerDiscountValue) / 100);
+        effectiveOrderDiscount = Math.min(subtotal, Math.max(0, computedCustDisc));
+        appliedCustomerDiscountType = savedCustomerDiscountType;
+        appliedCustomerDiscountPercent = savedCustomerDiscountValue;
+      } else {
+        const rawOrderDisc = roundMoney(Number((input as any).orderDiscount ?? 0));
+        if (rawOrderDisc < 0 || rawOrderDisc > subtotal) {
+          throw new AppError(400, "Overall discount cannot be negative or exceed subtotal.");
+        }
+        effectiveOrderDiscount = rawOrderDisc;
+      }
+
+      const manualOrderTax = Math.max(0, roundMoney(Number((input as any).orderTax ?? 0)));
+      const combinedTotalTax = roundMoney(addMoney(totalTax, manualOrderTax));
       const shippingFee = roundMoney(Number(input.shippingFee || 0));
       const totalAmount = Math.max(
         0,
-        roundMoney(addMoney(addMoney(subMoney(subtotal, orderDiscount), totalTax), shippingFee))
+        roundMoney(addMoney(addMoney(subMoney(subtotal, effectiveOrderDiscount), combinedTotalTax), shippingFee))
       );
 
+      const requestedAdvance = Math.max(0, roundMoney(Number((input as any).useAdvanceAmount || 0)));
+      let advanceUsed = 0;
+      if (requestedAdvance > 0) {
+        if (!customerRecord) {
+          throw new AppError(400, "Customer advance can only be applied to a registered customer.");
+        }
+        const totalAdvance = roundMoney(Number(customerRecord.advanceBalance || 0));
+        const committedOrderAdvance = await getCommittedOrderAdvanceTx(tx, companyId, customerRecord.id);
+        const availAdv = roundMoney(Math.max(0, subMoney(totalAdvance, committedOrderAdvance)));
+        if (requestedAdvance > availAdv) {
+          throw new AppError(
+            400,
+            committedOrderAdvance > 0
+              ? `Requested advance (Rs ${requestedAdvance}) exceeds freely available advance (Rs ${availAdv}). Rs ${committedOrderAdvance} is committed to active Sales Orders.`
+              : `Requested advance (Rs ${requestedAdvance}) exceeds available advance (Rs ${availAdv}).`
+          );
+        }
+        advanceUsed = roundMoney(Math.min(requestedAdvance, totalAmount));
+      }
+
       const totalPaid = input.payments.reduce((acc, p) => addMoney(acc, roundMoney(Number(p.amount || 0))), 0);
-      const dueAmount = Math.max(0, roundMoney(subMoney(totalAmount, totalPaid)));
-      const changeAmount = Math.max(0, roundMoney(subMoney(totalPaid, totalAmount)));
-      const paymentStatus = totalPaid <= 0 ? "UNPAID" : dueAmount > 0 ? "PARTIAL" : "PAID";
+      const appliedCashPaid = roundMoney(Math.min(totalPaid, Math.max(0, subMoney(totalAmount, advanceUsed))));
+      const totalSettled = roundMoney(addMoney(appliedCashPaid, advanceUsed));
+      const dueAmount = Math.max(0, roundMoney(subMoney(totalAmount, totalSettled)));
+      const changeAmount = Math.max(0, roundMoney(subMoney(totalPaid, Math.max(0, subMoney(totalAmount, advanceUsed)))));
+      const paymentStatus = dueAmount === 0 ? "PAID" : totalSettled > 0 ? "PARTIAL" : "DUE";
+
+      // Walk-in customer credit block (MANUAL/POS/SALES_ORDER) & registered customer credit status/limit enforcement
+      const saleChannel = String((input as any).channel || "ONLINE").toUpperCase();
+      if (!input.customerId && dueAmount > 0 && saleChannel !== "ONLINE") {
+        throw new AppError(
+          400,
+          "Walk-in customers cannot purchase on credit. Collect full payment or select a registered customer."
+        );
+      }
+      if (customerRecord && dueAmount > 0) {
+        if (customerRecord.creditAccountStatus === "BLOCKED") {
+          throw new ForbiddenError("This customer's credit account is BLOCKED.");
+        }
+        if (customerRecord.allowCredit === false) {
+          throw new ForbiddenError("Credit sales are disabled for this customer.");
+        }
+        const creditLimit = roundMoney(Number(customerRecord.creditLimit || 0));
+        const prevBal = roundMoney(Number(customerRecord.currentBalance || 0));
+        if (creditLimit > 0 && roundMoney(addMoney(prevBal, dueAmount)) > creditLimit) {
+          throw new ForbiddenError(
+            `Credit limit exceeded. Limit: Rs ${creditLimit}, Current Balance: Rs ${prevBal}, New Due: Rs ${dueAmount}.`
+          );
+        }
+      }
 
       const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, "");
-      const invoiceNumber = `ONL-${dateStr}-${Date.now().toString().slice(-4)}-${Math.floor(Math.random() * 90 + 10)}`;
+      const channelPrefix = String((input as any).channel || "ONLINE").toUpperCase() === "MANUAL" ? "INV" : "ONL";
+      const invoiceNumber = `${channelPrefix}-${dateStr}-${Date.now().toString().slice(-4)}-${Math.floor(Math.random() * 90 + 10)}`;
 
       const sale = await tx.sale.create({
         data: {
@@ -178,13 +292,15 @@ export class SaleService {
           customerId: input.customerId || null,
           cashierId,
           invoiceNumber,
-          channel: "ONLINE",
+          channel: String((input as any).channel || "ONLINE").toUpperCase(),
           subtotal,
-          discountAmount: orderDiscount,
-          taxAmount: totalTax,
+          discountAmount: effectiveOrderDiscount,
+          customerDiscountType: appliedCustomerDiscountType,
+          customerDiscountPercent: appliedCustomerDiscountPercent,
+          taxAmount: combinedTotalTax,
           shippingFee,
           totalAmount,
-          paidAmount: Math.min(totalPaid, totalAmount),
+          paidAmount: totalSettled,
           dueAmount,
           status: "COMPLETED",
           paymentStatus,
@@ -199,12 +315,76 @@ export class SaleService {
           }
         },
         include: {
+          store: true,
           customer: true,
           cashier: { select: { id: true, name: true, email: true, avatar: true } },
           items: { include: { product: true, variant: true } },
           payments: true
         }
       });
+
+      // Post to Customer Lifetime Ledger & update cached Customer balance/advance
+      if (customerRecord && tx.customer?.update && tx.customerLedgerEntry) {
+        const nowTime = new Date();
+        if (advanceUsed > 0) {
+          await tx.customer.update({
+            where: { id: customerRecord.id },
+            data: { advanceBalance: { decrement: advanceUsed } },
+          });
+        }
+        if (dueAmount > 0) {
+          await tx.customer.update({
+            where: { id: customerRecord.id },
+            data: { currentBalance: { increment: dueAmount } },
+          });
+        }
+        await postLedgerEntryTx(tx, {
+          companyId,
+          customerId: customerRecord.id,
+          storeId,
+          createdById: cashierId,
+          entryType: "SALE_INVOICE",
+          sourceType: "SALE",
+          sourceId: sale.id,
+          referenceNumber: invoiceNumber,
+          description: `Manual/Online Sale Invoice ${invoiceNumber}`,
+          debit: totalAmount,
+          credit: 0,
+          effectiveDate: nowTime,
+        });
+        if (appliedCashPaid > 0) {
+          await postLedgerEntryTx(tx, {
+            companyId,
+            customerId: customerRecord.id,
+            storeId,
+            createdById: cashierId,
+            entryType: "CHECKOUT_PAYMENT",
+            sourceType: "SALE",
+            sourceId: sale.id,
+            referenceNumber: invoiceNumber,
+            description: `Payment received on ${invoiceNumber}`,
+            debit: 0,
+            credit: appliedCashPaid,
+            effectiveDate: new Date(nowTime.getTime() + 1000),
+          });
+        }
+        if (advanceUsed > 0) {
+          await postLedgerEntryTx(tx, {
+            companyId,
+            customerId: customerRecord.id,
+            storeId,
+            createdById: cashierId,
+            entryType: "ADVANCE_UTILIZATION",
+            sourceType: "SALE",
+            sourceId: sale.id,
+            referenceNumber: invoiceNumber,
+            description: `Customer advance applied to ${invoiceNumber}`,
+            debit: 0,
+            credit: advanceUsed,
+            effectiveDate: new Date(nowTime.getTime() + 2000),
+          });
+        }
+      }
 
       if (warehouse) {
         for (const item of lineItems) {
@@ -243,7 +423,15 @@ export class SaleService {
    * Never hard-deletes completed sales; blocks voiding if linked returns exist
    * or if the sale's cash register shift is already closed.
    */
-  async voidSale(companyId: string, saleId: string, reason: string, userId: string) {
+  async voidSale(
+    companyId: string,
+    saleId: string,
+    reason: string,
+    userId: string,
+    userRole?: UserRole | string,
+    userStoreId?: string | null,
+    warehouseId?: string | null
+  ) {
     return await prisma.$transaction(async (tx) => {
       const sale = await tx.sale.findFirst({
         where: { id: saleId, companyId },
@@ -257,6 +445,17 @@ export class SaleService {
 
       if (!sale) {
         throw new AppError(404, "Sale record not found for your company.");
+      }
+
+      if (userRole && !isMultiBranchRole(userRole)) {
+        if (!userStoreId) {
+          throw new ForbiddenError(
+            "Your account has not been assigned a store or cash register. Please contact your administrator to complete your POS configuration."
+          );
+        }
+        if (sale.storeId !== userStoreId) {
+          throw new ForbiddenError("Forbidden: You cannot void sales belonging to another store/branch.");
+        }
       }
 
       if (sale.status === "VOIDED" || sale.status === "CANCELLED") {
@@ -277,6 +476,81 @@ export class SaleService {
         );
       }
 
+      // Resolve exact target warehouse for EVERY line BEFORE mutating sale status or stock
+      let explicitWarehouse: { id: string; name: string } | null = null;
+      if (warehouseId) {
+        if (!isMultiBranchRole(userRole) && userStoreId && sale.storeId !== userStoreId) {
+          throw new ForbiddenError("Forbidden: You cannot override the warehouse for another branch.");
+        }
+        explicitWarehouse = await tx.warehouse.findFirst({
+          where: { id: warehouseId, companyId },
+          select: { id: true, name: true },
+        });
+        if (!explicitWarehouse) {
+          throw new AppError(404, "Selected restoration warehouse was not found for your company.");
+        }
+      }
+
+      const origMovements =
+        tx.stockMovement && typeof tx.stockMovement.findMany === "function"
+          ? await tx.stockMovement.findMany({
+              where: { referenceId: sale.id },
+              select: { productId: true, warehouseId: true },
+              orderBy: { createdAt: "desc" },
+            })
+          : [];
+      const warehouseByProduct = new Map<string, string>();
+      for (const mv of origMovements || []) {
+        if (mv?.productId && mv?.warehouseId && !warehouseByProduct.has(mv.productId)) {
+          warehouseByProduct.set(mv.productId, mv.warehouseId);
+        }
+      }
+
+      const itemsMissingMovement = (sale.items || []).filter(
+        (it: any) => !warehouseByProduct.has(it.productId)
+      );
+      let fallbackWarehouse: { id: string; name?: string } | null = explicitWarehouse;
+      if (!fallbackWarehouse && itemsMissingMovement.length > 0) {
+        const companyWarehouses =
+          tx.warehouse && typeof tx.warehouse.findMany === "function"
+            ? await tx.warehouse.findMany({
+                where: { companyId },
+                select: { id: true, name: true, code: true },
+              })
+            : null;
+        if (Array.isArray(companyWarehouses) && companyWarehouses.length > 1) {
+          const resolved = await resolveWarehouseForStore(tx, companyId, sale.storeId);
+          // Check if store name/code ambiguously matches multiple warehouses (e.g., Primary + Annex in same branch)
+          const store =
+            tx.store && typeof tx.store.findFirst === "function"
+              ? await tx.store.findFirst({
+                  where: { id: sale.storeId, companyId },
+                  select: { id: true, name: true, code: true },
+                })
+              : null;
+          const storeKey = String(store?.name || "")
+            .toLowerCase()
+            .replace(/[^a-z0-9]/g, "");
+          const normMatches = storeKey
+            ? companyWarehouses.filter((w: any) => {
+                const wk = String(w.name || "")
+                  .toLowerCase()
+                  .replace(/[^a-z0-9]/g, "");
+                return wk.includes(storeKey) || storeKey.includes(wk);
+              })
+            : [];
+          if (!resolved || normMatches.length > 1) {
+            throw new AppError(
+              409,
+              `Cannot safely void historical sale "${sale.invoiceNumber}" because the original warehouse cannot be uniquely determined across multiple warehouses. Please have an authorized administrator specify the exact target warehouseId.`
+            );
+          }
+          fallbackWarehouse = resolved;
+        } else {
+          fallbackWarehouse = await resolveWarehouseForStore(tx, companyId, sale.storeId);
+        }
+      }
+
       const claimed = await tx.sale.updateMany({
         where: { id: sale.id, companyId, status: { notIn: ["VOIDED", "CANCELLED"] } },
         data: {
@@ -288,7 +562,6 @@ export class SaleService {
         throw new AppError(409, "This sale has already been voided.");
       }
 
-      const warehouse = await tx.warehouse.findFirst({ where: { companyId } });
       for (const item of sale.items) {
         const qty = Number(item.quantity);
         if (item.variantId) {
@@ -297,17 +570,18 @@ export class SaleService {
             data: { stockQty: { increment: qty } }
           });
         }
-        if (warehouse) {
+        const targetWarehouseId = explicitWarehouse?.id || warehouseByProduct.get(item.productId) || fallbackWarehouse?.id;
+        if (targetWarehouseId) {
           await tx.stockBalance.upsert({
             where: {
               productId_warehouseId: {
                 productId: item.productId,
-                warehouseId: warehouse.id
+                warehouseId: targetWarehouseId
               }
             },
             create: {
               productId: item.productId,
-              warehouseId: warehouse.id,
+              warehouseId: targetWarehouseId,
               quantity: qty
             },
             update: {
@@ -317,7 +591,7 @@ export class SaleService {
           await tx.stockMovement.create({
             data: {
               productId: item.productId,
-              warehouseId: warehouse.id,
+              warehouseId: targetWarehouseId,
               type: "SALE_VOID",
               quantity: qty,
               referenceType: "SALE",
@@ -1001,6 +1275,738 @@ export class SaleService {
           priceDifference, // positive means customer pays extra, negative means store refunds
           status: "EXCHANGED"
         }
+      };
+    });
+  }
+
+  /**
+   * Variant-Free Product-to-Product Clothing Exchange with Previous Invoice Adjustment.
+   * Atomically validates eligible return quantities, reconciles paid vs unpaid original
+   * invoice balances, blocks lower-value exchanges pending business policy, updates
+   * warehouse inventory, creates linked SalesReturn + replacement Sale, posts Customer
+   * Lifetime Ledger entries, and returns a full branded Exchange Receipt payload.
+   */
+  async processProductExchange(
+    companyId: string,
+    storeId: string | null,
+    cashierId: string,
+    userRole: UserRole,
+    input: ProductExchangeInput
+  ) {
+    if (!input.originalSaleId) {
+      throw new AppError(400, "Original invoice is required for clothing exchange.");
+    }
+    if (!Array.isArray(input.returnItems) || input.returnItems.length === 0) {
+      throw new AppError(400, "Select at least one item from the original invoice to return.");
+    }
+    if (!Array.isArray(input.replacementItems) || input.replacementItems.length === 0) {
+      throw new AppError(400, "Select at least one replacement product/article.");
+    }
+
+    return await prisma.$transaction(async (tx) => {
+      // 1. Require active open cash register shift
+      const activeSession = await tx.cashRegisterSession.findFirst({
+        where: {
+          userId: cashierId,
+          status: "OPEN",
+          register: { store: { companyId } },
+        },
+        include: { register: { include: { store: true } } },
+        orderBy: { openedAt: "desc" },
+      });
+      if (!activeSession) {
+        throw new ForbiddenError(
+          "An active cash register shift is required before completing a clothing exchange."
+        );
+      }
+
+      // Always bind exchange to the active cash register's authorized branch
+      const resolvedStoreId = activeSession.register.storeId;
+
+      // 2. Duplicate submission protection via idempotencyKey
+      const cleanIdempotencyKey =
+        typeof input.idempotencyKey === "string" && input.idempotencyKey.trim()
+          ? input.idempotencyKey.trim()
+          : null;
+      if (cleanIdempotencyKey && tx.auditLog?.findFirst) {
+        const dup = await tx.auditLog.findFirst({
+          where: {
+            action: "CLOTHING_EXCHANGE",
+            entityType: "SALE",
+            newValues: { contains: cleanIdempotencyKey },
+          },
+          select: { id: true },
+        });
+        if (dup) {
+          throw new AppError(409, "This exchange has already been processed (duplicate request blocked).");
+        }
+      }
+
+      // 3. Row-lock original sale to serialize concurrent exchanges/returns
+      if (typeof (tx as any).$queryRaw === "function") {
+        await (tx as any).$queryRaw`SELECT id FROM sales WHERE id = ${input.originalSaleId} AND company_id = ${companyId} FOR UPDATE`;
+      }
+
+      const origSale = await tx.sale.findFirst({
+        where: { id: input.originalSaleId, companyId },
+        include: {
+          items: { include: { product: true, variant: true } },
+          returns: {
+            where: { status: { notIn: ["CANCELLED", "REVERSED"] } },
+            include: { items: true },
+          },
+          customer: true,
+          payments: true,
+        },
+      });
+
+      if (!origSale) {
+        throw new AppError(404, "Original invoice was not found for your company.");
+      }
+      if (origSale.storeId && origSale.storeId !== resolvedStoreId) {
+        throw new ForbiddenError(
+          "Cross-branch exchanges are currently restricted to the original selling branch. Please process this exchange at the branch where the original invoice was issued."
+        );
+      }
+      if (["CANCELLED", "VOIDED"].includes(String(origSale.status || "").toUpperCase())) {
+        throw new AppError(400, "Cannot exchange items from a cancelled or voided invoice.");
+      }
+
+      // 4. Compute previously returned/exchanged quantities per saleItemId
+      const returnedQtyByItem = new Map<string, number>();
+      let priorReturnTotal = 0;
+      for (const ret of origSale.returns || []) {
+        priorReturnTotal = addMoney(priorReturnTotal, Number(ret.refundAmount || 0));
+        for (const ri of ret.items || []) {
+          const prev = returnedQtyByItem.get(ri.saleItemId) || 0;
+          returnedQtyByItem.set(ri.saleItemId, prev + Number(ri.quantity || 0));
+        }
+      }
+
+      const origSubtotal = roundMoney(Number(origSale.subtotal || 0));
+      const origOrderDiscount = roundMoney(Number(origSale.discountAmount || 0));
+      const origTotalTax = roundMoney(Number(origSale.taxAmount || 0));
+      const origItemsTaxSum = (origSale.items || []).reduce(
+        (sum, it) => addMoney(sum, Number(it.taxAmount || 0)),
+        0
+      );
+      const origOrderLevelTax = Math.max(0, roundMoney(subMoney(origTotalTax, origItemsTaxSum)));
+
+      const preparedReturns: Array<{
+        origItem: any;
+        quantity: number;
+        netUnitRate: number;
+        adjustmentAmount: number;
+        isRestocked: boolean;
+        condition: string;
+      }> = [];
+
+      const seenReturnItemIds = new Set<string>();
+      let totalReturnValue = 0;
+
+      for (const reqRet of input.returnItems) {
+        if (!reqRet.saleItemId || seenReturnItemIds.has(reqRet.saleItemId)) {
+          throw new AppError(400, "Duplicate or invalid returned item selection.");
+        }
+        seenReturnItemIds.add(reqRet.saleItemId);
+
+        const origItem = origSale.items.find((i) => i.id === reqRet.saleItemId);
+        if (!origItem) {
+          throw new AppError(404, "Selected return item does not belong to the original invoice.");
+        }
+
+        const reqQty = Number(reqRet.quantity || 0);
+        if (!Number.isFinite(reqQty) || reqQty <= 0) {
+          throw new AppError(400, `Return quantity for "${origItem.product?.name || "item"}" must be greater than zero.`);
+        }
+
+        const origQty = Number(origItem.quantity || 0);
+        const alreadyReturned = returnedQtyByItem.get(origItem.id) || 0;
+        const remainingEligible = roundMoney(origQty - alreadyReturned);
+        if (reqQty > remainingEligible) {
+          throw new AppError(
+            400,
+            `Return quantity (${reqQty}) for "${origItem.product?.name || "item"}" exceeds remaining eligible quantity (${remainingEligible}).`
+          );
+        }
+
+        // Authoritative eligible net return value from persisted original sale data
+        const lineNet = roundMoney(Number(origItem.totalPrice || 0));
+        const shareRatio = origSubtotal > 0 ? lineNet / origSubtotal : 0;
+        const lineOrderDiscShare = origOrderDiscount > 0 ? roundMoney(shareRatio * origOrderDiscount) : 0;
+        const lineItemTax = roundMoney(Number(origItem.taxAmount || 0));
+        const lineOrderTaxShare = origOrderLevelTax > 0 ? roundMoney(shareRatio * origOrderLevelTax) : 0;
+        const fullLineEligible = roundMoney(
+          addMoney(Math.max(0, subMoney(lineNet, lineOrderDiscShare)), addMoney(lineItemTax, lineOrderTaxShare))
+        );
+        const netUnitRate = origQty > 0 ? roundMoney(fullLineEligible / origQty) : 0;
+        const adjustmentAmount =
+          reqQty === origQty ? fullLineEligible : roundMoney((fullLineEligible / origQty) * reqQty);
+
+        totalReturnValue = addMoney(totalReturnValue, adjustmentAmount);
+        preparedReturns.push({
+          origItem,
+          quantity: reqQty,
+          netUnitRate,
+          adjustmentAmount,
+          isRestocked: reqRet.isRestocked !== false,
+          condition: reqRet.condition || (reqRet.isRestocked === false ? "DAMAGED" : "RESELLABLE"),
+        });
+      }
+
+      totalReturnValue = roundMoney(totalReturnValue);
+
+      // Reconcile original paid vs unpaid balance (never treat unpaid credit as cash already paid!)
+      const origPaid = roundMoney(Number(origSale.paidAmount || 0));
+      const origDue = roundMoney(Math.max(0, Number(origSale.dueAmount || 0)));
+      const remainingOrigPaid = Math.max(0, roundMoney(subMoney(origPaid, priorReturnTotal)));
+      const creditReductionOnOrigSale = roundMoney(Math.min(totalReturnValue, origDue));
+      const eligibleExchangeAdjustment = roundMoney(
+        Math.min(Math.max(0, subMoney(totalReturnValue, creditReductionOnOrigSale)), remainingOrigPaid)
+      );
+
+      // 5. Resolve branch-specific warehouse & validate replacement products
+      const warehouse = await resolveWarehouseForStore(tx, companyId, resolvedStoreId);
+
+      let newGrossAmount = 0;
+      let newItemDiscountTotal = 0;
+      let newSubtotal = 0;
+      let newAutoItemTax = 0;
+
+      const preparedReplacements: Array<{
+        product: any;
+        variantId: string | null;
+        quantity: number;
+        unitPrice: number;
+        discountAmount: number;
+        taxAmount: number;
+        totalPrice: number;
+      }> = [];
+
+      for (const reqRep of input.replacementItems) {
+        const qty = Number(reqRep.quantity || 0);
+        if (!Number.isFinite(qty) || qty <= 0) {
+          throw new AppError(400, "Replacement product quantity must be greater than zero.");
+        }
+
+        const product = await tx.product.findFirst({
+          where: { id: reqRep.productId, companyId, isActive: true },
+        });
+        if (!product) {
+          throw new AppError(404, "One or more replacement products were not found or are inactive.");
+        }
+
+        const unitPrice = roundMoney(Number(product.sellingPrice || 0));
+        const grossLine = mulMoney(qty, unitPrice);
+        const lineDisc =
+          reqRep.discountAmount !== undefined
+            ? roundMoney(Number(reqRep.discountAmount || 0))
+            : roundMoney(mulMoney(qty, Number(reqRep.unitDiscount || 0)));
+
+        if (!Number.isFinite(lineDisc) || lineDisc < 0 || lineDisc > grossLine) {
+          throw new AppError(400, `Invalid item discount for replacement product "${product.name}".`);
+        }
+
+        const lineNet = roundMoney(subMoney(grossLine, lineDisc));
+        const rawLineTax = Number(reqRep.taxAmount || 0);
+        const lineTax = rawLineTax > 0 ? roundMoney(rawLineTax) : 0;
+
+        newGrossAmount = addMoney(newGrossAmount, grossLine);
+        newItemDiscountTotal = addMoney(newItemDiscountTotal, lineDisc);
+        newSubtotal = addMoney(newSubtotal, lineNet);
+        newAutoItemTax = addMoney(newAutoItemTax, lineTax);
+
+        preparedReplacements.push({
+          product,
+          variantId: reqRep.variantId || null,
+          quantity: qty,
+          unitPrice,
+          discountAmount: lineDisc,
+          taxAmount: lineTax,
+          totalPrice: lineNet,
+        });
+      }
+
+      // Customer saved discount vs manual overall discount (same non-stacking rule as POS)
+      const customerRecord: any = origSale.customer || null;
+      let savedCustomerDiscountType: "PERCENTAGE" | "FIXED" | null = null;
+      let savedCustomerDiscountValue = 0;
+      if (customerRecord) {
+        const rawVal = Number(customerRecord.discountPercent || 0);
+        if (Number.isFinite(rawVal) && rawVal > 0) {
+          savedCustomerDiscountType = customerRecord.discountType === "FIXED" ? "FIXED" : "PERCENTAGE";
+          savedCustomerDiscountValue =
+            savedCustomerDiscountType === "PERCENTAGE"
+              ? Math.min(100, Math.round(rawVal * 100) / 100)
+              : Math.round(rawVal * 100) / 100;
+        }
+      }
+
+      let effectiveNewOrderDiscount = 0;
+      let appliedCustomerDiscountType: "PERCENTAGE" | "FIXED" | null = null;
+      let appliedCustomerDiscountPercent: number | null = null;
+
+      if (savedCustomerDiscountValue > 0) {
+        const computedCustDisc =
+          savedCustomerDiscountType === "FIXED"
+            ? roundMoney(savedCustomerDiscountValue)
+            : roundMoney((newSubtotal * savedCustomerDiscountValue) / 100);
+        effectiveNewOrderDiscount = Math.min(newSubtotal, Math.max(0, computedCustDisc));
+        appliedCustomerDiscountType = savedCustomerDiscountType;
+        appliedCustomerDiscountPercent = savedCustomerDiscountValue;
+      } else {
+        const rawOrderDisc = Number(input.orderDiscount || 0);
+        if (!Number.isFinite(rawOrderDisc) || rawOrderDisc < 0) {
+          throw new AppError(400, "Overall discount cannot be negative.");
+        }
+        const roundedOrderDisc = roundMoney(rawOrderDisc);
+        if (roundedOrderDisc > newSubtotal) {
+          throw new AppError(400, "Overall discount cannot exceed the new bill subtotal.");
+        }
+        effectiveNewOrderDiscount = roundedOrderDisc;
+      }
+
+      const rawOrderTax = Number(input.orderTax || 0);
+      if (!Number.isFinite(rawOrderTax) || rawOrderTax < 0) {
+        throw new AppError(400, "Sales tax cannot be negative.");
+      }
+      const manualOrderTax = rawOrderTax > 0 ? roundMoney(rawOrderTax) : 0;
+      const newTotalTax = roundMoney(addMoney(newAutoItemTax, manualOrderTax));
+      const newBillTotal = roundMoney(addMoney(Math.max(0, subMoney(newSubtotal, effectiveNewOrderDiscount)), newTotalTax));
+
+      // 6. Lower-value exchange policy protection (Scenario E)
+      if (newBillTotal < eligibleExchangeAdjustment) {
+        const excess = roundMoney(subMoney(eligibleExchangeAdjustment, newBillTotal));
+        throw new AppError(
+          400,
+          `Lower-value exchange is currently blocked pending refund/advance policy approval. New bill (Rs ${newBillTotal}) is lower than eligible previous bill adjustment (Rs ${eligibleExchangeAdjustment}) by Rs ${excess}.`
+        );
+      }
+
+      const remainingPayable = roundMoney(subMoney(newBillTotal, eligibleExchangeAdjustment));
+
+      // 7. Validate settlement for remainingPayable (Scenarios A, B, C, D)
+      const paymentsList = Array.isArray(input.payments) ? input.payments.filter((p) => Number(p.amount) > 0) : [];
+      const totalNewTendered = paymentsList.reduce((sum, p) => addMoney(sum, roundMoney(Number(p.amount))), 0);
+
+      const requestedAdvance = roundMoney(Math.max(0, Number(input.useAdvanceAmount || 0)));
+      let advanceUsed = 0;
+      if (requestedAdvance > 0) {
+        if (!customerRecord) {
+          throw new AppError(400, "Customer advance can only be applied to a registered customer.");
+        }
+        const totalAdvance = roundMoney(Number(customerRecord.advanceBalance || 0));
+        const committedOrderAdvance = await getCommittedOrderAdvanceTx(tx, companyId, customerRecord.id);
+        const availAdv = roundMoney(Math.max(0, subMoney(totalAdvance, committedOrderAdvance)));
+        if (requestedAdvance > availAdv) {
+          throw new AppError(
+            400,
+            committedOrderAdvance > 0
+              ? `Requested advance (Rs ${requestedAdvance}) exceeds freely available advance (Rs ${availAdv}). Rs ${committedOrderAdvance} is committed to active Sales Orders.`
+              : `Requested advance (Rs ${requestedAdvance}) exceeds available advance (Rs ${availAdv}).`
+          );
+        }
+        advanceUsed = roundMoney(Math.min(requestedAdvance, remainingPayable));
+      }
+
+      const appliedNewCashPaid = roundMoney(
+        Math.min(totalNewTendered, Math.max(0, subMoney(remainingPayable, advanceUsed)))
+      );
+      const newDueAmount = roundMoney(
+        Math.max(0, subMoney(remainingPayable, addMoney(appliedNewCashPaid, advanceUsed)))
+      );
+      const changeDue =
+        newDueAmount > 0
+          ? 0
+          : Math.max(0, roundMoney(subMoney(totalNewTendered, Math.max(0, subMoney(remainingPayable, advanceUsed)))));
+
+      if (!customerRecord && newDueAmount > 0) {
+        throw new AppError(
+          400,
+          `Insufficient payment for Walk-in Customer. Remaining payable Rs ${remainingPayable} must be settled in full.`
+        );
+      }
+
+      // Enforce credit rules for registered customer credit on remainingPayable
+      if (customerRecord && newDueAmount > 0) {
+        const wantsOverride = Boolean(input.allowCreditOverride);
+        const canOverride =
+          wantsOverride &&
+          customerRecord.allowCreditOverride !== false &&
+          hasPermission(userRole, "customers.credit.override_limit");
+
+        if (customerRecord.creditAccountStatus === "BLOCKED") {
+          throw new ForbiddenError("This customer's credit account is BLOCKED. Credit exchange is not permitted.");
+        }
+        if (customerRecord.allowCredit === false && !canOverride) {
+          throw new ForbiddenError("Credit sales are disabled for this customer. Collect full remaining payable.");
+        }
+        const prevOutAfterOrigReduction = roundMoney(
+          Math.max(0, subMoney(Number(customerRecord.currentBalance || 0), creditReductionOnOrigSale))
+        );
+        const creditLimit = roundMoney(Number(customerRecord.creditLimit || 0));
+        const projectedOut = roundMoney(addMoney(prevOutAfterOrigReduction, newDueAmount));
+        if (creditLimit > 0 && projectedOut > creditLimit && !canOverride) {
+          throw new ForbiddenError(
+            `Credit limit exceeded. Credit limit: Rs ${creditLimit}, Projected outstanding: Rs ${projectedOut}.`
+          );
+        }
+      }
+
+      // 8. Atomic Inventory Updates (Restock returned resellable items, deduct replacement items)
+      const dateTag = new Date().toISOString().slice(0, 10).replace(/-/g, "");
+      const randSuffix = Math.floor(1000 + Math.random() * 9000);
+      const returnNumber = `EXR-${dateTag}-${randSuffix}`;
+      const exchangeInvoiceNumber = `EX-${dateTag}-${randSuffix}`;
+
+      for (const ret of preparedReturns) {
+        if (!ret.isRestocked) continue;
+        if (ret.origItem.variantId) {
+          await tx.productVariant.update({
+            where: { id: ret.origItem.variantId },
+            data: { stockQty: { increment: ret.quantity } },
+          });
+        }
+        if (warehouse) {
+          await tx.stockBalance.upsert({
+            where: { productId_warehouseId: { productId: ret.origItem.productId, warehouseId: warehouse.id } },
+            create: { productId: ret.origItem.productId, warehouseId: warehouse.id, quantity: ret.quantity },
+            update: { quantity: { increment: ret.quantity } },
+          });
+          await tx.stockMovement.create({
+            data: {
+              productId: ret.origItem.productId,
+              warehouseId: warehouse.id,
+              type: "SALE_RETURN",
+              quantity: ret.quantity,
+              referenceType: "CLOTHING_EXCHANGE",
+              referenceId: origSale.id,
+              notes: `Exchange ${exchangeInvoiceNumber} return from ${origSale.invoiceNumber}`,
+            },
+          });
+        }
+      }
+
+      for (const rep of preparedReplacements) {
+        if (!warehouse) {
+          throw new AppError(400, `Insufficient stock for replacement product "${rep.product.name}".`);
+        }
+        if (rep.variantId && tx.productVariant?.updateMany) {
+          const decVar = await tx.productVariant.updateMany({
+            where: { id: rep.variantId, productId: rep.product.id, stockQty: { gte: rep.quantity } },
+            data: { stockQty: { decrement: rep.quantity } },
+          });
+          if (decVar.count === 0) {
+            throw new AppError(
+              400,
+              `Insufficient variant stock for replacement product "${rep.product.name}".`
+            );
+          }
+        }
+        const balRes = await deductAvailableSellableStockTx(tx, rep.product.id, warehouse.id, rep.quantity);
+        if (!balRes.deducted) {
+          throw new AppError(
+            400,
+            `Insufficient stock available for replacement product "${rep.product.name}". Available: ${balRes.availableQty} (Physical: ${balRes.physicalQty}, Reserved for Orders: ${balRes.reservedQty}), Requested: ${rep.quantity}`
+          );
+        }
+        await tx.stockMovement.create({
+          data: {
+            productId: rep.product.id,
+            warehouseId: warehouse.id,
+            type: "SALE",
+            quantity: -rep.quantity,
+            referenceType: "CLOTHING_EXCHANGE",
+            referenceId: origSale.id,
+            notes: `Exchange ${exchangeInvoiceNumber} replacement for ${origSale.invoiceNumber}`,
+          },
+        });
+      }
+
+      // 9. Persist linked SalesReturn (locks returned quantities against duplicate returns/exchanges)
+      const salesReturn = await tx.salesReturn.create({
+        data: {
+          companyId,
+          storeId: resolvedStoreId,
+          saleId: origSale.id,
+          returnNumber,
+          refundAmount: totalReturnValue,
+          refundMethod: "EXCHANGE_ADJUSTMENT",
+          reason: input.reason?.trim() || `Clothing Exchange -> ${exchangeInvoiceNumber}`,
+          status: "COMPLETED",
+          items: {
+            create: preparedReturns.map((r) => ({
+              saleItemId: r.origItem.id,
+              productId: r.origItem.productId,
+              variantId: r.origItem.variantId || null,
+              quantity: r.quantity,
+              refundAmount: r.adjustmentAmount,
+              isRestocked: r.isRestocked,
+            })),
+          },
+        },
+      });
+
+      // Reconcile unpaid due on original invoice if applicable
+      if (creditReductionOnOrigSale > 0) {
+        const updatedOrigDue = roundMoney(Math.max(0, subMoney(origDue, creditReductionOnOrigSale)));
+        await tx.sale.update({
+          where: { id: origSale.id },
+          data: {
+            dueAmount: updatedOrigDue,
+            paymentStatus: updatedOrigDue <= 0 ? "PAID" : origPaid > 0 ? "PARTIAL" : "DUE",
+          },
+        });
+      }
+
+      // 10. Persist Replacement Sale (NO artificial CASH payment for previous bill adjustment!)
+      const totalSettledOnNewSale = roundMoney(
+        addMoney(eligibleExchangeAdjustment, addMoney(appliedNewCashPaid, advanceUsed))
+      );
+      const newPaymentStatus =
+        newDueAmount === 0 ? "PAID" : totalSettledOnNewSale > 0 ? "PARTIAL" : "DUE";
+
+      let resolvedDueDate: Date | null = null;
+      if (input.dueDate) {
+        const parsedDue = new Date(input.dueDate);
+        if (!Number.isNaN(parsedDue.getTime())) resolvedDueDate = parsedDue;
+      } else if (newDueAmount > 0 && customerRecord) {
+        const defaultDays = Number(customerRecord.defaultDueDays ?? 30);
+        resolvedDueDate = new Date(Date.now() + defaultDays * 24 * 60 * 60 * 1000);
+      }
+
+      const exchangeNotes = [
+        `Exchange for Original Invoice: ${origSale.invoiceNumber}`,
+        `Previous Bill Adjustment: Rs ${eligibleExchangeAdjustment}`,
+        input.notes?.trim(),
+      ]
+        .filter(Boolean)
+        .join(" | ");
+
+      const newSale = await tx.sale.create({
+        data: {
+          companyId,
+          storeId: resolvedStoreId,
+          registerSessionId: activeSession.id,
+          customerId: origSale.customerId || null,
+          cashierId,
+          invoiceNumber: exchangeInvoiceNumber,
+          channel: "POS",
+          subtotal: roundMoney(newSubtotal),
+          discountAmount: roundMoney(effectiveNewOrderDiscount),
+          customerDiscountType: appliedCustomerDiscountType,
+          customerDiscountPercent: appliedCustomerDiscountPercent,
+          taxAmount: newTotalTax,
+          shippingFee: 0,
+          totalAmount: newBillTotal,
+          paidAmount: totalSettledOnNewSale,
+          dueAmount: newDueAmount,
+          status: "COMPLETED",
+          paymentStatus: newPaymentStatus,
+          ...(resolvedDueDate ? { dueDate: resolvedDueDate } : {}),
+          notes: exchangeNotes,
+          items: {
+            create: preparedReplacements.map((r) => ({
+              productId: r.product.id,
+              variantId: r.variantId,
+              quantity: r.quantity,
+              unitPrice: r.unitPrice,
+              discountAmount: r.discountAmount,
+              taxAmount: r.taxAmount,
+              totalPrice: r.totalPrice,
+            })),
+          },
+          payments: {
+            create: paymentsList.map((p) => ({
+              method: p.method,
+              amount: roundMoney(Number(p.amount)),
+              referenceNumber: p.referenceNumber || undefined,
+            })),
+          },
+        },
+        include: {
+          items: { include: { product: true } },
+          payments: true,
+          customer: true,
+          cashier: { select: { id: true, name: true, email: true } },
+        },
+      });
+
+      // 11. Customer Lifetime Ledger posting for registered customers
+      if (origSale.customerId) {
+        if (advanceUsed > 0 && tx.customer?.update) {
+          await tx.customer.update({
+            where: { id: origSale.customerId },
+            data: { advanceBalance: { decrement: advanceUsed } },
+          });
+        }
+
+        const nowTime = newSale.createdAt instanceof Date ? newSale.createdAt : new Date();
+        await postLedgerEntryTx(tx, {
+          companyId,
+          storeId: resolvedStoreId,
+          customerId: origSale.customerId,
+          createdById: cashierId,
+          entryType: "EXCHANGE_RETURN_CREDIT",
+          sourceType: "SALES_RETURN",
+          sourceId: salesReturn.id,
+          referenceNumber: returnNumber,
+          idempotencyKey: `EX-RET-${salesReturn.id}`,
+          description: `Clothing Exchange Return against ${origSale.invoiceNumber} -> ${exchangeInvoiceNumber}`,
+          debit: 0,
+          credit: totalReturnValue,
+          effectiveDate: nowTime,
+        });
+
+        await postLedgerEntryTx(tx, {
+          companyId,
+          storeId: resolvedStoreId,
+          customerId: origSale.customerId,
+          createdById: cashierId,
+          entryType: "SALE_INVOICE",
+          sourceType: "SALE",
+          sourceId: newSale.id,
+          referenceNumber: exchangeInvoiceNumber,
+          idempotencyKey: `EX-INV-${newSale.id}`,
+          description: `Clothing Exchange Invoice ${exchangeInvoiceNumber} (Ref: ${origSale.invoiceNumber})`,
+          debit: newBillTotal,
+          credit: 0,
+          effectiveDate: new Date(nowTime.getTime() + 1000),
+        });
+
+        if (appliedNewCashPaid > 0) {
+          const primaryMethod = paymentsList.length > 1 ? "SPLIT" : paymentsList[0]?.method || "CASH";
+          await postLedgerEntryTx(tx, {
+            companyId,
+            storeId: resolvedStoreId,
+            customerId: origSale.customerId,
+            createdById: cashierId,
+            entryType: "CHECKOUT_PAYMENT",
+            sourceType: "SALE",
+            sourceId: newSale.id,
+            referenceNumber: exchangeInvoiceNumber,
+            idempotencyKey: `EX-PAY-${newSale.id}`,
+            paymentMethod: primaryMethod,
+            description: `Payment against Exchange Invoice ${exchangeInvoiceNumber} (${primaryMethod})`,
+            debit: 0,
+            credit: appliedNewCashPaid,
+            effectiveDate: new Date(nowTime.getTime() + 2000),
+          });
+        }
+
+        if (advanceUsed > 0) {
+          await postLedgerEntryTx(tx, {
+            companyId,
+            storeId: resolvedStoreId,
+            customerId: origSale.customerId,
+            createdById: cashierId,
+            entryType: "ADVANCE_UTILIZATION",
+            sourceType: "SALE",
+            sourceId: newSale.id,
+            referenceNumber: exchangeInvoiceNumber,
+            idempotencyKey: `EX-ADV-${newSale.id}`,
+            paymentMethod: "CUSTOMER_ADVANCE",
+            description: `Customer Advance applied to Exchange Invoice ${exchangeInvoiceNumber}`,
+            debit: 0,
+            credit: advanceUsed,
+            advanceDelta: -advanceUsed,
+            effectiveDate: new Date(nowTime.getTime() + 3000),
+          });
+        }
+      }
+
+      // 12. Audit Log
+      if (tx.auditLog?.create) {
+        await tx.auditLog.create({
+          data: {
+            userId: cashierId,
+            action: "CLOTHING_EXCHANGE",
+            entityType: "SALE",
+            entityId: newSale.id,
+            newValues: JSON.stringify({
+              idempotencyKey: cleanIdempotencyKey,
+              originalSaleId: origSale.id,
+              originalInvoiceNumber: origSale.invoiceNumber,
+              returnId: salesReturn.id,
+              returnNumber,
+              exchangeInvoiceNumber,
+              totalReturnValue,
+              creditReductionOnOrigSale,
+              eligibleExchangeAdjustment,
+              newBillTotal,
+              remainingPayable,
+              appliedNewCashPaid,
+              advanceUsed,
+              newDueAmount,
+            }),
+          },
+        });
+      }
+
+      // 13. Full Branded Exchange Receipt Payload
+      const exRegDisplay = formatRegisterDisplay(activeSession.register);
+      return {
+        isExchange: true,
+        saleId: newSale.id,
+        storeId: resolvedStoreId,
+        storeName: (activeSession.register as any)?.store?.name || "",
+        registerId: activeSession.registerId,
+        registerName: exRegDisplay.registerName,
+        registerNumber: exRegDisplay.registerNumber,
+        registerReference: exRegDisplay.registerReference,
+        invoiceNumber: exchangeInvoiceNumber,
+        exchangeInvoiceNumber,
+        originalSaleId: origSale.id,
+        originalInvoiceNumber: origSale.invoiceNumber,
+        returnId: salesReturn.id,
+        returnNumber,
+        createdAt: newSale.createdAt.toISOString(),
+        cashierName: newSale.cashier?.name || newSale.cashier?.email || "",
+        customerName: newSale.customer?.name || "Walk-in Customer",
+        customerPhone: newSale.customer?.phone || "",
+        customerAddress: newSale.customer?.address || "",
+        notes: newSale.notes || "",
+        returnedItems: preparedReturns.map((r) => ({
+          articleCode: r.origItem.product?.articleCode || null,
+          name: r.origItem.product?.name || "Item",
+          quantity: r.quantity,
+          netUnitRate: r.netUnitRate,
+          adjustmentAmount: r.adjustmentAmount,
+          isRestocked: r.isRestocked,
+        })),
+        items: newSale.items.map((it) => ({
+          name: it.product.name,
+          articleCode: it.product.articleCode || null,
+          sku: it.product.sku || null,
+          quantity: Number(it.quantity),
+          unitPrice: Number(it.unitPrice),
+          discountAmount: Number(it.discountAmount || 0),
+          taxAmount: Number(it.taxAmount || 0),
+          totalPrice: Number(it.totalPrice),
+        })),
+        newGrossAmount: roundMoney(newGrossAmount),
+        newItemDiscountTotal: roundMoney(newItemDiscountTotal),
+        subtotal: roundMoney(newSubtotal),
+        discountAmount: roundMoney(effectiveNewOrderDiscount),
+        customerDiscountType: appliedCustomerDiscountType,
+        customerDiscountPercent: appliedCustomerDiscountPercent,
+        taxAmount: newTotalTax,
+        shippingFee: 0,
+        totalAmount: newBillTotal,
+        newBillTotal,
+        previousBillAdjustment: eligibleExchangeAdjustment,
+        creditReductionOnOrigSale,
+        totalReturnValue,
+        remainingPayable,
+        paidAmount: appliedNewCashPaid,
+        advanceUsed,
+        dueAmount: newDueAmount,
+        changeDue,
+        paymentStatus: newPaymentStatus,
+        payments: newSale.payments.map((pm) => ({
+          method: pm.method,
+          amount: Number(pm.amount),
+        })),
       };
     });
   }

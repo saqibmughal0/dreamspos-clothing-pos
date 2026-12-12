@@ -83,11 +83,24 @@ const Managestock = () => {
                   .join(", ")
               : "Standard";
 
-          const qty = Number(item.quantity ?? 0);
+          const qty = Number(item.physicalStock ?? item.quantity ?? 0);
+          const reservedStock = Number(item.reservedStock ?? 0);
+          const availableStock = Number(
+            item.availableStock ?? Math.max(0, qty - reservedStock)
+          );
+          const inTransitStock = Number(item.inTransitStock ?? 0);
+          const damagedStock = Number(item.damagedStock ?? 0);
+          const consolidatedAccountedStock = Number(
+            item.consolidatedAccountedStock ?? qty + inTransitStock + damagedStock
+          );
           const alertQty = Number(item.alertQuantity ?? 10);
           const stockStatus =
             item.stockStatus ||
-            (qty <= 0 ? "Out of Stock" : qty <= alertQty ? "Low Stock" : "In Stock");
+            (availableStock <= 0
+              ? "Out of Stock"
+              : availableStock <= alertQty
+                ? "Low Stock"
+                : "In Stock");
 
           return {
             id: item.id || String(idx),
@@ -99,6 +112,12 @@ const Managestock = () => {
             category: item.category || "—",
             unit: item.unit || "Pcs",
             quantity: qty,
+            physicalStock: qty,
+            reservedStock,
+            availableStock,
+            inTransitStock,
+            damagedStock,
+            consolidatedAccountedStock,
             warehouseStock: Number(item.warehouseStock ?? qty),
             variantStock: Number(item.variantStock ?? qty),
             stockMismatch: Boolean(item.stockMismatch),
@@ -313,23 +332,65 @@ const Managestock = () => {
       ),
     },
     {
-      title: "Current Stock",
-      dataIndex: "quantity",
-      sorter: (a, b) => a.quantity - b.quantity,
-      render: (_, record) => (
-        <div>
-          <span className="fw-semibold">
-            {record.quantity} {record.unit}
-          </span>
-          {record.stockMismatch && (
-            <div
-              className="small text-warning"
-              title={`Warehouse balance: ${record.warehouseStock}, Variant sum: ${record.variantStock}`}
-            >
-              <i className="ti ti-alert-triangle me-1" />
-              WH: {record.warehouseStock} / Var: {record.variantStock}
+      title: "Sellable / Available",
+      dataIndex: "availableStock",
+      sorter: (a, b) => a.availableStock - b.availableStock,
+      render: (_, record) => {
+        const whRow =
+          selectedWarehouse !== "ALL"
+            ? record.warehouses?.find((w) => w.warehouseId === selectedWarehouse)
+            : null;
+        const physical = whRow ? Number(whRow.quantity ?? 0) : Number(record.physicalStock ?? record.quantity ?? 0);
+        const reserved = whRow ? Number(whRow.reservedQuantity ?? 0) : Number(record.reservedStock ?? 0);
+        const available = Math.max(0, physical - reserved);
+        return (
+          <div>
+            <div className={`fw-semibold ${available > 0 ? "text-success" : "text-danger"}`}>
+              Avail: {available} {record.unit}
             </div>
-          )}
+            <div className="small text-muted">
+              Physical: {physical} {record.unit}
+              {reserved > 0 && (
+                <span className="ms-1 badge bg-warning text-dark">
+                  Reserved: {reserved}
+                </span>
+              )}
+            </div>
+            {record.stockMismatch && (
+              <div
+                className="small text-warning"
+                title={`Warehouse balance: ${record.warehouseStock}, Variant sum: ${record.variantStock}`}
+              >
+                <i className="ti ti-alert-triangle me-1" />
+                WH: {record.warehouseStock} / Var: {record.variantStock}
+              </div>
+            )}
+          </div>
+        );
+      },
+    },
+    {
+      title: "Stock Buckets",
+      dataIndex: "consolidatedAccountedStock",
+      render: (_, record) => (
+        <div className="small">
+          <div>
+            <span className="text-muted">In-Transit:</span>{" "}
+            <strong className={record.inTransitStock > 0 ? "text-info" : ""}>
+              {record.inTransitStock}
+            </strong>
+            <span className="mx-1 text-muted">•</span>
+            <span className="text-muted">Damaged:</span>{" "}
+            <strong className={record.damagedStock > 0 ? "text-danger" : ""}>
+              {record.damagedStock}
+            </strong>
+          </div>
+          <div
+            className="text-muted"
+            title="Consolidated Accounted = Physical Sellable + In-Transit + Damaged (Reserved stock is already inside Physical Sellable)"
+          >
+            Accounted Total: <strong>{record.consolidatedAccountedStock} {record.unit}</strong>
+          </div>
         </div>
       ),
     },

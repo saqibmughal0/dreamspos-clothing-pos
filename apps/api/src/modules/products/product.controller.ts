@@ -1,12 +1,17 @@
 import { Request, Response, NextFunction } from "express";
 import { productService } from "./product.service";
 import { storageService } from "../storage/storage.service";
+import { isMultiBranchRole } from "../../utils/branchScope";
 
 export class ProductController {
   async list(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const companyId = req.user?.companyId || "default-company-id";
-      const { page, limit, search, categoryId, brandId, season, gender } = req.query;
+      const { page, limit, search, categoryId, brandId, season, gender, storeId, warehouseId } = req.query;
+      const multiBranch = isMultiBranchRole(req.user?.role);
+      const effectiveStoreId = multiBranch
+        ? (typeof storeId === "string" && storeId.trim() ? storeId.trim() : undefined)
+        : (req.user?.storeId || undefined);
 
       const result = await productService.list(companyId, {
         page: page ? parseInt(page as string, 10) : 1,
@@ -15,7 +20,9 @@ export class ProductController {
         categoryId: categoryId as string,
         brandId: brandId as string,
         season: season as string,
-        gender: gender as string
+        gender: gender as string,
+        storeId: effectiveStoreId,
+        warehouseId: multiBranch && typeof warehouseId === "string" && warehouseId.trim() ? warehouseId.trim() : undefined,
       });
 
       res.status(200).json({ success: true, data: result });

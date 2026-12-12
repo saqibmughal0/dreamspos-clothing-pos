@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
+import { formatCurrency } from "./businessSettings";
 import {
   DEFAULT_RECEIPT_BRANDING,
   getCashierName,
@@ -608,5 +609,12 @@ describe("ThermalReceiptModal Normalization Helpers (Online & POS Receipts)", ()
     expect(invRaw).toContain("TOTAL PRODUCTS");
     expect(invRaw).toContain("Page 1 of 2");
     expect(invRaw).toContain("Page 2 of 2");
+  });
+
+  it("enforces Pakistani Rupees (Rs) and strips legacy USD/$ symbol in formatCurrency", () => {
+    expect(formatCurrency(1500)).toBe("Rs 1,500.00");
+    expect(formatCurrency(1500, { code: "USD", symbol: "$", position: "PREFIX" })).toBe("Rs 1,500.00");
+    expect(formatCurrency(5000, { code: "PKR", symbol: "$", position: "PREFIX" }, { minimumFractionDigits: 0, maximumFractionDigits: 0 })).toBe("Rs 5,000");
+    expect(formatCurrency(1250.5, { code: "USD", symbol: "$" })).not.toContain("$");
   });
 });

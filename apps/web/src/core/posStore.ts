@@ -57,9 +57,14 @@ export interface HeldOrder {
   customer?: CustomerInfo | null;
   items: CartItem[];
   orderDiscount: number;
+  orderTax?: number;
   appliedCoupon?: AppliedCoupon | null;
   shippingFee: number;
   referenceName: string;
+  storeId?: string | null;
+  storeName?: string | null;
+  registerId?: string | null;
+  registerReference?: string | null;
 }
 
 function round2(n: number): number {
@@ -95,6 +100,7 @@ interface PosState {
   cart: CartItem[];
   customer: CustomerInfo | null;
   orderDiscount: number;
+  orderTax: number;
   appliedCoupon: AppliedCoupon | null;
   shippingFee: number;
   heldOrders: HeldOrder[];
@@ -123,12 +129,14 @@ interface PosState {
   updateLineDiscount: (cartKey: string, discount: number) => void;
   updatePriceOverride: (cartKey: string, newPrice: number) => void;
   setOrderDiscount: (discount: number) => void;
+  setOrderTax: (tax: number) => void;
   applyCoupon: (coupon: AppliedCoupon) => void;
   removeCoupon: () => void;
   setShippingFee: (fee: number) => void;
   setCustomer: (customer: CustomerInfo | null) => void;
   setLastCompletedSale: (sale: any | null) => void;
   setActiveRegisterSession: (session: any | null) => void;
+  resetPosContext: () => void;
   clearCart: () => void;
 
   // Held Orders
@@ -140,6 +148,7 @@ interface PosState {
   getGrossSubtotal: () => number;
   getTotalItemDiscount: () => number;
   getSubtotal: () => number;
+  getAutoTax: () => number;
   getTotalTax: () => number;
   getCustomerDiscountType: () => "PERCENTAGE" | "FIXED";
   getCustomerDiscountPercent: () => number;
@@ -153,6 +162,7 @@ export const usePosStore = create<PosState>((set, get) => ({
   cart: [],
   customer: { ...WALK_IN_CUSTOMER_STATE },
   orderDiscount: 0,
+  orderTax: 0,
   appliedCoupon: null,
   shippingFee: 0,
   heldOrders: [],
@@ -303,7 +313,17 @@ export const usePosStore = create<PosState>((set, get) => ({
     });
   },
 
-  setOrderDiscount: (discount) => set({ orderDiscount: Math.max(0, discount) }),
+  setOrderDiscount: (discount) => {
+    const raw = Number(discount);
+    const safe = Number.isFinite(raw) && raw > 0 ? round2(raw) : 0;
+    const sub = get().getSubtotal();
+    set({ orderDiscount: sub > 0 ? Math.min(sub, safe) : safe });
+  },
+  setOrderTax: (tax) => {
+    const raw = Number(tax);
+    const safe = Number.isFinite(raw) && raw > 0 ? round2(raw) : 0;
+    set({ orderTax: safe });
+  },
   applyCoupon: (coupon) =>
     set({
       appliedCoupon: coupon,
@@ -337,17 +357,30 @@ export const usePosStore = create<PosState>((set, get) => ({
   },
   setLastCompletedSale: (sale) => set({ lastCompletedSale: sale }),
   setActiveRegisterSession: (session) => set({ activeRegisterSession: session }),
+  resetPosContext: () =>
+    set({
+      cart: [],
+      heldOrders: [],
+      customer: { ...WALK_IN_CUSTOMER_STATE },
+      orderDiscount: 0,
+      orderTax: 0,
+      appliedCoupon: null,
+      shippingFee: 0,
+      activeRegisterSession: null,
+      lastCompletedSale: null,
+    }),
   clearCart: () =>
     set({
       cart: [],
       orderDiscount: 0,
+      orderTax: 0,
       appliedCoupon: null,
       shippingFee: 0,
       customer: { ...WALK_IN_CUSTOMER_STATE },
     }),
 
   holdCurrentOrder: (referenceName = "Held Order") => {
-    const { cart, customer, orderDiscount, appliedCoupon, shippingFee, heldOrders } = get();
+    const { cart, customer, orderDiscount, orderTax, appliedCoupon, shippingFee, heldOrders, activeRegisterSession } = get();
     if (cart.length === 0) return;
 
     const newHeldOrder: HeldOrder = {
@@ -356,15 +389,21 @@ export const usePosStore = create<PosState>((set, get) => ({
       customer,
       items: [...cart],
       orderDiscount,
+      orderTax,
       appliedCoupon,
       shippingFee,
       referenceName,
+      storeId: activeRegisterSession?.storeId || null,
+      storeName: activeRegisterSession?.storeName || null,
+      registerId: activeRegisterSession?.registerId || null,
+      registerReference: activeRegisterSession?.registerReference || null,
     };
 
     set({
       heldOrders: [...heldOrders, newHeldOrder],
       cart: [],
       orderDiscount: 0,
+      orderTax: 0,
       appliedCoupon: null,
       shippingFee: 0,
       customer: { ...WALK_IN_CUSTOMER_STATE },
@@ -391,6 +430,7 @@ export const usePosStore = create<PosState>((set, get) => ({
       cart: restoredItems,
       customer: order.customer || { ...WALK_IN_CUSTOMER_STATE },
       orderDiscount: order.orderDiscount,
+      orderTax: Math.max(0, round2(Number(order.orderTax || 0))),
       appliedCoupon: order.appliedCoupon || null,
       shippingFee: order.shippingFee,
       heldOrders: heldOrders.filter((h) => h.id !== heldOrderId),
@@ -419,8 +459,14 @@ export const usePosStore = create<PosState>((set, get) => ({
     );
   },
 
-  getTotalTax: () => {
+  getAutoTax: () => {
     return round2(get().cart.reduce((sum, item) => sum + Number(item.taxAmount || 0), 0));
+  },
+
+  getTotalTax: () => {
+    const autoTax = get().getAutoTax();
+    const manualTax = Math.max(0, round2(Number(get().orderTax || 0)));
+    return round2(autoTax + manualTax);
   },
 
   getCustomerDiscountType: () => {
@@ -474,9 +520,10 @@ export const usePosStore = create<PosState>((set, get) => ({
         0
       )
     );
+    const manualTax = Math.max(0, round2(Number(get().orderTax || 0)));
     const discount = get().getEffectiveOrderDiscount();
     const shipping = get().shippingFee;
-    return Math.max(0, round2(sub - discount + exclusiveTax + shipping));
+    return Math.max(0, round2(sub - discount + exclusiveTax + manualTax + shipping));
   },
 
   getItemCount: () => {

@@ -1,6 +1,7 @@
 import { Router, Request, Response, NextFunction } from "express";
 import { prisma } from "@dreamspos/database";
 import { AppError } from "../../utils/errors";
+import { resolveAuthorizedStoreScope } from "../../utils/branchScope";
 
 export const reportsExtendedRouter = Router();
 
@@ -41,7 +42,12 @@ function getDateFilter(req: Request) {
 reportsExtendedRouter.get("/best-sellers", async (req: Request, res: Response, next: NextFunction) => {
   try {
     const companyId = req.user!.companyId;
-    const storeId = req.query.storeId ? String(req.query.storeId) : undefined;
+    const storeId = resolveAuthorizedStoreScope(
+      req.user!.role,
+      req.user!.storeId,
+      req.query.storeId ? String(req.query.storeId) : undefined,
+      "You are not authorized to view reports for another store/branch."
+    );
     const dateFilter = getDateFilter(req);
 
     const saleItems = await prisma.saleItem.findMany({
@@ -93,7 +99,12 @@ reportsExtendedRouter.get("/best-sellers", async (req: Request, res: Response, n
 reportsExtendedRouter.get("/customers", async (req: Request, res: Response, next: NextFunction) => {
   try {
     const companyId = req.user!.companyId;
-    const storeId = req.query.storeId ? String(req.query.storeId) : undefined;
+    const storeId = resolveAuthorizedStoreScope(
+      req.user!.role,
+      req.user!.storeId,
+      req.query.storeId ? String(req.query.storeId) : undefined,
+      "You are not authorized to view reports for another store/branch."
+    );
     const dateFilter = getDateFilter(req);
 
     const sales = await prisma.sale.findMany({
@@ -139,7 +150,12 @@ reportsExtendedRouter.get("/customers", async (req: Request, res: Response, next
 reportsExtendedRouter.get("/customer-due", async (req: Request, res: Response, next: NextFunction) => {
   try {
     const companyId = req.user!.companyId;
-    const storeId = req.query.storeId ? String(req.query.storeId) : undefined;
+    const storeId = resolveAuthorizedStoreScope(
+      req.user!.role,
+      req.user!.storeId,
+      req.query.storeId ? String(req.query.storeId) : undefined,
+      "You are not authorized to view reports for another store/branch."
+    );
     const dateFilter = getDateFilter(req);
 
     const sales = await prisma.sale.findMany({
@@ -237,7 +253,12 @@ reportsExtendedRouter.get("/supplier-due", async (req: Request, res: Response, n
 reportsExtendedRouter.get("/tax", async (req: Request, res: Response, next: NextFunction) => {
   try {
     const companyId = req.user!.companyId;
-    const storeId = req.query.storeId ? String(req.query.storeId) : undefined;
+    const storeId = resolveAuthorizedStoreScope(
+      req.user!.role,
+      req.user!.storeId,
+      req.query.storeId ? String(req.query.storeId) : undefined,
+      "You are not authorized to view reports for another store/branch."
+    );
     const dateFilter = getDateFilter(req);
 
     const [sales, purchases] = await Promise.all([
@@ -313,7 +334,12 @@ reportsExtendedRouter.get("/income", async (req: Request, res: Response, next: N
 reportsExtendedRouter.get("/invoices", async (req: Request, res: Response, next: NextFunction) => {
   try {
     const companyId = req.user!.companyId;
-    const storeId = req.query.storeId ? String(req.query.storeId) : undefined;
+    const storeId = resolveAuthorizedStoreScope(
+      req.user!.role,
+      req.user!.storeId,
+      req.query.storeId ? String(req.query.storeId) : undefined,
+      "You are not authorized to view reports for another store/branch."
+    );
     const dateFilter = getDateFilter(req);
 
     const sales = await prisma.sale.findMany({
@@ -347,7 +373,12 @@ reportsExtendedRouter.get("/invoices", async (req: Request, res: Response, next:
 reportsExtendedRouter.get("/sold-stock", async (req: Request, res: Response, next: NextFunction) => {
   try {
     const companyId = req.user!.companyId;
-    const storeId = req.query.storeId ? String(req.query.storeId) : undefined;
+    const storeId = resolveAuthorizedStoreScope(
+      req.user!.role,
+      req.user!.storeId,
+      req.query.storeId ? String(req.query.storeId) : undefined,
+      "You are not authorized to view reports for another store/branch."
+    );
     const dateFilter = getDateFilter(req);
 
     const saleItems = await prisma.saleItem.findMany({

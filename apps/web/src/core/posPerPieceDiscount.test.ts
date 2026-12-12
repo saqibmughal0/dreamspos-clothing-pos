@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import { usePosStore } from "./posStore";
+import { normalizeReceiptItems, normalizeReceiptTotals } from "./utils/receiptHelpers";
 
 describe("POS Cart — Per-Piece Item Discount & Article-Based Display", () => {
   beforeEach(() => {
@@ -141,5 +142,138 @@ describe("POS Cart — Per-Piece Item Discount & Article-Based Display", () => {
     expect(usePosStore.getState().cart[0].unitDiscount).toBe(1000);
     expect(usePosStore.getState().cart[0].discount).toBe(5000);
     expect(usePosStore.getState().getSubtotal()).toBe(0);
+  });
+
+  it("computes Overall Discount (Rs) + Sales Tax (Rs) + Item Disc/Pcs accurately and resets/holds cleanly", () => {
+    const store = usePosStore.getState();
+    store.addItem({ id: "silk-1", name: "Silk Kurta", articleCode: "ART-2026-03", sku: "KRT-003", sellingPrice: 1500, taxRate: 0 });
+    store.updateQuantity("silk-1", 5);
+    store.updateUnitDiscount("silk-1", 500);
+
+    // Baseline: Gross 7,500 - Item Disc 2,500 = Sub Total 5,000
+    expect(usePosStore.getState().getGrossSubtotal()).toBe(7500);
+    expect(usePosStore.getState().getTotalItemDiscount()).toBe(2500);
+    expect(usePosStore.getState().getSubtotal()).toBe(5000);
+    expect(usePosStore.getState().getGrandTotal()).toBe(5000);
+
+    // Overall Discount only: 5,000 - 200 = 4,800
+    store.setOrderDiscount(200);
+    expect(usePosStore.getState().getGrandTotal()).toBe(4800);
+
+    // Overall Discount + Sales Tax: 5,000 - 200 + 100 = 4,900
+    store.setOrderTax(100);
+    expect(usePosStore.getState().getTotalTax()).toBe(100);
+    expect(usePosStore.getState().getGrandTotal()).toBe(4900);
+
+    // Hold and Recall preserves unitDiscount, orderDiscount, and orderTax
+    store.holdCurrentOrder("Hold With Tax & Overall Disc");
+    expect(usePosStore.getState().orderDiscount).toBe(0);
+    expect(usePosStore.getState().orderTax).toBe(0);
+    const heldId = usePosStore.getState().heldOrders[0].id;
+    store.recallOrder(heldId);
+    expect(usePosStore.getState().orderDiscount).toBe(200);
+    expect(usePosStore.getState().orderTax).toBe(100);
+    expect(usePosStore.getState().getGrandTotal()).toBe(4900);
+
+    // Sales Tax only (0 overall discount): 5,000 + 100 = 5,100
+    store.setOrderDiscount(0);
+    expect(usePosStore.getState().getGrandTotal()).toBe(5100);
+
+    // Negative / excessive clamping
+    store.setOrderDiscount(-100);
+    expect(usePosStore.getState().orderDiscount).toBe(0);
+    store.setOrderDiscount(99999);
+    expect(usePosStore.getState().orderDiscount).toBe(5000);
+    store.setOrderTax(-50);
+    expect(usePosStore.getState().orderTax).toBe(0);
+
+    // Clear Cart resets manual overall discount and manual sales tax to 0
+    store.setOrderDiscount(200);
+    store.setOrderTax(100);
+    store.clearCart();
+    expect(usePosStore.getState().orderDiscount).toBe(0);
+    expect(usePosStore.getState().orderTax).toBe(0);
+  });
+
+  it("normalizes receipt items & totals with true Gross Amount, Item Disc/Pcs, Article Code, and historical compatibility", () => {
+    const saleItems = normalizeReceiptItems([
+      {
+        name: "Silk Kurta",
+        articleCode: "ART-2026-03",
+        quantity: 5,
+        unitPrice: 1500,
+        discountAmount: 2500,
+        totalPrice: 5000,
+      },
+    ]);
+    expect(saleItems[0].articleCode).toBe("ART-2026-03");
+    expect(saleItems[0].discountAmount).toBe(2500);
+
+    const totals = normalizeReceiptTotals(
+      {
+        subtotal: 5000,
+        discountAmount: 200,
+        taxAmount: 100,
+        shippingFee: 0,
+        totalAmount: 4900,
+        paidAmount: 4900,
+        dueAmount: 0,
+        paymentStatus: "PAID",
+      },
+      [{ method: "CASH", amount: 5000 }],
+      saleItems
+    );
+    expect(totals.grossAmount).toBe(7500);
+    expect(totals.itemDiscountTotal).toBe(2500);
+    expect(totals.subtotal).toBe(5000);
+    expect(totals.discountAmount).toBe(200);
+    expect(totals.taxAmount).toBe(100);
+    expect(totals.netBill).toBe(4900);
+    expect(totals.changeDue).toBe(100);
+
+    // Historical invoice with no item discounts preserves grossAmount === subtotal
+    const legacyItems = normalizeReceiptItems([
+      { name: "Legacy Suit", quantity: 2, unitPrice: 2000, totalPrice: 4000 },
+    ]);
+    const legacyTotals = normalizeReceiptTotals(
+      { subtotal: 4000, discountAmount: 0, taxAmount: 0, totalAmount: 4000, paidAmount: 4000, dueAmount: 0 },
+      [{ method: "CASH", amount: 4000 }],
+      legacyItems
+    );
+    expect(legacyTotals.grossAmount).toBe(4000);
+    expect(legacyTotals.itemDiscountTotal).toBe(0);
+    expect(legacyTotals.subtotal).toBe(4000);
+  });
+
+  it("14. Multi-Branch POS: Held Orders retain storeId/registerReference and resetPosContext clears previous user register on logout", () => {
+    const store = usePosStore.getState();
+    store.setActiveRegisterSession({
+      id: "sess-azam",
+      storeId: "store-azam",
+      storeName: "Azam Market",
+      registerId: "reg-02",
+      registerReference: "REG: 02",
+    });
+    store.addItem({
+      id: "prod-mb-1",
+      name: "Embroidered Suit",
+      articleCode: "ART-2026-05",
+      sku: "EMB-05",
+      sellingPrice: 3000,
+      taxRate: 0,
+    });
+    store.holdCurrentOrder("Azam Hold 1");
+
+    const held = usePosStore.getState().heldOrders;
+    expect(held.length).toBeGreaterThanOrEqual(1);
+    const latestHeld = held[held.length - 1];
+    expect(latestHeld.storeId).toBe("store-azam");
+    expect(latestHeld.storeName).toBe("Azam Market");
+    expect(latestHeld.registerReference).toBe("REG: 02");
+
+    // Simulate logout -> resetPosContext clears activeRegisterSession and cart so next user never sees Azam Market / REG: 02
+    usePosStore.getState().resetPosContext();
+    expect(usePosStore.getState().activeRegisterSession).toBeNull();
+    expect(usePosStore.getState().cart).toHaveLength(0);
   });
 });
