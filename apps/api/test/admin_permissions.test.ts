@@ -146,11 +146,11 @@ describe("Admin Role & Module Permissions Verification", () => {
         headers: { authorization: `Bearer ${cashierTokenA}` },
         body: { name: "Test", code: "T1", value: 10 },
       }),
-      runRouter(hrmRouter, "POST", "/employees", {
+      runRouter(hrmRouter, "PUT", "/employees/11111111-1111-4111-8111-111111111111", {
         headers: { authorization: `Bearer ${cashierTokenA}` },
         body: { firstName: "A", lastName: "B" },
       }),
-      runRouter(financeRouter, "POST", "/expenses", {
+      runRouter(financeRouter, "PUT", "/expenses/exp-1", {
         headers: { authorization: `Bearer ${cashierTokenA}` },
         body: { amount: 100 },
       }),

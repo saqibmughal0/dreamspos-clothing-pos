@@ -5,7 +5,7 @@ import { UserRole } from "@dreamspos/shared";
 
 export const supplierRouter = Router();
 
-const manageRoles = [UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.STORE_MANAGER];
+const manageRoles = [UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.STORE_MANAGER, UserRole.ACCOUNTANT];
 const deleteRoles = [UserRole.ADMIN, UserRole.SUPER_ADMIN];
 
 supplierRouter.use(authenticate);
@@ -14,6 +14,7 @@ supplierRouter.use(
     UserRole.SUPER_ADMIN,
     UserRole.ADMIN,
     UserRole.STORE_MANAGER,
+    UserRole.ACCOUNTANT,
     UserRole.WAREHOUSE_STAFF,
     UserRole.INVENTORY_CLERK,
   ])

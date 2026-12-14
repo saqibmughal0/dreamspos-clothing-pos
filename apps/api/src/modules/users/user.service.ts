@@ -706,9 +706,16 @@ export class UserService {
     }
 
     const requestedRole = String(input.role || "").trim().toUpperCase();
-    if (requestedRole !== UserRole.ADMIN && requestedRole !== UserRole.CASHIER) {
+    const assignableRoles: string[] = [
+      UserRole.ADMIN,
+      UserRole.CASHIER,
+      UserRole.ACCOUNTANT,
+      UserRole.INVENTORY,
+      UserRole.SUPERVISOR,
+    ];
+    if (!assignableRoles.includes(requestedRole)) {
       throw new BadRequestError(
-        "Role must be either ADMIN or CASHIER. SUPER_ADMIN cannot be assigned through Add New User."
+        "Role must be ADMIN, CASHIER, ACCOUNTANT, INVENTORY, or SUPERVISOR. SUPER_ADMIN cannot be assigned through Add New User."
       );
     }
 
@@ -748,10 +755,20 @@ export class UserService {
 
     let roleRecord = await prisma.role.findUnique({ where: { name: requestedRole } });
     if (!roleRecord) {
+      const roleDesc =
+        requestedRole === UserRole.ADMIN
+          ? "Administrator"
+          : requestedRole === UserRole.ACCOUNTANT
+            ? "Accountant"
+            : requestedRole === UserRole.INVENTORY
+              ? "Inventory Manager"
+              : requestedRole === UserRole.SUPERVISOR
+                ? "Reports Supervisor"
+                : "POS Cashier";
       roleRecord = await prisma.role.create({
         data: {
           name: requestedRole,
-          description: requestedRole === UserRole.ADMIN ? "Administrator" : "POS Cashier",
+          description: roleDesc,
           isSystem: true,
         },
       });
@@ -956,8 +973,14 @@ export class UserService {
         if (isProtectedPrimary) {
           throw new ForbiddenError("Primary Super Admin role cannot be modified.");
         }
-        if (nextRole !== UserRole.ADMIN && nextRole !== UserRole.CASHIER) {
-          throw new BadRequestError("Only ADMIN or CASHIER roles can be assigned.");
+        if (
+          nextRole !== UserRole.ADMIN &&
+          nextRole !== UserRole.CASHIER &&
+          nextRole !== UserRole.ACCOUNTANT &&
+          nextRole !== UserRole.INVENTORY &&
+          nextRole !== UserRole.SUPERVISOR
+        ) {
+          throw new BadRequestError("Only ADMIN, CASHIER, ACCOUNTANT, INVENTORY, or SUPERVISOR roles can be assigned.");
         }
         if (currentEffectiveRole === UserRole.SUPER_ADMIN) {
           const count = await this.countActiveSuperAdmins(companyId);
@@ -1234,6 +1257,9 @@ export class UserService {
       SUPER_ADMIN: { total: 0, active: 0 },
       ADMIN: { total: 0, active: 0 },
       CASHIER: { total: 0, active: 0 },
+      ACCOUNTANT: { total: 0, active: 0 },
+      INVENTORY: { total: 0, active: 0 },
+      SUPERVISOR: { total: 0, active: 0 },
     };
 
     for (const u of visibleUsers) {
@@ -1264,10 +1290,34 @@ export class UserService {
       {
         code: UserRole.CASHIER,
         name: "Cashier",
-        description: "POS checkout-only access (product/stock lookup, customer selection, checkout, receipt printing).",
+        description: "Operational View & Create access across POS, Sales, Stock, Expenses, Customers, HRM, and approved Reports (Edit/Delete restricted).",
         assignableInAddUser: true,
         usersTotal: counts.CASHIER.total,
         usersActive: counts.CASHIER.active,
+      },
+      {
+        code: UserRole.ACCOUNTANT,
+        name: "Accountant",
+        description: "View, Create & Edit access across Sales, Purchases, Finance & Accounts, People, HRM/Payroll, and all Reports (Delete, POS, Stock, Inventory, User Management & Settings restricted).",
+        assignableInAddUser: true,
+        usersTotal: (counts as any).ACCOUNTANT?.total || 0,
+        usersActive: (counts as any).ACCOUNTANT?.active || 0,
+      },
+      {
+        code: UserRole.INVENTORY,
+        name: "Inventory",
+        description: "View, Create & Edit access across Inventory (Products, Categories, Brands, Units, Barcode/QR), Stock Lifecycle, and Inventory Reports (Delete, POS, Sales, Purchases, Finance, People, HRM, Users & Settings restricted).",
+        assignableInAddUser: true,
+        usersTotal: counts.INVENTORY.total,
+        usersActive: counts.INVENTORY.active,
+      },
+      {
+        code: UserRole.SUPERVISOR,
+        name: "Supervisor",
+        description: "Strictly read-only access to Dashboard and all 12 approved Reports with Search, Filter, Print, PDF & Excel exports (POS, Add/Edit/Delete, and all operational modules restricted).",
+        assignableInAddUser: true,
+        usersTotal: counts.SUPERVISOR.total,
+        usersActive: counts.SUPERVISOR.active,
       },
     ];
 

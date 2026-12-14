@@ -731,32 +731,6 @@ export const SidebarData = [
         icon: 'exchange',
         showSubRoute: false,
       },
-      {
-        label: "Multi Level",
-        showSubRoute: false,
-        submenu: true,
-        icon: 'menu-2',
-        submenuItems: [
-          { label: "Level 1.1", link: "#", showSubRoute: false },
-          {
-            label: "Level 1.2",
-            submenu: true,
-            showSubRoute: false,
-            submenuItems: [
-              { label: "Level 2.1", link: "#", showSubRoute: false },
-              {
-                label: "Level 2.2",
-                submenu: true,
-                showSubRoute: false,
-                submenuItems: [
-                  { label: "Level 3.1", link: "#", showSubRoute: false },
-                  { label: "Level 3.2", link: "#", showSubRoute: false },
-                ],
-              },
-            ],
-          },
-        ],
-      },
     ],
   },
 ];

@@ -329,17 +329,19 @@ const Shift = () => {
                 <i className="ti ti-edit" />
               </Link>
             )}
-            <Link
-              className="p-2 text-danger"
-              to="#"
-              title="Delete Shift"
-              onClick={(e) => {
-                e.preventDefault();
-                handleDelete(record.id);
-              }}
-            >
-              <i className="ti ti-trash" />
-            </Link>
+            {canManageHr && (
+              <Link
+                className="p-2 text-danger"
+                to="#"
+                title="Delete Shift"
+                onClick={(e) => {
+                  e.preventDefault();
+                  handleDelete(record.id);
+                }}
+              >
+                <i className="ti ti-trash" />
+              </Link>
+            )}
           </div>
         </div>
       ),

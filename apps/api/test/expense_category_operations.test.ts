@@ -288,15 +288,20 @@ describe("Expense Category Operations — List, Filters, Add, View, Edit, Safe D
     expect(deleteSpy).toHaveBeenCalled();
   });
 
-  it("7. Enforces 401 Auth and 403 RBAC (Cashier & non-Admin delete)", async () => {
+  it("7. Enforces 401 Auth and 403 RBAC (Cashier edit/delete & non-Admin delete)", async () => {
     const resUnauth = await runRouter(financeRouter, "GET", "/expense-categories", {});
     expect(resUnauth.status).toBe(401);
 
-    const resCashier = await runRouter(financeRouter, "POST", "/expense-categories", {
+    const resCashierEdit = await runRouter(financeRouter, "PUT", `/expense-categories/${catId1}`, {
       headers: { authorization: `Bearer ${cashierTokenA}` },
       body: { name: "Test Cat" },
     });
-    expect(resCashier.status).toBe(403);
+    expect(resCashierEdit.status).toBe(403);
+
+    const resCashierDelete = await runRouter(financeRouter, "DELETE", `/expense-categories/${catId1}`, {
+      headers: { authorization: `Bearer ${cashierTokenA}` },
+    });
+    expect(resCashierDelete.status).toBe(403);
 
     const resMgrDelete = await runRouter(financeRouter, "DELETE", `/expense-categories/${catId1}`, {
       headers: { authorization: `Bearer ${managerTokenA}` },

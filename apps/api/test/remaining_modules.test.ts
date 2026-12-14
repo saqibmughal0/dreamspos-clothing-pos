@@ -73,7 +73,7 @@ describe("Remaining POS Modules — Auth, Validation & Company Isolation", () =>
     });
     expect(r1.status).toBe(403);
 
-    const r2 = await runRouter(hrmRouter, "POST", "/employees", {
+    const r2 = await runRouter(hrmRouter, "PUT", "/employees/11111111-1111-4111-8111-111111111111", {
       headers: { authorization: `Bearer ${cashierToken}` },
       body: { firstName: "Ali", lastName: "Khan" },
     });

@@ -11,6 +11,15 @@ import {
   exportManageStockToExcel,
   exportManageStockToPdf,
 } from "../../core/utils/productExport";
+import {
+  deriveRowStoreDisplay,
+  filterManageStockRows,
+  formatStoreOptionLabel,
+  getAuthorizedStores,
+  getCurrentUserFromStorage,
+  getWarehousesForStore,
+  resolveWarehouseAfterStoreChange,
+} from "./manageStockFilters";
 
 const Managestock = () => {
   const [dataSource, setDataSource] = useState([]);
@@ -22,8 +31,10 @@ const Managestock = () => {
   const [notice, setNotice] = useState(null);
 
   const [searchTerm, setSearchTerm] = useState("");
+  const [selectedStore, setSelectedStore] = useState("ALL");
   const [selectedWarehouse, setSelectedWarehouse] = useState("ALL");
   const [selectedStatus, setSelectedStatus] = useState("ALL");
+  const currentUser = getCurrentUserFromStorage();
 
   // Controlled Add / Adjust Stock Modal
   const [adjustModalOpen, setAdjustModalOpen] = useState(false);
@@ -54,8 +65,19 @@ const Managestock = () => {
     setError(null);
 
     try {
+      const valuationParams = {};
+      if (selectedStore !== "ALL") {
+        valuationParams.storeId = selectedStore;
+      }
+      if (selectedWarehouse !== "ALL") {
+        valuationParams.warehouseId = selectedWarehouse;
+      }
+
       const [valRes, whRes, storeRes] = await Promise.all([
-        apiClient.get("/inventory/valuation"),
+        apiClient.get(
+          "/inventory/valuation",
+          Object.keys(valuationParams).length > 0 ? { params: valuationParams } : undefined
+        ),
         apiClient.get("/catalog/warehouses").catch(() => ({ data: { data: { items: [] } } })),
         apiClient.get("/catalog/stores").catch(() => ({ data: { data: { items: [] } } })),
       ]);
@@ -66,7 +88,6 @@ const Managestock = () => {
       setStores(storeList);
 
       const items = valRes.data?.data?.items || [];
-      const defaultStoreName = storeList[0]?.name || "—";
 
       setDataSource(
         items.map((item, idx) => {
@@ -76,12 +97,7 @@ const Managestock = () => {
             itemWarehouses.length > 0
               ? itemWarehouses.map((w) => w.warehouseName).join(", ")
               : whList[0]?.name || "Unassigned";
-          const variantsSummary =
-            itemVariants.length > 0
-              ? itemVariants
-                  .map((v) => `${v.color || "Std"} / ${v.size || "Std"} (${v.stockQty})`)
-                  .join(", ")
-              : "Standard";
+          const storeDisplay = deriveRowStoreDisplay(itemWarehouses);
 
           const qty = Number(item.physicalStock ?? item.quantity ?? 0);
           const reservedStock = Number(item.reservedStock ?? 0);
@@ -108,6 +124,7 @@ const Managestock = () => {
             productName: item.name || "—",
             sku: item.sku || "",
             articleCode: item.articleCode || "",
+            barcode: item.barcode || "",
             image: item.image || "",
             category: item.category || "—",
             unit: item.unit || "Pcs",
@@ -124,9 +141,8 @@ const Managestock = () => {
             stockStatus,
             warehouses: itemWarehouses,
             warehouseDisplay,
-            storeDisplay: defaultStoreName,
+            storeDisplay,
             variants: itemVariants,
-            variantsSummary,
             costPrice: Number(item.costPrice || 0),
             sellingPrice: Number(item.sellingPrice || 0),
           };
@@ -141,36 +157,27 @@ const Managestock = () => {
       setLoading(false);
       setRefreshing(false);
     }
-  }, []);
+  }, [selectedStore, selectedWarehouse]);
 
   useEffect(() => {
     fetchStockData();
   }, [fetchStockData]);
 
-  const filteredData = dataSource.filter((item) => {
-    const q = searchTerm.trim().toLowerCase();
-    if (q) {
-      const matchesSearch =
-        (item.productName || "").toLowerCase().includes(q) ||
-        (item.sku || "").toLowerCase().includes(q) ||
-        (item.articleCode || "").toLowerCase().includes(q) ||
-        (item.variantsSummary || "").toLowerCase().includes(q) ||
-        (item.warehouseDisplay || "").toLowerCase().includes(q);
-      if (!matchesSearch) return false;
-    }
+  const authorizedStores = getAuthorizedStores(stores, currentUser);
+  const visibleWarehouses = getWarehousesForStore(warehouses, selectedStore, currentUser);
 
-    if (selectedWarehouse !== "ALL") {
-      const matchesWh =
-        item.warehouses.some((w) => w.warehouseId === selectedWarehouse) ||
-        item.warehouseDisplay.toLowerCase().includes(selectedWarehouse.toLowerCase());
-      if (!matchesWh) return false;
-    }
+  const handleStoreChange = (nextStoreId) => {
+    setSelectedStore(nextStoreId);
+    setSelectedWarehouse((currWh) =>
+      resolveWarehouseAfterStoreChange(warehouses, nextStoreId, currWh)
+    );
+  };
 
-    if (selectedStatus !== "ALL" && item.stockStatus !== selectedStatus) {
-      return false;
-    }
-
-    return true;
+  const filteredData = filterManageStockRows(dataSource, {
+    searchTerm,
+    selectedStore,
+    selectedWarehouse,
+    selectedStatus,
   });
 
   const handleRefresh = () => {
@@ -183,12 +190,20 @@ const Managestock = () => {
       return;
     }
     try {
+      const matchedStore = stores.find((s) => s.id === selectedStore);
+      const storeLabel =
+        selectedStore === "ALL"
+          ? "ALL"
+          : matchedStore
+            ? formatStoreOptionLabel(matchedStore)
+            : selectedStore;
       const whLabel =
         selectedWarehouse === "ALL"
           ? "ALL"
           : warehouses.find((w) => w.id === selectedWarehouse)?.name || selectedWarehouse;
       exportManageStockToPdf(filteredData, {
         search: searchTerm.trim(),
+        store: storeLabel,
         warehouse: whLabel,
         status: selectedStatus,
       });
@@ -303,22 +318,6 @@ const Managestock = () => {
       ),
     },
     {
-      title: "Variants (Color / Size)",
-      dataIndex: "variantsSummary",
-      render: (_, record) =>
-        record.variants.length > 0 ? (
-          <div className="d-flex flex-wrap gap-1">
-            {record.variants.map((v) => (
-              <span key={v.id} className="badge bg-light text-dark border fw-normal">
-                {v.color} / {v.size}: <strong>{v.stockQty}</strong>
-              </span>
-            ))}
-          </div>
-        ) : (
-          <span className="text-muted">Standard</span>
-        ),
-    },
-    {
       title: "Warehouse / Store",
       dataIndex: "warehouseDisplay",
       sorter: (a, b) => a.warehouseDisplay.localeCompare(b.warehouseDisplay),
@@ -409,7 +408,7 @@ const Managestock = () => {
       },
     },
     {
-      title: "",
+      title: "Action",
       dataIndex: "action",
       key: "action",
       render: (_, record) => (
@@ -438,7 +437,7 @@ const Managestock = () => {
             <div className="add-item d-flex">
               <div className="page-title">
                 <h4 className="fw-bold">Manage Stock</h4>
-                <h6>View and adjust real warehouse and variant stock</h6>
+                <h6>View and adjust real warehouse stock</h6>
               </div>
             </div>
             <ul className="table-top-head">
@@ -481,7 +480,7 @@ const Managestock = () => {
                   <input
                     type="text"
                     className="form-control form-control-sm pe-4"
-                    placeholder="Search product, SKU, variant, or warehouse..."
+                    placeholder="Search product, SKU, article code"
                     value={searchTerm}
                     onChange={(e) => setSearchTerm(e.target.value)}
                     aria-label="Search stock"
@@ -508,12 +507,26 @@ const Managestock = () => {
                 <select
                   className="form-select form-select-sm"
                   style={{ width: "auto", minWidth: 150 }}
+                  value={selectedStore}
+                  onChange={(e) => handleStoreChange(e.target.value)}
+                  aria-label="Filter by store"
+                >
+                  <option value="ALL">All Stores</option>
+                  {authorizedStores.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {formatStoreOptionLabel(s)}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  className="form-select form-select-sm"
+                  style={{ width: "auto", minWidth: 150 }}
                   value={selectedWarehouse}
                   onChange={(e) => setSelectedWarehouse(e.target.value)}
                   aria-label="Filter by warehouse"
                 >
                   <option value="ALL">All Warehouses</option>
-                  {warehouses.map((w) => (
+                  {visibleWarehouses.map((w) => (
                     <option key={w.id} value={w.id}>
                       {w.name}
                     </option>
@@ -561,14 +574,22 @@ const Managestock = () => {
                     <i className="ti ti-package-off fs-40 text-muted d-block mb-2" />
                     <h5 className="text-muted">No inventory records found</h5>
                     <p className="text-muted">
-                      {searchTerm.trim() || selectedWarehouse !== "ALL" || selectedStatus !== "ALL"
+                      {searchTerm.trim() ||
+                      selectedStore !== "ALL" ||
+                      selectedWarehouse !== "ALL" ||
+                      selectedStatus !== "ALL"
                         ? "Try clearing your search or filter selections."
                         : "Add products with opening stock to see inventory here."}
                     </p>
                   </div>
                 )}
                 {!loading && !error && filteredData.length > 0 && (
-                  <Table columns={columns} dataSource={filteredData} hideSearch />
+                  <Table
+                    props={`${selectedStore}|${selectedWarehouse}|${selectedStatus}|${searchTerm.trim()}`}
+                    columns={columns}
+                    dataSource={filteredData}
+                    hideSearch
+                  />
                 )}
               </div>
             </div>

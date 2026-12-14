@@ -10,6 +10,7 @@ const orderWriteRoles = [
   UserRole.ADMIN,
   UserRole.STORE_MANAGER,
   UserRole.CASHIER,
+  UserRole.ACCOUNTANT,
 ];
 
 const orderManageRoles = [

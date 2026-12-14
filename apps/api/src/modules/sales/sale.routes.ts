@@ -8,12 +8,22 @@ import { UserRole } from "@dreamspos/shared";
 export const saleRouter = Router();
 
 saleRouter.use(authenticate);
+saleRouter.use(
+  requireRoles([
+    UserRole.SUPER_ADMIN,
+    UserRole.ADMIN,
+    UserRole.STORE_MANAGER,
+    UserRole.CASHIER,
+    UserRole.ACCOUNTANT,
+  ])
+);
 
 const saleCreateRoles = [
   UserRole.ADMIN,
   UserRole.SUPER_ADMIN,
   UserRole.STORE_MANAGER,
-  UserRole.CASHIER
+  UserRole.CASHIER,
+  UserRole.ACCOUNTANT
 ];
 
 const saleVoidRoles = [
@@ -25,7 +35,8 @@ const saleReturnCreateRoles = [
   UserRole.ADMIN,
   UserRole.SUPER_ADMIN,
   UserRole.STORE_MANAGER,
-  UserRole.CASHIER
+  UserRole.CASHIER,
+  UserRole.ACCOUNTANT
 ];
 
 const saleReturnReverseRoles = [

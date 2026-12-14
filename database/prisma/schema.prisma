@@ -80,6 +80,7 @@ model Store {
   company      Company        @relation(fields: [companyId], references: [id])
   users        User[]
   registers    CashRegister[]
+  warehouses   Warehouse[]
   sales                 Sale[]
   salesReturns          SalesReturn[]
   customerPayments      CustomerPayment[]
@@ -92,14 +93,17 @@ model Store {
 model Warehouse {
   id        String   @id @default(uuid())
   companyId String   @map("company_id")
+  storeId   String?  @map("store_id")
   name      String
   code      String
   phone     String?
   email     String?
   address   String?  @db.Text
+  isActive  Boolean  @default(true) @map("is_active")
   createdAt DateTime @default(now()) @map("created_at")
 
   company          Company           @relation(fields: [companyId], references: [id])
+  store            Store?            @relation(fields: [storeId], references: [id], onDelete: SetNull)
   stockBalances    StockBalance[]
   stockMovements   StockMovement[]
   purchases        Purchase[]

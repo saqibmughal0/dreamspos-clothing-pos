@@ -771,6 +771,265 @@ export class DashboardService {
       orderHeatmap
     };
   }
+
+  /**
+   * Dedicated, branch-scoped Inventory Dashboard payload for the INVENTORY role.
+   * Queries ONLY inventory/catalog tables and NEVER returns confidential financial metrics
+   * (no sales revenue, profit, purchases, expenses, customer balances, bank balances, or payroll).
+   */
+  async getInventoryOverview(companyId: string, storeId?: string | null) {
+    const warehouses = await prisma.warehouse.findMany({
+      where: {
+        companyId,
+        isActive: true,
+        ...(storeId ? { storeId } : {}),
+      },
+      select: {
+        id: true,
+        name: true,
+        code: true,
+        storeId: true,
+        store: { select: { id: true, name: true } },
+      },
+      orderBy: { name: "asc" },
+    });
+
+    const authorizedWarehouseIds = warehouses.map((w) => w.id);
+    const hasLocationScope = Boolean(storeId);
+    const warehouseFilter = hasLocationScope
+      ? { warehouseId: { in: authorizedWarehouseIds } }
+      : {};
+
+    const [
+      products,
+      categoriesCount,
+      stockBalances,
+      inTransitTransfers,
+      openDamagedStocks,
+      recentMovements,
+    ] = await Promise.all([
+      prisma.product.findMany({
+        where: { companyId, isActive: true },
+        select: {
+          id: true,
+          name: true,
+          sku: true,
+          articleCode: true,
+          alertQuantity: true,
+        },
+        orderBy: { name: "asc" },
+      }),
+      prisma.category.count({ where: { isActive: true } }),
+      authorizedWarehouseIds.length > 0 || !hasLocationScope
+        ? prisma.stockBalance.findMany({
+            where: {
+              warehouse: { companyId },
+              ...(authorizedWarehouseIds.length > 0
+                ? { warehouseId: { in: authorizedWarehouseIds } }
+                : {}),
+            },
+            select: {
+              productId: true,
+              warehouseId: true,
+              quantity: true,
+              reservedQuantity: true,
+            },
+          })
+        : Promise.resolve([]),
+      authorizedWarehouseIds.length > 0 || !hasLocationScope
+        ? prisma.stockTransfer.findMany({
+            where: {
+              companyId,
+              status: { in: ["IN_TRANSIT", "PARTIALLY_RECEIVED"] },
+              ...(hasLocationScope
+                ? {
+                    OR: [
+                      { fromWarehouseId: { in: authorizedWarehouseIds } },
+                      { toWarehouseId: { in: authorizedWarehouseIds } },
+                    ],
+                  }
+                : {}),
+            },
+            select: {
+              id: true,
+              transferNumber: true,
+              fromWarehouseId: true,
+              toWarehouseId: true,
+              status: true,
+              items: {
+                select: {
+                  quantity: true,
+                  dispatchedQty: true,
+                  receivedSellableQty: true,
+                  receivedDamagedQty: true,
+                  missingResolvedQty: true,
+                },
+              },
+            },
+          })
+        : Promise.resolve([]),
+      authorizedWarehouseIds.length > 0 || !hasLocationScope
+        ? prisma.damagedStock.findMany({
+            where: {
+              companyId,
+              resolutionStatus: { not: "RESOLVED" },
+              ...warehouseFilter,
+            },
+            select: {
+              remainingQty: true,
+              quantity: true,
+            },
+          })
+        : Promise.resolve([]),
+      authorizedWarehouseIds.length > 0 || !hasLocationScope
+        ? prisma.stockMovement.findMany({
+            where: {
+              warehouse: { companyId },
+              ...warehouseFilter,
+            },
+            include: {
+              product: { select: { id: true, name: true, sku: true, articleCode: true } },
+              warehouse: { select: { id: true, name: true, store: { select: { name: true } } } },
+            },
+            orderBy: { createdAt: "desc" },
+            take: 10,
+          })
+        : Promise.resolve([]),
+    ]);
+
+    // Aggregate authoritative StockBalance without double-counting warehouses/stores
+    const productStockMap = new Map<string, { physical: number; reserved: number }>();
+    const warehouseStockMap = new Map<string, { physical: number; reserved: number }>();
+
+    let currentStock = 0;
+    let reservedStock = 0;
+
+    for (const bal of stockBalances) {
+      const qty = Math.max(0, Number(bal.quantity || 0));
+      const res = Math.max(0, Number(bal.reservedQuantity || 0));
+      currentStock += qty;
+      reservedStock += res;
+
+      const prodEntry = productStockMap.get(bal.productId) || { physical: 0, reserved: 0 };
+      prodEntry.physical += qty;
+      prodEntry.reserved += res;
+      productStockMap.set(bal.productId, prodEntry);
+
+      const whEntry = warehouseStockMap.get(bal.warehouseId) || { physical: 0, reserved: 0 };
+      whEntry.physical += qty;
+      whEntry.reserved += res;
+      warehouseStockMap.set(bal.warehouseId, whEntry);
+    }
+
+    const availableStock = Math.max(0, currentStock - reservedStock);
+
+    const lowStockProducts: Array<{
+      id: string;
+      name: string;
+      sku: string;
+      articleCode: string;
+      stockQty: number;
+      availableQty: number;
+      lowStockAlert: number;
+    }> = [];
+    let outOfStockCount = 0;
+
+    for (const p of products) {
+      const stats = productStockMap.get(p.id) || { physical: 0, reserved: 0 };
+      const alertQty = Number(p.alertQuantity ?? 10);
+      if (stats.physical <= 0) {
+        outOfStockCount += 1;
+      } else if (stats.physical <= alertQty) {
+        lowStockProducts.push({
+          id: p.id,
+          name: p.name,
+          sku: p.sku || "—",
+          articleCode: p.articleCode || "—",
+          stockQty: Number(stats.physical.toFixed(2)),
+          availableQty: Number(Math.max(0, stats.physical - stats.reserved).toFixed(2)),
+          lowStockAlert: alertQty,
+        });
+      }
+    }
+
+    lowStockProducts.sort((a, b) => a.stockQty - b.stockQty);
+
+    // In-transit stock & pending receiving transfers
+    let inTransitStock = 0;
+    let pendingReceivingCount = 0;
+
+    for (const tr of inTransitTransfers) {
+      const isPendingForUser = !hasLocationScope || authorizedWarehouseIds.includes(tr.toWarehouseId);
+      if (isPendingForUser) {
+        pendingReceivingCount += 1;
+      }
+      for (const item of tr.items || []) {
+        const dispatched = Number(item.dispatchedQty || item.quantity || 0);
+        const accounted =
+          Number(item.receivedSellableQty || 0) +
+          Number(item.receivedDamagedQty || 0) +
+          Number(item.missingResolvedQty || 0);
+        const remaining = Math.max(0, dispatched - accounted);
+        inTransitStock += remaining;
+      }
+    }
+
+    let damagedStock = 0;
+    for (const dmg of openDamagedStocks) {
+      damagedStock += Math.max(0, Number(dmg.remainingQty ?? dmg.quantity ?? 0));
+    }
+
+    const stockByLocation = warehouses.map((wh) => {
+      const stats = warehouseStockMap.get(wh.id) || { physical: 0, reserved: 0 };
+      const displayName = wh.store?.name
+        ? `${wh.store.name} (${wh.name})`
+        : wh.name;
+      return {
+        id: wh.id,
+        name: displayName,
+        locationType: wh.storeId ? "STORE" : "WAREHOUSE",
+        physicalQty: Number(stats.physical.toFixed(2)),
+        reservedQty: Number(stats.reserved.toFixed(2)),
+        availableQty: Number(Math.max(0, stats.physical - stats.reserved).toFixed(2)),
+      };
+    });
+
+    const formattedMovements = recentMovements.map((m) => ({
+      id: m.id,
+      date: m.createdAt ? m.createdAt.toISOString() : new Date().toISOString(),
+      type: m.type || "ADJUSTMENT",
+      productName: m.product?.name || "Unknown Product",
+      sku: m.product?.sku || "—",
+      articleCode: m.product?.articleCode || "—",
+      locationName: m.warehouse?.store?.name
+        ? `${m.warehouse.store.name} (${m.warehouse.name})`
+        : m.warehouse?.name || "—",
+      quantity: Number(m.quantity || 0),
+      reference: m.referenceType || m.notes || "—",
+    }));
+
+    return {
+      roleScope: "INVENTORY",
+      locationScoped: hasLocationScope,
+      authorizedLocationsCount: warehouses.length,
+      inventoryKpis: {
+        totalProducts: products.length,
+        totalCategories: categoriesCount,
+        currentStock: Number(currentStock.toFixed(2)),
+        reservedStock: Number(reservedStock.toFixed(2)),
+        availableStock: Number(availableStock.toFixed(2)),
+        lowStockCount: lowStockProducts.length,
+        outOfStockCount,
+        inTransitStock: Number(inTransitStock.toFixed(2)),
+        damagedStock: Number(damagedStock.toFixed(2)),
+        pendingReceivingCount,
+      },
+      lowStockProducts: lowStockProducts.slice(0, 10),
+      lowStockTotalCount: lowStockProducts.length,
+      stockByLocation,
+      recentStockMovements: formattedMovements,
+    };
+  }
 }
 
 export const dashboardService = new DashboardService();

@@ -1,5 +1,8 @@
 import { Request, Response, NextFunction } from "express";
+import { prisma } from "@dreamspos/database";
 import { inventoryService } from "./inventory.service";
+import { ForbiddenError } from "../../utils/errors";
+import { isMultiBranchRole, resolveAuthorizedStoreScope } from "../../utils/branchScope";
 
 export class InventoryController {
   async createAdjustment(req: Request, res: Response, next: NextFunction): Promise<void> {
@@ -110,15 +113,21 @@ export class InventoryController {
   async listTransfers(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const companyId = req.user!.companyId;
-      const { fromWarehouseId, toWarehouseId, search, page, limit } = req.query;
+      const { fromWarehouseId, toWarehouseId, fromStoreId, toStoreId, search, page, limit } = req.query;
 
-      const result = await inventoryService.listTransfers(companyId, {
-        fromWarehouseId: fromWarehouseId as string,
-        toWarehouseId: toWarehouseId as string,
-        search: search as string,
-        page: page ? parseInt(page as string, 10) : 1,
-        limit: limit ? parseInt(limit as string, 10) : 50
-      });
+      const result = await inventoryService.listTransfers(
+        companyId,
+        {
+          fromWarehouseId: fromWarehouseId as string,
+          toWarehouseId: toWarehouseId as string,
+          fromStoreId: fromStoreId as string,
+          toStoreId: toStoreId as string,
+          search: search as string,
+          page: page ? parseInt(page as string, 10) : 1,
+          limit: limit ? parseInt(limit as string, 10) : 50
+        },
+        { id: req.user?.id, role: req.user?.role, storeId: req.user?.storeId }
+      );
 
       res.status(200).json({ success: true, data: result });
     } catch (err) {
@@ -129,7 +138,35 @@ export class InventoryController {
   async getValuation(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const companyId = req.user?.companyId || "default-company-id";
-      const valuation = await inventoryService.getValuation(companyId);
+      const rawStoreId = typeof req.query.storeId === "string" ? req.query.storeId.trim() : "";
+      const rawWarehouseId = typeof req.query.warehouseId === "string" ? req.query.warehouseId.trim() : "";
+
+      const requestedStoreId = rawStoreId && rawStoreId !== "ALL" ? rawStoreId : undefined;
+      const requestedWarehouseId = rawWarehouseId && rawWarehouseId !== "ALL" ? rawWarehouseId : undefined;
+
+      const effectiveStoreId = resolveAuthorizedStoreScope(
+        req.user?.role,
+        req.user?.storeId,
+        requestedStoreId,
+        "You are not authorized to view inventory for another store/branch."
+      );
+
+      if (!isMultiBranchRole(req.user?.role) && requestedWarehouseId) {
+        const warehouse = await prisma.warehouse.findFirst({
+          where: { id: requestedWarehouseId, companyId },
+          select: { id: true, storeId: true },
+        });
+        if (!warehouse || warehouse.storeId !== effectiveStoreId) {
+          throw new ForbiddenError(
+            "You are not authorized to view inventory for a warehouse outside your assigned branch."
+          );
+        }
+      }
+
+      const valuation = await inventoryService.getValuation(companyId, {
+        storeId: effectiveStoreId,
+        warehouseId: requestedWarehouseId,
+      });
       res.status(200).json({ success: true, data: valuation });
     } catch (err) {
       next(err);

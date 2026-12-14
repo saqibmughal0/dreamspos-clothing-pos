@@ -5,16 +5,32 @@ import { UserRole } from "@dreamspos/shared";
 
 export const hrmRouter = Router();
 hrmRouter.use(authenticate);
-hrmRouter.use(requireRoles([UserRole.SUPER_ADMIN, UserRole.ADMIN, UserRole.STORE_MANAGER]));
+hrmRouter.use(
+  requireRoles([
+    UserRole.SUPER_ADMIN,
+    UserRole.ADMIN,
+    UserRole.STORE_MANAGER,
+    UserRole.CASHIER,
+    UserRole.ACCOUNTANT,
+  ])
+);
 
 const hrmWriteRoles = [UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.STORE_MANAGER];
+const hrmEditRoles = [UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.STORE_MANAGER, UserRole.ACCOUNTANT];
+const hrmCreateRoles = [
+  UserRole.ADMIN,
+  UserRole.SUPER_ADMIN,
+  UserRole.STORE_MANAGER,
+  UserRole.CASHIER,
+  UserRole.ACCOUNTANT,
+];
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const PHONE_RE = /^[+\d\s()-]{7,20}$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const VALID_EMP_STATUSES = new Set(["ACTIVE", "INACTIVE"]);
 
 function canViewSalary(role?: UserRole): boolean {
-  return Boolean(role && hrmWriteRoles.includes(role));
+  return Boolean(role && hrmEditRoles.includes(role));
 }
 
 // --- DEPARTMENTS ---
@@ -50,7 +66,7 @@ hrmRouter.get("/departments/:id", async (req: Request, res: Response, next: Next
   } catch (err) { next(err); }
 });
 
-hrmRouter.post("/departments", requireRoles(hrmWriteRoles), async (req: Request, res: Response, next: NextFunction) => {
+hrmRouter.post("/departments", requireRoles(hrmCreateRoles), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const companyId = req.user!.companyId;
     const { name, code, description, isActive } = req.body || {};
@@ -80,7 +96,7 @@ hrmRouter.post("/departments", requireRoles(hrmWriteRoles), async (req: Request,
   } catch (err) { next(err); }
 });
 
-hrmRouter.put("/departments/:id", requireRoles(hrmWriteRoles), async (req: Request, res: Response, next: NextFunction) => {
+hrmRouter.put("/departments/:id", requireRoles(hrmEditRoles), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const id = String(req.params.id);
     if (!UUID_RE.test(id)) {
@@ -184,7 +200,7 @@ hrmRouter.get("/designations/:id", async (req: Request, res: Response, next: Nex
   } catch (err) { next(err); }
 });
 
-hrmRouter.post("/designations", requireRoles(hrmWriteRoles), async (req: Request, res: Response, next: NextFunction) => {
+hrmRouter.post("/designations", requireRoles(hrmCreateRoles), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const companyId = req.user!.companyId;
     const { name, description, isActive } = req.body || {};
@@ -210,7 +226,7 @@ hrmRouter.post("/designations", requireRoles(hrmWriteRoles), async (req: Request
   } catch (err) { next(err); }
 });
 
-hrmRouter.put("/designations/:id", requireRoles(hrmWriteRoles), async (req: Request, res: Response, next: NextFunction) => {
+hrmRouter.put("/designations/:id", requireRoles(hrmEditRoles), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const id = String(req.params.id);
     if (!UUID_RE.test(id)) {
@@ -314,7 +330,7 @@ hrmRouter.get("/shifts/:id", async (req: Request, res: Response, next: NextFunct
   } catch (err) { next(err); }
 });
 
-hrmRouter.post("/shifts", requireRoles(hrmWriteRoles), async (req: Request, res: Response, next: NextFunction) => {
+hrmRouter.post("/shifts", requireRoles(hrmCreateRoles), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const companyId = req.user!.companyId;
     const { name, startTime, endTime, breakMinutes, isActive } = req.body || {};
@@ -358,7 +374,7 @@ hrmRouter.post("/shifts", requireRoles(hrmWriteRoles), async (req: Request, res:
   } catch (err) { next(err); }
 });
 
-hrmRouter.put("/shifts/:id", requireRoles(hrmWriteRoles), async (req: Request, res: Response, next: NextFunction) => {
+hrmRouter.put("/shifts/:id", requireRoles(hrmEditRoles), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const id = String(req.params.id);
     if (!UUID_RE.test(id)) {
@@ -495,7 +511,7 @@ hrmRouter.get("/employees/:id", async (req: Request, res: Response, next: NextFu
   } catch (err) { next(err); }
 });
 
-hrmRouter.post("/employees", requireRoles(hrmWriteRoles), async (req: Request, res: Response, next: NextFunction) => {
+hrmRouter.post("/employees", requireRoles(hrmCreateRoles), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const companyId = req.user!.companyId;
     const { firstName, lastName, empCode, email, phone, departmentId, designationId, shiftId, basicSalary, status } = req.body || {};
@@ -515,7 +531,8 @@ hrmRouter.post("/employees", requireRoles(hrmWriteRoles), async (req: Request, r
       res.status(400).json({ success: false, message: "Please provide a valid phone number (7-20 digits)." });
       return;
     }
-    const salaryNum = basicSalary !== undefined && basicSalary !== "" ? Number(basicSalary) : 0;
+    const showSalary = canViewSalary(req.user?.role);
+    const salaryNum = showSalary && basicSalary !== undefined && basicSalary !== "" ? Number(basicSalary) : 0;
     if (Number.isNaN(salaryNum) || salaryNum < 0) {
       res.status(400).json({ success: false, message: "Basic salary must be 0 or greater." });
       return;
@@ -540,7 +557,10 @@ hrmRouter.post("/employees", requireRoles(hrmWriteRoles), async (req: Request, r
         status: normalizedStatus,
       }
     });
-    res.status(201).json({ success: true, data: { ...created, basicSalary: Number(created.basicSalary) } });
+    res.status(201).json({
+      success: true,
+      data: { ...created, basicSalary: showSalary ? Number(created.basicSalary) : null },
+    });
   } catch (err: any) {
     if (err?.code === "P2002") {
       res.status(409).json({ success: false, message: "An employee with this Employee ID already exists." });
@@ -550,7 +570,7 @@ hrmRouter.post("/employees", requireRoles(hrmWriteRoles), async (req: Request, r
   }
 });
 
-hrmRouter.put("/employees/:id", requireRoles(hrmWriteRoles), async (req: Request, res: Response, next: NextFunction) => {
+hrmRouter.put("/employees/:id", requireRoles(hrmEditRoles), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const id = String(req.params.id);
     if (!UUID_RE.test(id)) {
@@ -715,7 +735,7 @@ hrmRouter.get("/attendance", async (req: Request, res: Response, next: NextFunct
   } catch (err) { next(err); }
 });
 
-hrmRouter.post("/attendance", requireRoles(hrmWriteRoles), async (req: Request, res: Response, next: NextFunction) => {
+hrmRouter.post("/attendance", requireRoles(hrmCreateRoles), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const companyId = req.user!.companyId;
     const { employeeId, date, clockIn, clockOut, status, notes } = req.body;
@@ -744,7 +764,7 @@ hrmRouter.get("/leave-types", async (req: Request, res: Response, next: NextFunc
   } catch (err) { next(err); }
 });
 
-hrmRouter.post("/leave-types", requireRoles(hrmWriteRoles), async (req: Request, res: Response, next: NextFunction) => {
+hrmRouter.post("/leave-types", requireRoles(hrmEditRoles), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const companyId = req.user!.companyId;
     const { name, daysAllowed, isPaid } = req.body;
@@ -823,7 +843,7 @@ hrmRouter.get("/holidays", async (req: Request, res: Response, next: NextFunctio
   } catch (err) { next(err); }
 });
 
-hrmRouter.post("/holidays", requireRoles(hrmWriteRoles), async (req: Request, res: Response, next: NextFunction) => {
+hrmRouter.post("/holidays", requireRoles(hrmCreateRoles), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const companyId = req.user!.companyId;
     const { name, fromDate, toDate, description } = req.body;
@@ -846,7 +866,7 @@ hrmRouter.delete("/holidays/:id", requireRoles(hrmWriteRoles), async (req: Reque
 });
 
 // --- PAYROLL ---
-hrmRouter.get("/payrolls", requireRoles(hrmWriteRoles), async (req: Request, res: Response, next: NextFunction) => {
+hrmRouter.get("/payrolls", requireRoles(hrmEditRoles), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const companyId = req.user!.companyId;
     const items = await prisma.payroll.findMany({
@@ -869,7 +889,7 @@ hrmRouter.get("/payrolls", requireRoles(hrmWriteRoles), async (req: Request, res
   } catch (err) { next(err); }
 });
 
-hrmRouter.post("/payrolls", requireRoles(hrmWriteRoles), async (req: Request, res: Response, next: NextFunction) => {
+hrmRouter.post("/payrolls", requireRoles(hrmEditRoles), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const companyId = req.user!.companyId;
     const { employeeId, month, year, basicSalary, allowances = 0, deductions = 0 } = req.body;
@@ -885,11 +905,15 @@ hrmRouter.post("/payrolls", requireRoles(hrmWriteRoles), async (req: Request, re
   } catch (err) { next(err); }
 });
 
-hrmRouter.patch("/payrolls/:id/pay", requireRoles(hrmWriteRoles), async (req: Request, res: Response, next: NextFunction) => {
+hrmRouter.patch("/payrolls/:id/pay", requireRoles(hrmEditRoles), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const companyId = req.user!.companyId;
     const existing = await prisma.payroll.findFirst({ where: { id: String(req.params.id), companyId } });
     if (!existing) { res.status(404).json({ success: false, message: "Payroll record not found" }); return; }
+    if (String(existing.status || "").toUpperCase() === "PAID") {
+      res.status(409).json({ success: false, message: "This payroll record has already been marked as PAID." });
+      return;
+    }
     const updated = await prisma.payroll.update({
       where: { id: existing.id },
       data: { status: "PAID", paidAt: new Date() }

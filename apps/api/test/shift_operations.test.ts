@@ -252,15 +252,9 @@ describe("HRM Shifts — List, Get by ID, Add, Edit, Overnight, Safe Delete & RB
     expect(resDeleted.status).toBe(200);
   });
 
-  it("6. RBAC: 401 unauthenticated; 403 Cashier on POST, PUT, DELETE", async () => {
+  it("6. RBAC: 401 unauthenticated; 403 Cashier on PUT, DELETE", async () => {
     const resNoAuth = await runRouter(hrmRouter, "GET", "/shifts", {});
     expect(resNoAuth.status).toBe(401);
-
-    const resCashierPost = await runRouter(hrmRouter, "POST", "/shifts", {
-      headers: { authorization: `Bearer ${cashierTokenA}` },
-      body: { name: "Test", startTime: "09:00", endTime: "18:00" },
-    });
-    expect(resCashierPost.status).toBe(403);
 
     const resCashierPut = await runRouter(hrmRouter, "PUT", `/shifts/${shiftId1}`, {
       headers: { authorization: `Bearer ${cashierTokenA}` },

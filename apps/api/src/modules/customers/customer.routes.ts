@@ -5,11 +5,20 @@ import { UserRole } from "@dreamspos/shared";
 
 export const customerRouter = Router();
 
-const manageRoles = [UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.STORE_MANAGER];
-const createRoles = [UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.STORE_MANAGER, UserRole.CASHIER];
+const manageRoles = [UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.STORE_MANAGER, UserRole.ACCOUNTANT];
+const createRoles = [UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.STORE_MANAGER, UserRole.CASHIER, UserRole.ACCOUNTANT];
 const deleteRoles = [UserRole.ADMIN, UserRole.SUPER_ADMIN];
 
 customerRouter.use(authenticate);
+customerRouter.use(
+  requireRoles([
+    UserRole.SUPER_ADMIN,
+    UserRole.ADMIN,
+    UserRole.STORE_MANAGER,
+    UserRole.CASHIER,
+    UserRole.ACCOUNTANT,
+  ])
+);
 
 customerRouter.get("/", customerController.list);
 customerRouter.get("/:id", customerController.getById);

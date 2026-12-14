@@ -11,6 +11,7 @@ import { useSelector } from "react-redux";
 import { apiClient } from "../../core/apiClient";
 import { resolveMediaUrl } from "../../core/utils/mediaUrl";
 import { usePosStore } from "../../core/posStore";
+import { getEffectiveRole, isRouteAllowedForRole } from "../../core/utils/rbac";
 
 const DEFAULT_USER_AVATAR = "/assets/img/profiles/avator1.jpg";
 const Header = () => {
@@ -118,14 +119,13 @@ const Header = () => {
   const searchInputRef = useRef(null);
   const searchSeqRef = useRef(0);
 
-  const effectiveRole =
-    (currentUser?.email || "").trim().toLowerCase() === "hmsaqibmughal@gmail.com"
-      ? "SUPER_ADMIN"
-      : currentUser?.role;
+  const effectiveRole = getEffectiveRole(currentUser);
   const canSearchCustomers =
     effectiveRole === "SUPER_ADMIN" ||
     effectiveRole === "ADMIN" ||
-    effectiveRole === "STORE_MANAGER";
+    effectiveRole === "STORE_MANAGER" ||
+    effectiveRole === "CASHIER" ||
+    effectiveRole === "ACCOUNTANT";
 
   useEffect(() => {
     const onKeyDown = (e) => {
@@ -342,6 +342,23 @@ const Header = () => {
     document.body.classList.add("expand-menu");
   };
 
+  const addNewItems = [
+    { label: "Category", to: route.categorylist, icon: "ti-brand-codepen" },
+    { label: "Product", to: route.addproduct, icon: "ti-square-plus" },
+    { label: "Purchase", to: "/purchase-list", icon: "ti-shopping-bag" },
+    { label: "Sale", to: "/create-sale", icon: "ti-shopping-cart" },
+    { label: "Expense", to: route.expenselist, icon: "ti-file-text" },
+    { label: "Quotation", to: route.quotationlist, icon: "ti-device-floppy" },
+    { label: "Return", to: route.salesreturn, icon: "ti-copy" },
+    { label: "User", to: route.users, icon: "ti-user" },
+    { label: "Customer", to: route.customer, icon: "ti-users" },
+    { label: "Biller", to: "/billers", icon: "ti-shield" },
+    { label: "Supplier", to: route.suppliers, icon: "ti-user-check" },
+    { label: "Transfer", to: route.stocktransfer, icon: "ti-truck" },
+  ].filter((item) => isRouteAllowedForRole(item.to, effectiveRole));
+  const showAddNew = addNewItems.length > 0;
+  const showPosBtn = isRouteAllowedForRole(route.pos, effectiveRole);
+
   return (
     <>
       <div className="header">
@@ -518,130 +535,48 @@ const Header = () => {
 
 
 
-            <li className="nav-item dropdown link-nav">
-              <Link
-                to="#"
-                className="btn btn-primary btn-md d-inline-flex align-items-center"
-                data-bs-toggle="dropdown"
-              >
-                <i className="ti ti-circle-plus me-1" />
-                Add New
-              </Link>
-              <div className="dropdown-menu dropdown-xl dropdown-menu-center">
-                <div className="row g-2">
-                  <div className="col-md-2">
-                    <Link to={route.categorylist} className="link-item">
-                      <span className="link-icon">
-                        <i className="ti ti-brand-codepen" />
-                      </span>
-                      <p>Category</p>
-                    </Link>
-                  </div>
-                  <div className="col-md-2">
-                    <Link to={route.addproduct} className="link-item">
-                      <span className="link-icon">
-                        <i className="ti ti-square-plus" />
-                      </span>
-                      <p>Product</p>
-                    </Link>
-                  </div>
-                  <div className="col-md-2">
-                    <Link to={route.categorylist} className="link-item">
-                      <span className="link-icon">
-                        <i className="ti ti-shopping-bag" />
-                      </span>
-                      <p>Purchase</p>
-                    </Link>
-                  </div>
-                  <div className="col-md-2">
-                    <Link to={route.online} className="link-item">
-                      <span className="link-icon">
-                        <i className="ti ti-shopping-cart" />
-                      </span>
-                      <p>Sale</p>
-                    </Link>
-                  </div>
-                  <div className="col-md-2">
-                    <Link to={route.expenselist} className="link-item">
-                      <span className="link-icon">
-                        <i className="ti ti-file-text" />
-                      </span>
-                      <p>Expense</p>
-                    </Link>
-                  </div>
-                  <div className="col-md-2">
-                    <Link to={route.quotationlist} className="link-item">
-                      <span className="link-icon">
-                        <i className="ti ti-device-floppy" />
-                      </span>
-                      <p>Quotation</p>
-                    </Link>
-                  </div>
-                  <div className="col-md-2">
-                    <Link to={route.salesreturn} className="link-item">
-                      <span className="link-icon">
-                        <i className="ti ti-copy" />
-                      </span>
-                      <p>Return</p>
-                    </Link>
-                  </div>
-                  <div className="col-md-2">
-                    <Link to={route.users} className="link-item">
-                      <span className="link-icon">
-                        <i className="ti ti-user" />
-                      </span>
-                      <p>User</p>
-                    </Link>
-                  </div>
-                  <div className="col-md-2">
-                    <Link to={route.customer} className="link-item">
-                      <span className="link-icon">
-                        <i className="ti ti-users" />
-                      </span>
-                      <p>Customer</p>
-                    </Link>
-                  </div>
-                  <div className="col-md-2">
-                    <Link to={route.salesreport} className="link-item">
-                      <span className="link-icon">
-                        <i className="ti ti-shield" />
-                      </span>
-                      <p>Biller</p>
-                    </Link>
-                  </div>
-                  <div className="col-md-2">
-                    <Link to={route.suppliers} className="link-item">
-                      <span className="link-icon">
-                        <i className="ti ti-user-check" />
-                      </span>
-                      <p>Supplier</p>
-                    </Link>
-                  </div>
-                  <div className="col-md-2">
-                    <Link to={route.stocktransfer} className="link-item">
-                      <span className="link-icon">
-                        <i className="ti ti-truck" />
-                      </span>
-                      <p>Transfer</p>
-                    </Link>
+            {showAddNew && (
+              <li className={`nav-item dropdown link-nav${!canSearchCustomers ? " ms-auto" : ""}`}>
+                <Link
+                  to="#"
+                  className="btn btn-primary btn-md d-inline-flex align-items-center"
+                  data-bs-toggle="dropdown"
+                >
+                  <i className="ti ti-circle-plus me-1" />
+                  Add New
+                </Link>
+                <div className="dropdown-menu dropdown-xl dropdown-menu-center">
+                  <div className="row g-2">
+                    {addNewItems.map((item) => (
+                      <div className="col-md-2" key={item.label}>
+                        <Link to={item.to} className="link-item">
+                          <span className="link-icon">
+                            <i className={`ti ${item.icon}`} />
+                          </span>
+                          <p>{item.label}</p>
+                        </Link>
+                      </div>
+                    ))}
                   </div>
                 </div>
-              </div>
-            </li>
-            <li className="nav-item pos-nav">
-              <Link
-                to={route.pos}
-                className="btn btn-dark btn-md d-inline-flex align-items-center"
-              >
-                <i className="ti ti-device-laptop me-1" />
-                POS
-              </Link>
-            </li>
+              </li>
+            )}
+            {showPosBtn && (
+              <li className={`nav-item pos-nav${!canSearchCustomers && !showAddNew ? " ms-auto" : ""}`}>
+                <Link
+                  to={route.pos}
+                  className="btn btn-dark btn-md d-inline-flex align-items-center"
+                >
+                  <i className="ti ti-device-laptop me-1" />
+                  POS
+                </Link>
+              </li>
+            )}
 
 
 
 
-            <li className="nav-item nav-item-box">
+            <li className={`nav-item nav-item-box${!canSearchCustomers && !showAddNew && !showPosBtn ? " ms-auto" : ""}`}>
               <Link
                 to="#"
                 id="btnFullscreen"
@@ -652,12 +587,14 @@ const Header = () => {
                 <i className="ti ti-maximize"></i>
               </Link>
             </li>
-            <li className="nav-item nav-item-box">
-              <Link to={route.securitysettings}>
-                {/* <i data-feather="settings" /> */}
-                <i className="ti ti-settings"></i>
-              </Link>
-            </li>
+            {isRouteAllowedForRole(route.securitysettings, effectiveRole) && (
+              <li className="nav-item nav-item-box">
+                <Link to={route.securitysettings}>
+                  {/* <i data-feather="settings" /> */}
+                  <i className="ti ti-settings"></i>
+                </Link>
+              </li>
+            )}
             {/* In-App Stock Notifications Bell */}
             <li className="nav-item dropdown nav-item-box">
               <Link
@@ -754,14 +691,24 @@ const Header = () => {
                   <i className="ti ti-user-circle me-2" />
                   MyProfile
                 </Link>
-                <Link className="dropdown-item" to={route.salesreport}>
-                  <i className="ti ti-file-text me-2" />
-                  Reports
-                </Link>
-                <Link className="dropdown-item" to={route.securitysettings}>
-                  <i className="ti ti-settings-2 me-2" />
-                  Settings
-                </Link>
+                {isRouteAllowedForRole(
+                  effectiveRole === "INVENTORY" ? route.inventoryreport : route.salesreport,
+                  effectiveRole
+                ) && (
+                  <Link
+                    className="dropdown-item"
+                    to={effectiveRole === "INVENTORY" ? route.inventoryreport : route.salesreport}
+                  >
+                    <i className="ti ti-file-text me-2" />
+                    Reports
+                  </Link>
+                )}
+                {isRouteAllowedForRole(route.securitysettings, effectiveRole) && (
+                  <Link className="dropdown-item" to={route.securitysettings}>
+                    <i className="ti ti-settings-2 me-2" />
+                    Settings
+                  </Link>
+                )}
                 <hr className="my-2" />
                 <Link className="dropdown-item logout pb-0" to="#" onClick={handleLogout}>
                   <i className="ti ti-logout me-2" />
@@ -786,9 +733,11 @@ const Header = () => {
               <Link className="dropdown-item" to="profile">
                 My Profile
               </Link>
-              <Link className="dropdown-item" to={route.securitysettings}>
-                Settings
-              </Link>
+              {isRouteAllowedForRole(route.securitysettings, effectiveRole) && (
+                <Link className="dropdown-item" to={route.securitysettings}>
+                  Settings
+                </Link>
+              )}
               <Link className="dropdown-item" to="#" onClick={handleLogout}>
                 Logout
               </Link>

@@ -282,15 +282,15 @@ describe("User Management & Role-Based Access Control (SUPER_ADMIN, ADMIN, CASHI
     expect(resStaleJwt.status).toBe(401);
   });
 
-  it("4. CASHIER is blocked (403) from Dashboard, Reports, Finance, HRM, Purchases, Inventory, and Suppliers", async () => {
+  it("4. CASHIER is blocked (403) from restricted Reports, Finance, HRM Payroll, Purchases, and Suppliers", async () => {
     const blockedRoutes: Array<[any, string, string]> = [
-      [dashboardRouter, "GET", "/summary"],
-      [reportsRouter, "GET", "/sales"],
       [reportsRouter, "GET", "/annual"],
-      [financeRouter, "GET", "/expenses"],
-      [hrmRouter, "GET", "/employees"],
+      [reportsRouter, "GET", "/tax"],
+      [reportsRouter, "GET", "/income"],
+      [financeRouter, "GET", "/accounts"],
+      [financeRouter, "GET", "/profit-loss"],
+      [hrmRouter, "GET", "/payrolls"],
       [purchaseRouter, "GET", "/"],
-      [inventoryRouter, "GET", "/valuation"],
       [supplierRouter, "GET", "/"],
     ];
 
@@ -313,7 +313,10 @@ describe("User Management & Role-Based Access Control (SUPER_ADMIN, ADMIN, CASHI
       headers: { authorization: `Bearer ${ownerToken}` },
     });
     expect(resMatrix.status).toBe(200);
-    expect(resMatrix.body.data.roles).toHaveLength(3);
+    expect(resMatrix.body.data.roles).toHaveLength(6);
+    expect(resMatrix.body.data.roles.map((r: any) => r.code)).toContain("ACCOUNTANT");
+    expect(resMatrix.body.data.roles.map((r: any) => r.code)).toContain("INVENTORY");
+    expect(resMatrix.body.data.roles.map((r: any) => r.code)).toContain("SUPERVISOR");
     expect(resMatrix.body.data.matrix.length).toBeGreaterThanOrEqual(15);
   });
 

@@ -596,42 +596,6 @@ const CollapsedSidebar = () => {
                   <span>ALFAPOS 1.0</span>
                 </Link>
               </li>
-              <li className="submenu">
-                <Link to="#">
-                  <span>Multi Level</span>
-                  <span className="menu-arrow" />
-                </Link>
-                <ul>
-                  <li>
-                    <Link to="#">Level 1.1</Link>
-                  </li>
-                  <li className="submenu submenu-two">
-                    <Link to="#">
-                      Level 1.2
-                      <span className="menu-arrow inside-submenu" />
-                    </Link>
-                    <ul>
-                      <li>
-                        <Link to="#">Level 2.1</Link>
-                      </li>
-                      <li className="submenu submenu-two submenu-three">
-                        <Link to="#">
-                          Level 2.2
-                          <span className="menu-arrow inside-submenu inside-submenu-two" />
-                        </Link>
-                        <ul>
-                          <li>
-                            <Link to="#">Level 3.1</Link>
-                          </li>
-                          <li>
-                            <Link to="#">Level 3.2</Link>
-                          </li>
-                        </ul>
-                      </li>
-                    </ul>
-                  </li>
-                </ul>
-              </li>
             </ul>
           </div>
         </div>

@@ -5,8 +5,16 @@ import { UserRole } from "@dreamspos/shared";
 
 export const billerRouter = Router();
 billerRouter.use(authenticate);
+billerRouter.use(
+  requireRoles([
+    UserRole.SUPER_ADMIN,
+    UserRole.ADMIN,
+    UserRole.STORE_MANAGER,
+    UserRole.ACCOUNTANT,
+  ])
+);
 
-const writeRoles = [UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.STORE_MANAGER];
+const writeRoles = [UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.STORE_MANAGER, UserRole.ACCOUNTANT];
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const PHONE_RE = /^[+\d\s()-]{7,20}$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

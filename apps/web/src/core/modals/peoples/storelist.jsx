@@ -7,12 +7,20 @@ import CollapesIcon from "../../common/tooltip-content/collapes";
 import { PlusCircle } from "feather-icons-react/build/IconComponents";
 import CommonFooter from "../../common/footer/commonFooter";
 import { apiClient } from "../../../core/apiClient";
+import { canDeleteOperationalRecords } from "../../../core/utils/rbac";
 import {
   exportStoresToPdf,
   exportStoresToExcel,
 } from "../../../core/utils/productExport";
+import { formatWarehouseStock } from "./warehouses";
 
-function mapStoreRow(s) {
+export function formatStoreStock(qty) {
+  return formatWarehouseStock(qty);
+}
+
+export function mapStoreRow(s) {
+  const isActive = s.isActive !== false;
+  const totalStock = Number.isFinite(Number(s.totalStock)) ? Number(s.totalStock) : 0;
   return {
     id: s.id,
     key: s.id,
@@ -20,8 +28,16 @@ function mapStoreRow(s) {
     code: s.code || "—",
     phone: s.phone || "—",
     address: s.address || "—",
-    status: s.isActive ? "Active" : "Inactive",
-    isActive: s.isActive,
+    totalStock,
+    stockDisplay: formatStoreStock(totalStock),
+    hasInventoryLocation:
+      s.hasInventoryLocation !== undefined
+        ? Boolean(s.hasInventoryLocation)
+        : Array.isArray(s.warehouses)
+          ? s.warehouses.some((w) => w.isActive !== false)
+          : true,
+    status: isActive ? "Active" : "Inactive",
+    isActive,
   };
 }
 
@@ -168,6 +184,17 @@ const StoreList = () => {
     }
   };
 
+  const handleConfigureInventory = async (storeRecord) => {
+    try {
+      setError(null);
+      const res = await apiClient.post(`/catalog/stores/${storeRecord.id}/configure-inventory`);
+      setNotice(res.data?.message || `Inventory configured for ${storeRecord.name}.`);
+      fetchStores({ refresh: true, keepNotice: true });
+    } catch (err) {
+      setError(err?.response?.data?.message || err?.message || "Failed to configure store inventory.");
+    }
+  };
+
   const filtered = filterStores(data, searchTerm);
 
   const columns = [
@@ -176,9 +203,20 @@ const StoreList = () => {
     { title: "Phone", dataIndex: "phone" },
     { title: "Address", dataIndex: "address" },
     {
+      title: "Stock",
+      dataIndex: "totalStock",
+      sorter: (a, b) => (a.totalStock || 0) - (b.totalStock || 0),
+      render: (_, record) => <span className="fw-medium">{record.stockDisplay}</span>,
+    },
+    {
       title: "Status",
       dataIndex: "status",
-      render: (text) => <span className={`badge ${text === "Active" ? "bg-success" : "bg-secondary"} badge-xs`}>{text}</span>,
+      sorter: (a, b) => a.status.localeCompare(b.status),
+      render: (text) => (
+        <span className={`badge ${text === "Active" ? "bg-success" : "bg-danger"} badge-xs`}>
+          {text}
+        </span>
+      ),
     },
     {
       title: "Action",
@@ -186,6 +224,16 @@ const StoreList = () => {
       render: (_, record) => (
         <div className="action-table-data">
           <div className="edit-delete-action">
+            {!record.hasInventoryLocation && (
+              <button
+                type="button"
+                className="btn btn-sm btn-outline-primary me-2 py-0 px-2"
+                title="Configure dedicated store inventory location"
+                onClick={() => handleConfigureInventory(record)}
+              >
+                Configure Inventory
+              </button>
+            )}
             <Link
               className="me-2 p-2"
               to="#"
@@ -199,15 +247,17 @@ const StoreList = () => {
                   code: record.code || "",
                   phone: record.phone === "—" ? "" : record.phone,
                   address: record.address === "—" ? "" : record.address,
-                  isActive: record.isActive,
+                  isActive: record.isActive !== false,
                 });
               }}
             >
               <i data-feather="edit" className="feather-edit" />
             </Link>
-            <Link className="p-2" to="#" onClick={() => handleDelete(record.id)}>
-              <i data-feather="trash-2" className="feather-trash-2" />
-            </Link>
+            {canDeleteOperationalRecords() && (
+              <Link className="p-2" to="#" onClick={() => handleDelete(record.id)}>
+                <i data-feather="trash-2" className="feather-trash-2" />
+              </Link>
+            )}
           </div>
         </div>
       ),
@@ -321,6 +371,17 @@ const StoreList = () => {
                   <label className="form-label">Address</label>
                   <input type="text" className="form-control" value={form.address} onChange={(e) => setForm({ ...form, address: e.target.value })} />
                 </div>
+                <div className="mb-3">
+                  <label className="form-label">Status</label>
+                  <select
+                    className="form-select"
+                    value={form.isActive ? "ACTIVE" : "INACTIVE"}
+                    onChange={(e) => setForm({ ...form, isActive: e.target.value === "ACTIVE" })}
+                  >
+                    <option value="ACTIVE">Active</option>
+                    <option value="INACTIVE">Inactive</option>
+                  </select>
+                </div>
               </div>
               <div className="modal-footer">
                 <button type="button" className="btn me-2 btn-secondary" data-bs-dismiss="modal">Cancel</button>
@@ -357,6 +418,17 @@ const StoreList = () => {
                 <div className="mb-3">
                   <label className="form-label">Address</label>
                   <input type="text" className="form-control" value={form.address} onChange={(e) => setForm({ ...form, address: e.target.value })} />
+                </div>
+                <div className="mb-3">
+                  <label className="form-label">Status</label>
+                  <select
+                    className="form-select"
+                    value={form.isActive ? "ACTIVE" : "INACTIVE"}
+                    onChange={(e) => setForm({ ...form, isActive: e.target.value === "ACTIVE" })}
+                  >
+                    <option value="ACTIVE">Active</option>
+                    <option value="INACTIVE">Inactive</option>
+                  </select>
                 </div>
               </div>
               <div className="modal-footer">

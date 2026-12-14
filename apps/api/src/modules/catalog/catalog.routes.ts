@@ -2,7 +2,13 @@ import { Router, Request, Response, NextFunction } from "express";
 import { prisma } from "@dreamspos/database";
 import { authenticate, requireRoles } from "../../middleware/auth";
 import { UserRole } from "@dreamspos/shared";
-import { formatRegisterDisplay } from "../../utils/branchScope";
+import {
+  aggregatePhysicalStockByWarehouse,
+  ensureDedicatedStoreInventoryLocation,
+  formatRegisterDisplay,
+  INTERNAL_STORE_WAREHOUSE_PREFIX,
+  isInternalStoreWarehouse,
+} from "../../utils/branchScope";
 
 export const catalogRouter = Router();
 catalogRouter.use(authenticate);
@@ -11,6 +17,7 @@ const writeRoles = [
   UserRole.ADMIN,
   UserRole.SUPER_ADMIN,
   UserRole.STORE_MANAGER,
+  UserRole.INVENTORY,
   UserRole.INVENTORY_CLERK,
   UserRole.WAREHOUSE_STAFF
 ];
@@ -767,7 +774,7 @@ catalogRouter.delete("/units/:id", requireRoles([UserRole.ADMIN, UserRole.SUPER_
 catalogRouter.get("/stores", async (req: Request, res: Response, next: NextFunction) => {
   try {
     const companyId = req.user!.companyId;
-    const items = await prisma.store.findMany({
+    const stores = await prisma.store.findMany({
       where: { companyId },
       include: {
         registers: {
@@ -775,9 +782,39 @@ catalogRouter.get("/stores", async (req: Request, res: Response, next: NextFunct
           select: { id: true, name: true, terminalId: true, isActive: true },
           orderBy: { createdAt: "asc" },
         },
+        warehouses: {
+          select: { id: true, name: true, code: true, isActive: true },
+          orderBy: { name: "asc" },
+        },
       },
       orderBy: { name: "asc" }
     });
+
+    const allLinkedWarehouseIds = stores.flatMap((s: any) =>
+      Array.isArray(s.warehouses) ? s.warehouses.map((w: any) => w.id) : []
+    );
+    const stockByWarehouse = await aggregatePhysicalStockByWarehouse(
+      prisma,
+      companyId,
+      allLinkedWarehouseIds
+    );
+
+    const items = stores.map((s: any) => {
+      const linked = Array.isArray(s.warehouses) ? s.warehouses : [];
+      let totalStock = 0;
+      for (const w of linked) {
+        totalStock += stockByWarehouse.get(w.id) ?? 0;
+      }
+      totalStock = Math.round(totalStock * 10000) / 10000;
+      return {
+        ...s,
+        isActive: s.isActive !== false,
+        totalStock,
+        linkedWarehouseCount: linked.length,
+        hasInventoryLocation: linked.some((w: any) => w.isActive !== false),
+      };
+    });
+
     res.json({ success: true, data: { items } });
   } catch (err) { next(err); }
 });
@@ -991,29 +1028,147 @@ catalogRouter.delete("/registers/:id", requireRoles([UserRole.ADMIN, UserRole.SU
   } catch (err) { next(err); }
 });
 
-catalogRouter.post("/stores", requireRoles([UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.STORE_MANAGER]), async (req: Request, res: Response, next: NextFunction) => {
+catalogRouter.post("/stores", requireRoles([UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.STORE_MANAGER, UserRole.ACCOUNTANT]), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const companyId = req.user!.companyId;
     const { name, code, address, phone, isActive } = req.body;
-    if (!name) {
+    if (!name || !String(name).trim()) {
       res.status(400).json({ success: false, message: "Store name is required" });
       return;
     }
-    const created = await prisma.store.create({
-      data: {
-        companyId,
-        name: String(name).trim(),
-        code: code ? String(code).trim().toUpperCase() : "STR-" + Date.now().toString().slice(-4),
-        address: address || null,
-        phone: phone || null,
-        isActive: isActive !== false
-      }
+
+    const cleanName = String(name).trim();
+    const cleanCode = code ? String(code).trim().toUpperCase() : "STR-" + Date.now().toString().slice(-4);
+    const activeFlag = isActive !== false;
+
+    const { created, inventoryLocation } = await prisma.$transaction(async (tx) => {
+      const store = await tx.store.create({
+        data: {
+          companyId,
+          name: cleanName,
+          code: cleanCode,
+          address: address || null,
+          phone: phone || null,
+          isActive: activeFlag,
+        },
+      });
+      const ensured = await ensureDedicatedStoreInventoryLocation(tx, companyId, store);
+      return { created: store, inventoryLocation: ensured.warehouse };
     });
-    res.status(201).json({ success: true, data: created });
+
+    res.status(201).json({
+      success: true,
+      data: {
+        ...created,
+        totalStock: 0,
+        linkedWarehouseCount: 1,
+        hasInventoryLocation: activeFlag,
+        inventoryLocation: {
+          id: inventoryLocation.id,
+          name: inventoryLocation.name,
+          code: inventoryLocation.code,
+          storeId: inventoryLocation.storeId,
+          isActive: inventoryLocation.isActive !== false,
+          isInternalStoreLocation: true,
+          totalStock: 0,
+        },
+      },
+    });
   } catch (err) { next(err); }
 });
 
-catalogRouter.put("/stores/:id", requireRoles([UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.STORE_MANAGER]), async (req: Request, res: Response, next: NextFunction) => {
+// Authorized repair / configuration endpoint for existing stores without a dedicated inventory location
+catalogRouter.post("/stores/configure-inventory", requireRoles([UserRole.ADMIN, UserRole.SUPER_ADMIN]), async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const companyId = req.user!.companyId;
+    const stores = await prisma.store.findMany({
+      where: { companyId },
+      orderBy: { name: "asc" },
+    });
+
+    let configuredCount = 0;
+    let alreadyConfiguredCount = 0;
+    const results: Array<{
+      storeId: string;
+      storeName: string;
+      created: boolean;
+      warehouseId: string;
+      warehouseCode: string;
+    }> = [];
+
+    for (const store of stores) {
+      const ensured = await ensureDedicatedStoreInventoryLocation(prisma, companyId, store);
+      if (ensured.created) {
+        configuredCount += 1;
+      } else {
+        alreadyConfiguredCount += 1;
+      }
+      results.push({
+        storeId: store.id,
+        storeName: store.name,
+        created: ensured.created,
+        warehouseId: ensured.warehouse.id,
+        warehouseCode: ensured.warehouse.code,
+      });
+    }
+
+    res.status(200).json({
+      success: true,
+      message:
+        configuredCount > 0
+          ? `Configured dedicated inventory location(s) for ${configuredCount} store(s).`
+          : "All stores already have an active inventory location configured.",
+      data: {
+        configuredCount,
+        alreadyConfiguredCount,
+        results,
+      },
+    });
+  } catch (err) { next(err); }
+});
+
+catalogRouter.post("/stores/:id/configure-inventory", requireRoles([UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.STORE_MANAGER, UserRole.ACCOUNTANT]), async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const companyId = req.user!.companyId;
+    const storeId = String(req.params.id);
+    if (req.user!.role === UserRole.STORE_MANAGER && req.user!.storeId && req.user!.storeId !== storeId) {
+      res.status(403).json({
+        success: false,
+        message: "Forbidden: You can only configure inventory for your assigned store.",
+      });
+      return;
+    }
+
+    const store = await prisma.store.findFirst({
+      where: { id: storeId, companyId },
+    });
+    if (!store) {
+      res.status(404).json({ success: false, message: "Store not found." });
+      return;
+    }
+
+    const ensured = await ensureDedicatedStoreInventoryLocation(prisma, companyId, store);
+    res.status(ensured.created ? 201 : 200).json({
+      success: true,
+      message: ensured.created
+        ? `Dedicated inventory location "${ensured.warehouse.name}" configured for store "${store.name}".`
+        : `Store "${store.name}" already has an active inventory location ("${ensured.warehouse.name}").`,
+      data: {
+        storeId: store.id,
+        storeName: store.name,
+        created: ensured.created,
+        warehouse: {
+          ...ensured.warehouse,
+          storeName: store.name,
+          isInternalStoreLocation: isInternalStoreWarehouse(ensured.warehouse),
+          totalStock: 0,
+        },
+      },
+    });
+  } catch (err) { next(err); }
+});
+
+catalogRouter.put("/stores/:id", requireRoles([UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.STORE_MANAGER, UserRole.ACCOUNTANT]), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const companyId = req.user!.companyId;
     const existing = await prisma.store.findFirst({ where: { id: String(req.params.id), companyId } });
@@ -1022,6 +1177,19 @@ catalogRouter.put("/stores/:id", requireRoles([UserRole.ADMIN, UserRole.SUPER_AD
       return;
     }
     const { name, code, address, phone, isActive } = req.body;
+    // Block deactivating a store while an active cash register shift is open
+    if (existing.isActive !== false && isActive === false && prisma.cashRegisterSession?.count) {
+      const openShifts = await prisma.cashRegisterSession.count({
+        where: { status: "OPEN", register: { storeId: existing.id } },
+      });
+      if (openShifts > 0) {
+        res.status(409).json({
+          success: false,
+          message: `Cannot deactivate store "${existing.name}" while ${openShifts} active cash register shift(s) are open. Close open shift(s) first.`,
+        });
+        return;
+      }
+    }
     const updated = await prisma.store.update({
       where: { id: String(req.params.id) },
       data: {
@@ -1032,6 +1200,36 @@ catalogRouter.put("/stores/:id", requireRoles([UserRole.ADMIN, UserRole.SUPER_AD
         ...(isActive !== undefined ? { isActive: Boolean(isActive) } : {})
       }
     });
+
+    // Keep dedicated internal store inventory location status/default name synchronized
+    if ((isActive !== undefined || name !== undefined) && typeof prisma.warehouse?.updateMany === "function") {
+      try {
+        if (isActive !== undefined) {
+          await prisma.warehouse.updateMany({
+            where: {
+              companyId,
+              storeId: existing.id,
+              code: { startsWith: INTERNAL_STORE_WAREHOUSE_PREFIX },
+            },
+            data: { isActive: Boolean(isActive) },
+          });
+        }
+        if (name !== undefined && String(name).trim() !== existing.name) {
+          await prisma.warehouse.updateMany({
+            where: {
+              companyId,
+              storeId: existing.id,
+              code: { startsWith: INTERNAL_STORE_WAREHOUSE_PREFIX },
+              name: `${existing.name} Store Inventory`,
+            },
+            data: { name: `${String(name).trim()} Store Inventory` },
+          });
+        }
+      } catch {
+        // Non-fatal sync
+      }
+    }
+
     res.json({ success: true, data: updated });
   } catch (err) { next(err); }
 });
@@ -1050,37 +1248,71 @@ catalogRouter.delete("/stores/:id", requireRoles([UserRole.ADMIN, UserRole.SUPER
 catalogRouter.get("/warehouses", async (req: Request, res: Response, next: NextFunction) => {
   try {
     const companyId = req.user!.companyId;
-    const items = await prisma.warehouse.findMany({
+    const warehouses = await prisma.warehouse.findMany({
       where: { companyId },
+      include: {
+        store: { select: { id: true, name: true, code: true, isActive: true } },
+      },
       orderBy: { name: "asc" }
     });
+
+    const warehouseIds = warehouses.map((w) => w.id);
+    const stockByWarehouse = await aggregatePhysicalStockByWarehouse(prisma, companyId, warehouseIds);
+
+    const items = warehouses.map((w: any) => {
+      const internalStoreLocation = isInternalStoreWarehouse(w);
+      return {
+        ...w,
+        storeId: w.storeId || null,
+        storeName: w.store?.name || null,
+        isActive: w.isActive !== false,
+        isInternalStoreLocation: internalStoreLocation,
+        locationKind: internalStoreLocation ? "STORE_INVENTORY" : "WAREHOUSE",
+        totalStock: stockByWarehouse.get(w.id) ?? 0,
+      };
+    });
+
     res.json({ success: true, data: { items } });
   } catch (err) { next(err); }
 });
 
-catalogRouter.post("/warehouses", requireRoles([UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.STORE_MANAGER]), async (req: Request, res: Response, next: NextFunction) => {
+catalogRouter.post("/warehouses", requireRoles([UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.STORE_MANAGER, UserRole.ACCOUNTANT]), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const companyId = req.user!.companyId;
-    const { name, code, phone, email, address } = req.body;
+    const { name, code, phone, email, address, isActive, storeId } = req.body;
     if (!name) {
       res.status(400).json({ success: false, message: "Warehouse name is required" });
       return;
     }
+    let resolvedStoreId: string | null = null;
+    if (storeId !== undefined && storeId !== null && String(storeId).trim() !== "") {
+      const targetStore = await prisma.store.findFirst({
+        where: { id: String(storeId).trim(), companyId },
+        select: { id: true },
+      });
+      if (!targetStore) {
+        res.status(404).json({ success: false, message: "Selected store was not found for your company." });
+        return;
+      }
+      resolvedStoreId = targetStore.id;
+    }
     const created = await prisma.warehouse.create({
       data: {
         companyId,
+        storeId: resolvedStoreId,
         name: String(name).trim(),
         code: code ? String(code).trim().toUpperCase() : "WH-" + Date.now().toString().slice(-4),
         phone: phone || null,
         email: email || null,
-        address: address || null
+        address: address || null,
+        isActive: isActive !== false,
       }
     });
-    res.status(201).json({ success: true, data: created });
+    res.status(201).json({ success: true, data: { ...created, totalStock: 0 } });
   } catch (err) { next(err); }
 });
 
-catalogRouter.put("/warehouses/:id", requireRoles([UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.STORE_MANAGER]), async (req: Request, res: Response, next: NextFunction) => {
+catalogRouter.put("/warehouses/:id", requireRoles([UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.STORE_MANAGER, UserRole.ACCOUNTANT]), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const companyId = req.user!.companyId;
     const existing = await prisma.warehouse.findFirst({ where: { id: String(req.params.id), companyId } });
@@ -1088,7 +1320,23 @@ catalogRouter.put("/warehouses/:id", requireRoles([UserRole.ADMIN, UserRole.SUPE
       res.status(404).json({ success: false, message: "Warehouse not found" });
       return;
     }
-    const { name, code, phone, email, address } = req.body;
+    const { name, code, phone, email, address, isActive, storeId } = req.body;
+    let nextStoreIdUpdate: { storeId: string | null } | undefined = undefined;
+    if (storeId !== undefined) {
+      if (storeId === null || String(storeId).trim() === "") {
+        nextStoreIdUpdate = { storeId: null };
+      } else {
+        const targetStore = await prisma.store.findFirst({
+          where: { id: String(storeId).trim(), companyId },
+          select: { id: true },
+        });
+        if (!targetStore) {
+          res.status(404).json({ success: false, message: "Selected store was not found for your company." });
+          return;
+        }
+        nextStoreIdUpdate = { storeId: targetStore.id };
+      }
+    }
     const updated = await prisma.warehouse.update({
       where: { id: String(req.params.id) },
       data: {
@@ -1096,7 +1344,9 @@ catalogRouter.put("/warehouses/:id", requireRoles([UserRole.ADMIN, UserRole.SUPE
         ...(code !== undefined ? { code: String(code).trim().toUpperCase() } : {}),
         ...(phone !== undefined ? { phone } : {}),
         ...(email !== undefined ? { email } : {}),
-        ...(address !== undefined ? { address } : {})
+        ...(address !== undefined ? { address } : {}),
+        ...(isActive !== undefined ? { isActive: Boolean(isActive) } : {}),
+        ...(nextStoreIdUpdate || {}),
       }
     });
     res.json({ success: true, data: updated });

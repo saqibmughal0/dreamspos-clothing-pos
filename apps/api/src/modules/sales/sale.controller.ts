@@ -93,7 +93,7 @@ export class SaleController {
           );
       if (!storeId) {
         const defaultStore = await prisma.store.findFirst({
-          where: { companyId },
+          where: { companyId, isActive: true },
           select: { id: true }
         });
         if (!defaultStore) {

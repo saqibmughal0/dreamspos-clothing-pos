@@ -22,6 +22,7 @@ import {
   exportProductsToExcel,
   exportProductsToPdf,
 } from "../../core/utils/productExport";
+import { canDeleteOperationalRecords } from "../../core/utils/rbac";
 
 const CreatorAvatar = ({ creator }) => {
   const [imgFailed, setImgFailed] = useState(false);
@@ -332,14 +333,16 @@ const ProductList = () => {
             >
               <Edit className="feather-edit" />
             </Link>
-            <button
-              type="button"
-              className="btn btn-link confirm-text p-2 text-danger border-0"
-              title="Delete Product"
-              onClick={() => setDeleteTarget(record)}
-            >
-              <Trash2 className="feather-trash-2" />
-            </button>
+            {canDeleteOperationalRecords() && (
+              <button
+                type="button"
+                className="btn btn-link confirm-text p-2 text-danger border-0"
+                title="Delete Product"
+                onClick={() => setDeleteTarget(record)}
+              >
+                <Trash2 className="feather-trash-2" />
+              </button>
+            )}
           </div>
         </div>
       ),

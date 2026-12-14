@@ -8,6 +8,7 @@ import { all_routes } from "../../Router/all_routes";
 import ImageWithBasePath from "../../core/img/imagewithbasebath";
 import { ChevronsLeft } from "feather-icons-react/build/IconComponents";
 import { useSelector } from "react-redux";
+import { filterSidebarDataForRole, getEffectiveRole } from "../../core/utils/rbac";
 const Sidebar = () => {
 
   const route = all_routes;
@@ -206,25 +207,15 @@ const Sidebar = () => {
             </div>
           </div>
         </>
-        <Scrollbars>
+        <Scrollbars
+          autoHide
+          style={{ flex: 1, minHeight: 0, width: "100%" }}
+        >
 
           <div className="sidebar-inner slimscroll">
             <div id="sidebar-menu" className="sidebar-menu">
               <ul>
-                {SidebarData?.filter((mainLabel) => {
-                  const effectiveRole =
-                    (currentUser?.email || "").trim().toLowerCase() === "hmsaqibmughal@gmail.com"
-                      ? "SUPER_ADMIN"
-                      : currentUser?.role;
-                  const lbl = String(mainLabel?.label || "").trim().toLowerCase();
-                  if (effectiveRole === "CASHIER") {
-                    return lbl === "sales" || lbl === "main";
-                  }
-                  if (lbl === "user management" && effectiveRole !== "SUPER_ADMIN") {
-                    return false;
-                  }
-                  return true;
-                }).map((mainLabel, index) => (
+                {filterSidebarDataForRole(SidebarData, getEffectiveRole(currentUser)).map((mainLabel, index) => (
                   <li className="submenu-open" key={index}>
                     <h6 className="submenu-hdr">{mainLabel?.label}</h6>
                     <ul>
@@ -254,8 +245,13 @@ const Sidebar = () => {
                                 }`}
                             >
                               <Link
-                                to={title?.link}
-                                onClick={() => title?.submenu && toggleSidebar(title?.label)}
+                                to={title?.link || "#"}
+                                onClick={(e) => {
+                                  if (title?.submenu) {
+                                    e.preventDefault();
+                                    toggleSidebar(title?.label);
+                                  }
+                                }}
                                 className={`${title?.submenu && subOpen === title?.label ? "subdrop" : ""
                                   } ${isStandaloneActive || title?.links?.includes(Location.pathname)
                                     ? "active"

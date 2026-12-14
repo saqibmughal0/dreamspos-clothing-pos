@@ -21,6 +21,14 @@ const quotationWriteRoles = [
   UserRole.ADMIN,
   UserRole.STORE_MANAGER,
   UserRole.CASHIER,
+  UserRole.ACCOUNTANT,
+];
+
+const quotationEditRoles = [
+  UserRole.SUPER_ADMIN,
+  UserRole.ADMIN,
+  UserRole.STORE_MANAGER,
+  UserRole.ACCOUNTANT,
 ];
 
 const quotationDeleteRoles = [
@@ -431,7 +439,7 @@ quotationRouter.post(
 // UPDATE pending quotation (atomic transaction, preserves quotationNumber & createdAt, blocks converted)
 quotationRouter.put(
   "/:id",
-  requireRoles(quotationWriteRoles),
+  requireRoles(quotationEditRoles),
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const companyId = req.user!.companyId;

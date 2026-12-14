@@ -6,6 +6,40 @@ export const UNASSIGNED_STORE_SETUP_MESSAGE =
   "Your account has not been assigned a store or cash register. Please contact your administrator to complete your POS configuration.";
 
 /**
+ * Shared grouped physical sellable stock aggregation per warehouse (single GROUP BY query — zero N+1).
+ * - Sums only StockBalance.quantity (physical sellable stock).
+ * - Reserved stock is already a subset of quantity (never double-counted).
+ * - In-transit stock and separately maintained damaged stock are excluded.
+ */
+export async function aggregatePhysicalStockByWarehouse(
+  db: any,
+  companyId: string,
+  warehouseIds: string[]
+): Promise<Map<string, number>> {
+  const uniqueIds = Array.from(new Set(warehouseIds.filter(Boolean)));
+  const stockByWarehouse = new Map<string, number>();
+  if (uniqueIds.length === 0 || typeof db?.stockBalance?.groupBy !== "function") {
+    return stockByWarehouse;
+  }
+
+  const stockSums = await db.stockBalance.groupBy({
+    by: ["warehouseId"],
+    where: {
+      warehouseId: { in: uniqueIds },
+      product: { companyId },
+    },
+    _sum: { quantity: true },
+  });
+
+  for (const row of stockSums) {
+    const raw = Number(row._sum?.quantity ?? 0);
+    const clean = Number.isFinite(raw) ? Math.round(raw * 10000) / 10000 : 0;
+    stockByWarehouse.set(row.warehouseId, clean);
+  }
+  return stockByWarehouse;
+}
+
+/**
  * Enforces store assignment for non-multi-branch roles (CASHIER, INVENTORY_CLERK, STORE_MANAGER).
  * - Multi-branch admins (SUPER_ADMIN, ADMIN) return requestedStoreId (or undefined for all-branch scope).
  * - Single-branch roles MUST have an assigned storeId; unassigned accounts fail closed with a setup message.
@@ -224,16 +258,22 @@ export async function resolveWarehouseForStore(
     return null;
   }
 
-  const warehouses: Array<{ id: string; name: string; code: string }> =
+  const warehouses: Array<{ id: string; name: string; code: string; storeId?: string | null; isActive?: boolean }> =
     (await tx.warehouse.findMany({
       where: { companyId },
-      select: { id: true, name: true, code: true },
+      select: { id: true, name: true, code: true, storeId: true, isActive: true },
       orderBy: { createdAt: "asc" },
     })) || [];
 
   if (warehouses.length === 0) return null;
   if (!storeId) {
     return warehouses.length === 1 ? warehouses[0] : warehouses[0];
+  }
+
+  // 0. Direct persisted storeId relationship (highest priority; never relies on name matching)
+  const directLinked = warehouses.filter((w) => w.storeId === storeId);
+  if (directLinked.length > 0) {
+    return directLinked.find((w) => w.isActive !== false) || directLinked[0];
   }
 
   const store =
@@ -414,7 +454,9 @@ export async function resolveAuthorizedRegisterForOpen(
     : { id: resolvedStoreId, name: "Store", code: "01" };
 
   if (!store) {
-    throw new ForbiddenError("Assigned store does not exist or is inactive for your company.");
+    throw new ForbiddenError(
+      "Your assigned store/branch is currently inactive or unavailable. Please contact an administrator before opening a cash register shift."
+    );
   }
 
   // 2. Determine assigned register preference (if saved)
@@ -516,4 +558,120 @@ export async function resolveAuthorizedRegisterForOpen(
   throw new BadRequestError(
     `No active cash register is configured for branch "${store.name}". Please ask an administrator to configure a cash register for this branch before opening POS.`
   );
+}
+
+export const INTERNAL_STORE_WAREHOUSE_PREFIX = "STR-INV-";
+
+/**
+ * Distinguishes dedicated internal store inventory locations from independent warehouses.
+ */
+export function isInternalStoreWarehouse(
+  warehouse?: { code?: string | null; storeId?: string | null } | null
+): boolean {
+  if (!warehouse?.storeId) return false;
+  return String(warehouse.code || "")
+    .trim()
+    .toUpperCase()
+    .startsWith(INTERNAL_STORE_WAREHOUSE_PREFIX);
+}
+
+/**
+ * Generates a unique internal inventory location code for a store within its company.
+ */
+export async function generateUniqueStoreInventoryCode(
+  db: any,
+  companyId: string,
+  storeCode?: string | null
+): Promise<string> {
+  const sanitized = String(storeCode || "")
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9-]+/g, "")
+    .slice(0, 20);
+  const baseCode = `${INTERNAL_STORE_WAREHOUSE_PREFIX}${sanitized || Date.now().toString().slice(-4)}`;
+
+  if (typeof db?.warehouse?.findFirst !== "function") {
+    return baseCode;
+  }
+
+  let candidate = baseCode;
+  for (let attempt = 0; attempt < 10; attempt++) {
+    const exists = await db.warehouse.findFirst({
+      where: { companyId, code: candidate },
+      select: { id: true },
+    });
+    if (!exists) return candidate;
+    candidate = `${baseCode}-${attempt + 2}`;
+  }
+  return `${INTERNAL_STORE_WAREHOUSE_PREFIX}${Date.now().toString().slice(-6)}`;
+}
+
+/**
+ * Ensures a store has a dedicated internal inventory location (Warehouse with storeId = store.id).
+ * - Reuses any existing active linked warehouse without creating duplicates.
+ * - Never reassigns Main Warehouse or any unassigned/existing-stock warehouse.
+ * - Initializes newly created internal store inventory locations with zero stock.
+ */
+export async function ensureDedicatedStoreInventoryLocation(
+  db: any,
+  companyId: string,
+  store: {
+    id: string;
+    name: string;
+    code?: string | null;
+    phone?: string | null;
+    address?: string | null;
+    isActive?: boolean;
+  }
+): Promise<{ warehouse: any; created: boolean }> {
+  const existingLinked =
+    typeof db?.warehouse?.findFirst === "function"
+      ? await db.warehouse.findFirst({
+          where: { companyId, storeId: store.id, isActive: true },
+          orderBy: { createdAt: "asc" },
+        })
+      : null;
+
+  if (existingLinked) {
+    return { warehouse: existingLinked, created: false };
+  }
+
+  // If an inactive internal store inventory location already exists for this store, reactivate it instead of duplicating
+  const existingInternalInactive =
+    typeof db?.warehouse?.findFirst === "function"
+      ? await db.warehouse.findFirst({
+          where: {
+            companyId,
+            storeId: store.id,
+            code: { startsWith: INTERNAL_STORE_WAREHOUSE_PREFIX },
+          },
+          orderBy: { createdAt: "asc" },
+        })
+      : null;
+
+  if (existingInternalInactive) {
+    if (store.isActive !== false && existingInternalInactive.isActive === false && typeof db?.warehouse?.update === "function") {
+      const reactivated = await db.warehouse.update({
+        where: { id: existingInternalInactive.id },
+        data: { isActive: true },
+      });
+      return { warehouse: reactivated, created: false };
+    }
+    return { warehouse: existingInternalInactive, created: false };
+  }
+
+  const code = await generateUniqueStoreInventoryCode(db, companyId, store.code);
+  const createdWarehouse = await db.warehouse.create({
+    data: {
+      companyId,
+      storeId: store.id,
+      name: `${String(store.name).trim()} Store Inventory`,
+      code,
+      phone: store.phone || null,
+      address: store.address || null,
+      isActive: store.isActive !== false,
+    },
+  });
+
+  return { warehouse: createdWarehouse, created: true };
 }

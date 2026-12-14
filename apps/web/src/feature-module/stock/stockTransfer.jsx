@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from "react";
+import { useNavigate } from "react-router-dom";
 import Table from "../../core/pagination/datatable";
 import CommonFooter from "../../core/common/footer/commonFooter";
 import TooltipIcons from "../../core/common/tooltip-content/tooltipIcons";
@@ -13,10 +14,45 @@ import {
   exportStockTransfersToPdf,
   parseTransferImportFile,
 } from "../../core/utils/productExport";
+import {
+  canDeleteOperationalRecords,
+  isInventoryUser,
+} from "../../core/utils/rbac";
+import {
+  formatTransferLocationLabel,
+  getActiveStores,
+  getActiveWarehouses,
+  getAvailableSellableStockAtWarehouse,
+  getCurrentUserFromStorage,
+  getEligibleSourceStores,
+  getEligibleSourceWarehouses,
+  getIndependentWarehouses,
+  getTransferableProducts,
+  matchesLocationFilter,
+  resolveEndpointWarehouse,
+  resolveTransferTimestamp,
+  validateTransferEndpoints,
+} from "./stockTransferHelpers";
+
+const TRANSFER_STATUS_BADGE = {
+  DRAFT: "bg-secondary",
+  PENDING: "bg-warning text-dark",
+  DISPATCHED: "bg-info",
+  IN_TRANSIT: "bg-primary",
+  PARTIALLY_RECEIVED: "bg-warning text-dark",
+  RECEIVING_DISCREPANCY: "bg-danger",
+  COMPLETED: "bg-success",
+  REVERSED: "bg-secondary",
+  CANCELLED: "bg-dark",
+};
 
 const StockTransfer = () => {
+  const navigate = useNavigate();
+  const currentUser = getCurrentUserFromStorage();
+
   const [dataSource, setDataSource] = useState([]);
   const [warehouses, setWarehouses] = useState([]);
+  const [stores, setStores] = useState([]);
   const [products, setProducts] = useState([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -28,20 +64,30 @@ const StockTransfer = () => {
   const [toFilter, setToFilter] = useState("ALL");
   const [dateFilter, setDateFilter] = useState("ALL");
 
-  // Add New Transfer Modal
+  // Add New Transfer Modal (4 transfer combinations: WH↔WH, WH↔Store, Store↔WH, Store↔Store)
   const [addModalOpen, setAddModalOpen] = useState(false);
+  const [fromLocationType, setFromLocationType] = useState("WAREHOUSE");
   const [fromWarehouseId, setFromWarehouseId] = useState("");
+  const [fromStoreId, setFromStoreId] = useState("");
+  const [toLocationType, setToLocationType] = useState("WAREHOUSE");
   const [toWarehouseId, setToWarehouseId] = useState("");
+  const [toStoreId, setToStoreId] = useState("");
   const [shippingCharge, setShippingCharge] = useState(0);
   const [notes, setNotes] = useState("");
   const [productQuery, setProductQuery] = useState("");
   const [selectedProdId, setSelectedProdId] = useState("");
-  const [selectedVarId, setSelectedVarId] = useState("");
   const [lineQty, setLineQty] = useState(1);
   const [transferLines, setTransferLines] = useState([]);
+  const [bulkOpen, setBulkOpen] = useState(false);
+  const [bulkSelection, setBulkSelection] = useState({});
   const [addSubmitting, setAddSubmitting] = useState(false);
+  const [addSubmitMode, setAddSubmitMode] = useState("DISPATCH");
   const [addError, setAddError] = useState("");
+  const [configuringStoreId, setConfiguringStoreId] = useState(null);
   const addSubmittingRef = useRef(false);
+
+  // Dispatch Draft Action
+  const [dispatchingId, setDispatchingId] = useState(null);
 
   // Import Transfer Modal
   const [importModalOpen, setImportModalOpen] = useState(false);
@@ -76,41 +122,70 @@ const StockTransfer = () => {
     }
     setError(null);
     try {
-      const [trfRes, whRes, valRes] = await Promise.all([
+      const [trfRes, whRes, storeRes, valRes] = await Promise.all([
         apiClient.get("/inventory/transfers", { params: { limit: 200 } }),
         apiClient.get("/catalog/warehouses").catch(() => ({ data: { data: { items: [] } } })),
+        apiClient.get("/catalog/stores").catch(() => ({ data: { data: { items: [] } } })),
         apiClient.get("/inventory/valuation").catch(() => ({ data: { data: { items: [] } } })),
       ]);
 
       const whList = whRes.data?.data?.items || [];
+      const storeList = storeRes.data?.data?.items || [];
       const prodList = valRes.data?.data?.items || [];
       setWarehouses(whList);
+      setStores(storeList);
       setProducts(prodList);
 
       const items = trfRes.data?.data?.items || [];
       setDataSource(
-        items.map((t) => ({
-          id: t.id,
-          key: t.id,
-          fromWarehouseId: t.fromWarehouseId,
-          toWarehouseId: t.toWarehouseId,
-          fromWarehouse: t.fromWarehouseName || "—",
-          toWarehouse: t.toWarehouseName || "—",
-          noOfProducts: Number(t.itemCount || t.items?.length || 0),
-          totalQuantity: Number(
-            t.totalQuantity ??
-              (t.items || []).reduce((s, i) => s + Number(i.quantity || 0), 0)
-          ),
-          refNumber: t.transferNumber,
-          transferNumber: t.transferNumber,
-          createdAt: t.createdAt,
-          date: t.createdAt ? new Date(t.createdAt).toLocaleDateString("en-PK") : "—",
-          notes: t.notes || "",
-          status: t.status || "COMPLETED",
-          shippingCharge: Number(t.shippingCharge || 0),
-          createdByName: t.createdBy?.name || "—",
-          items: t.items || [],
-        }))
+        items.map((t) => {
+          const fromType = t.fromLocationType || "WAREHOUSE";
+          const toType = t.toLocationType || "WAREHOUSE";
+          const fromLabel =
+            t.fromLocationLabel ||
+            formatTransferLocationLabel(t.fromLocationName || t.fromWarehouseName, fromType);
+          const toLabel =
+            t.toLocationLabel ||
+            formatTransferLocationLabel(t.toLocationName || t.toWarehouseName, toType);
+
+          const tsInfo = resolveTransferTimestamp(t);
+
+          return {
+            id: t.id,
+            key: t.id,
+            fromWarehouseId: t.fromWarehouseId,
+            toWarehouseId: t.toWarehouseId,
+            fromStoreId: t.fromStoreId || null,
+            toStoreId: t.toStoreId || null,
+            fromLocationType: fromType,
+            toLocationType: toType,
+            fromWarehouse: t.fromWarehouseName || "—",
+            toWarehouse: t.toWarehouseName || "—",
+            fromLocationLabel: fromLabel,
+            toLocationLabel: toLabel,
+            noOfProducts: Number(t.itemCount || t.items?.length || 0),
+            totalQuantity: Number(
+              t.totalQuantity ??
+                (t.items || []).reduce((s, i) => s + Number(i.quantity || 0), 0)
+            ),
+            refNumber: t.transferNumber,
+            transferNumber: t.transferNumber,
+            dispatchedAt: t.dispatchedAt || null,
+            completedAt: t.completedAt || null,
+            createdAt: t.createdAt,
+            date: tsInfo.date,
+            time: tsInfo.time,
+            dateTimeCombined: tsInfo.combined,
+            dateTimeLabel: tsInfo.label,
+            dateTimeDisplay: tsInfo.displayWithLabel,
+            sortMs: tsInfo.sortMs,
+            notes: t.notes || "",
+            status: t.status || "COMPLETED",
+            shippingCharge: Number(t.shippingCharge || 0),
+            createdByName: t.createdBy?.name || "—",
+            items: t.items || [],
+          };
+        })
       );
     } catch (err) {
       setError(extractApiError(err, "Failed to load stock transfers."));
@@ -127,6 +202,67 @@ const StockTransfer = () => {
     fetchData();
   }, [fetchData]);
 
+  // Derived active & authorized location pools
+  const activeWarehouses = getActiveWarehouses(warehouses);
+  const independentActiveWarehouses = getIndependentWarehouses(warehouses);
+  const activeStores = getActiveStores(stores);
+  const eligibleSourceWarehouses = getEligibleSourceWarehouses(warehouses, currentUser);
+  const eligibleIndependentSourceWarehouses = getIndependentWarehouses(eligibleSourceWarehouses);
+  const eligibleSourceStores = getEligibleSourceStores(stores, currentUser);
+
+  // Dynamic endpoint resolution for Add Transfer modal
+  const fromResolved = resolveEndpointWarehouse({
+    locationType: fromLocationType,
+    warehouseId: fromWarehouseId,
+    storeId: fromStoreId,
+    warehouses: eligibleSourceWarehouses,
+    stores: eligibleSourceStores,
+  });
+
+  const toResolved = resolveEndpointWarehouse({
+    locationType: toLocationType,
+    warehouseId: toWarehouseId,
+    storeId: toStoreId,
+    warehouses: activeWarehouses,
+    stores: activeStores,
+  });
+
+  const endpointValidation = validateTransferEndpoints(
+    fromResolved,
+    toResolved,
+    activeWarehouses
+  );
+
+  const resolvedSourceWarehouseId = fromResolved.warehouseId;
+
+  const transferableProducts = getTransferableProducts(
+    products,
+    resolvedSourceWarehouseId,
+    productQuery
+  );
+
+  const activeProduct =
+    transferableProducts.find((p) => p.id === selectedProdId) || null;
+  const activeSourceStock = getAvailableSellableStockAtWarehouse(
+    activeProduct,
+    resolvedSourceWarehouseId
+  );
+
+  // Filter label helper for PDF export
+  const resolveFilterLabel = (val) => {
+    if (!val || val === "ALL") return "ALL";
+    if (val.startsWith("ST:")) {
+      const s = stores.find((item) => item.id === val.slice(3));
+      return s ? `${s.name} (Store)` : val.slice(3);
+    }
+    if (val.startsWith("WH:")) {
+      const w = warehouses.find((item) => item.id === val.slice(3));
+      return w ? `${w.name} (Warehouse)` : val.slice(3);
+    }
+    const w = warehouses.find((item) => item.id === val);
+    return w ? `${w.name} (Warehouse)` : val;
+  };
+
   const filteredData = (() => {
     const now = Date.now();
     const list = dataSource.filter((item) => {
@@ -136,10 +272,12 @@ const StockTransfer = () => {
           (i) =>
             (i.productName || "").toLowerCase().includes(q) ||
             (i.productSku || "").toLowerCase().includes(q) ||
-            (i.variantSku || "").toLowerCase().includes(q)
+            (i.productArticleCode || "").toLowerCase().includes(q)
         );
         const matches =
           (item.refNumber || "").toLowerCase().includes(q) ||
+          (item.fromLocationLabel || "").toLowerCase().includes(q) ||
+          (item.toLocationLabel || "").toLowerCase().includes(q) ||
           (item.fromWarehouse || "").toLowerCase().includes(q) ||
           (item.toWarehouse || "").toLowerCase().includes(q) ||
           (item.notes || "").toLowerCase().includes(q) ||
@@ -147,24 +285,24 @@ const StockTransfer = () => {
         if (!matches) return false;
       }
 
-      if (fromFilter !== "ALL" && item.fromWarehouseId !== fromFilter) return false;
-      if (toFilter !== "ALL" && item.toWarehouseId !== toFilter) return false;
+      if (!matchesLocationFilter(item, fromFilter, "from")) return false;
+      if (!matchesLocationFilter(item, toFilter, "to")) return false;
 
       if (dateFilter === "LAST_7_DAYS") {
-        if (now - new Date(item.createdAt || 0).getTime() > 7 * 24 * 60 * 60 * 1000) return false;
+        if (now - (item.sortMs || new Date(item.createdAt || 0).getTime()) > 7 * 24 * 60 * 60 * 1000) return false;
       } else if (dateFilter === "LAST_30_DAYS") {
-        if (now - new Date(item.createdAt || 0).getTime() > 30 * 24 * 60 * 60 * 1000) return false;
+        if (now - (item.sortMs || new Date(item.createdAt || 0).getTime()) > 30 * 24 * 60 * 60 * 1000) return false;
       }
       return true;
     });
 
     if (dateFilter === "OLDEST") {
       return [...list].sort(
-        (a, b) => new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime()
+        (a, b) => (a.sortMs || 0) - (b.sortMs || 0)
       );
     }
     return [...list].sort(
-      (a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
+      (a, b) => (b.sortMs || 0) - (a.sortMs || 0)
     );
   })();
 
@@ -180,14 +318,8 @@ const StockTransfer = () => {
     try {
       exportStockTransfersToPdf(filteredData, {
         search: searchTerm.trim(),
-        fromWarehouse:
-          fromFilter === "ALL"
-            ? "ALL"
-            : warehouses.find((w) => w.id === fromFilter)?.name || fromFilter,
-        toWarehouse:
-          toFilter === "ALL"
-            ? "ALL"
-            : warehouses.find((w) => w.id === toFilter)?.name || toFilter,
+        fromWarehouse: resolveFilterLabel(fromFilter),
+        toWarehouse: resolveFilterLabel(toFilter),
         range: dateFilter,
       });
       showNotice("success", `Exported ${filteredData.length} stock transfer(s) to PDF.`);
@@ -214,102 +346,181 @@ const StockTransfer = () => {
 
   const openAddModal = () => {
     setAddError("");
-    setFromWarehouseId(warehouses[0]?.id || "");
-    setToWarehouseId(warehouses[1]?.id || "");
+    // Preserve Warehouse to Warehouse as default transfer type
+    setFromLocationType("WAREHOUSE");
+    setToLocationType("WAREHOUSE");
+    const defaultFromWh = eligibleIndependentSourceWarehouses[0]?.id || "";
+    const defaultToWh =
+      independentActiveWarehouses.find((w) => w.id !== defaultFromWh)?.id || "";
+    setFromWarehouseId(defaultFromWh);
+    setFromStoreId("");
+    setToWarehouseId(defaultToWh);
+    setToStoreId("");
     setShippingCharge(0);
     setNotes("");
     setProductQuery("");
-    const firstProd = products[0] || null;
-    setSelectedProdId(firstProd?.id || "");
-    setSelectedVarId(firstProd?.variants?.[0]?.id || "");
+    setSelectedProdId("");
     setLineQty(1);
     setTransferLines([]);
+    setBulkOpen(false);
+    setBulkSelection({});
     setAddModalOpen(true);
   };
 
-  const getProductSourceStock = (product, whId) => {
-    if (!product || !whId) return 0;
-    const match = (product.warehouses || []).find((w) => w.warehouseId === whId);
-    return Number(match?.quantity ?? 0);
+  const handleConfigureStoreInventory = async (targetStoreId) => {
+    if (!targetStoreId || configuringStoreId) return;
+    setConfiguringStoreId(targetStoreId);
+    setAddError("");
+    try {
+      const res = await apiClient.post(`/catalog/stores/${targetStoreId}/configure-inventory`);
+      showNotice(
+        "success",
+        res.data?.message || "Dedicated store inventory location configured successfully."
+      );
+      await fetchData({ silent: true });
+    } catch (err) {
+      setAddError(extractApiError(err, "Failed to configure store inventory location."));
+    } finally {
+      setConfiguringStoreId(null);
+    }
   };
 
-  const matchingProducts = products.filter((p) => {
-    const q = productQuery.trim().toLowerCase();
-    if (!q) return true;
-    return (
-      (p.name || "").toLowerCase().includes(q) ||
-      (p.sku || "").toLowerCase().includes(q) ||
-      (p.articleCode || "").toLowerCase().includes(q)
-    );
-  });
+  const handleCloseAddModal = () => {
+    if (addSubmitting) return;
+    if (transferLines.length > 0) {
+      const confirmed = window.confirm(
+        "You have unsaved transfer items. Discard them and close this modal?"
+      );
+      if (!confirmed) return;
+    }
+    setAddModalOpen(false);
+    setAddError("");
+    setBulkOpen(false);
+    setBulkSelection({});
+  };
 
-  const activeProduct = products.find((p) => p.id === selectedProdId) || null;
-  const activeSourceStock = getProductSourceStock(activeProduct, fromWarehouseId);
+  const resetSourceDependentLines = () => {
+    setTransferLines([]);
+    setSelectedProdId("");
+    setBulkSelection({});
+    setAddError("");
+  };
 
   const handleAddLine = () => {
     setAddError("");
-    if (!fromWarehouseId) {
-      setAddError("Select a source warehouse first.");
+    if (!resolvedSourceWarehouseId) {
+      setAddError("Select a valid source location with an active inventory warehouse first.");
       return;
     }
     if (!activeProduct) {
-      setAddError("Select a product to add.");
+      setAddError("Select a product with available stock to add.");
       return;
     }
     const qty = Number(lineQty);
-    if (!Number.isFinite(qty) || qty <= 0) {
-      setAddError("Transfer quantity must be greater than zero.");
+    if (!Number.isFinite(qty) || qty <= 0 || !Number.isInteger(qty)) {
+      setAddError("Transfer quantity must be a positive whole number.");
       return;
     }
-    const lineKey = `${activeProduct.id}::${selectedVarId || ""}`;
-    if (transferLines.some((l) => l.key === lineKey)) {
-      setAddError("This product/variant is already in the transfer list.");
+    if (transferLines.some((l) => l.productId === activeProduct.id)) {
+      setAddError("This product is already in the transfer list.");
       return;
     }
-    const alreadyAllocatedForProd = transferLines
-      .filter((l) => l.productId === activeProduct.id)
-      .reduce((s, l) => s + l.quantity, 0);
-    if (alreadyAllocatedForProd + qty > activeSourceStock) {
+    if (qty > activeSourceStock) {
       setAddError(
-        `Insufficient stock in source warehouse (available: ${activeSourceStock}, requested total: ${
-          alreadyAllocatedForProd + qty
-        }).`
+        `Insufficient available sellable stock at source (available: ${activeSourceStock}, requested: ${qty}).`
       );
       return;
     }
 
-    const variant = activeProduct.variants?.find((v) => v.id === selectedVarId) || null;
+    const internalVariantId = activeProduct.variants?.[0]?.id || null;
     setTransferLines((prev) => [
       ...prev,
       {
-        key: lineKey,
+        key: activeProduct.id,
         productId: activeProduct.id,
         productName: activeProduct.name,
-        productSku: activeProduct.sku,
-        variantId: variant?.id || null,
-        variantLabel: variant ? `${variant.color} / ${variant.size} (${variant.sku})` : "Standard",
+        productSku: activeProduct.sku || "",
+        articleCode: activeProduct.articleCode || "—",
+        variantId: internalVariantId,
         quantity: qty,
         unitCost: Number(activeProduct.costPrice || 0),
         availableInSource: activeSourceStock,
       },
     ]);
+    setSelectedProdId("");
     setLineQty(1);
+  };
+
+  const handleToggleBulkProduct = (prod, checked) => {
+    setBulkSelection((prev) => {
+      const next = { ...prev };
+      if (checked) {
+        next[prod.id] = prev[prod.id] || 1;
+      } else {
+        delete next[prod.id];
+      }
+      return next;
+    });
+  };
+
+  const handleBulkQtyChange = (prodId, val) => {
+    setBulkSelection((prev) => ({ ...prev, [prodId]: val }));
+  };
+
+  const handleApplyBulkAdd = () => {
+    setAddError("");
+    const entries = Object.entries(bulkSelection);
+    if (entries.length === 0) {
+      setAddError("Select at least one product to bulk add.");
+      return;
+    }
+    const newLines = [];
+    for (const [prodId, rawQty] of entries) {
+      if (transferLines.some((l) => l.productId === prodId)) continue;
+      const prod = transferableProducts.find((p) => p.id === prodId);
+      if (!prod) continue;
+      const avail = getAvailableSellableStockAtWarehouse(prod, resolvedSourceWarehouseId);
+      const qty = Number(rawQty);
+      if (!Number.isFinite(qty) || qty <= 0 || !Number.isInteger(qty)) {
+        setAddError(`Enter a valid positive whole quantity for "${prod.name}".`);
+        return;
+      }
+      if (qty > avail) {
+        setAddError(
+          `Quantity for "${prod.name}" (${qty}) exceeds available sellable stock (${avail}).`
+        );
+        return;
+      }
+      newLines.push({
+        key: prod.id,
+        productId: prod.id,
+        productName: prod.name,
+        productSku: prod.sku || "",
+        articleCode: prod.articleCode || "—",
+        variantId: prod.variants?.[0]?.id || null,
+        quantity: qty,
+        unitCost: Number(prod.costPrice || 0),
+        availableInSource: avail,
+      });
+    }
+    if (newLines.length === 0) {
+      setAddError("All selected products are already in the transfer list.");
+      return;
+    }
+    setTransferLines((prev) => [...prev, ...newLines]);
+    setBulkSelection({});
+    setBulkOpen(false);
   };
 
   const handleRemoveLine = (key) => {
     setTransferLines((prev) => prev.filter((l) => l.key !== key));
   };
 
-  const handleCreateTransfer = async (e) => {
-    e.preventDefault();
+  const submitTransfer = async (mode) => {
     if (addSubmittingRef.current || addSubmitting) return;
 
-    if (!fromWarehouseId || !toWarehouseId) {
-      setAddError("Please select both source and destination warehouses.");
-      return;
-    }
-    if (fromWarehouseId === toWarehouseId) {
-      setAddError("Source and destination warehouses cannot be the same.");
+    if (!endpointValidation.valid) {
+      setAddError(endpointValidation.error);
       return;
     }
     if (transferLines.length === 0) {
@@ -318,12 +529,17 @@ const StockTransfer = () => {
     }
 
     addSubmittingRef.current = true;
+    setAddSubmitMode(mode);
     setAddSubmitting(true);
     setAddError("");
     try {
-      await apiClient.post("/inventory/transfers", {
-        fromWarehouseId,
-        toWarehouseId,
+      const payload = {
+        fromLocationType,
+        fromWarehouseId: fromResolved.warehouseId,
+        ...(fromLocationType === "STORE" ? { fromStoreId } : {}),
+        toLocationType,
+        toWarehouseId: toResolved.warehouseId,
+        ...(toLocationType === "STORE" ? { toStoreId } : {}),
         shippingCharge: Number(shippingCharge) || 0,
         notes: notes.trim() || undefined,
         items: transferLines.map((l) => ({
@@ -332,15 +548,50 @@ const StockTransfer = () => {
           quantity: l.quantity,
           unitCost: l.unitCost,
         })),
-      });
+      };
+
+      const endpoint =
+        mode === "DRAFT"
+          ? "/inventory/transfers/draft"
+          : "/inventory/transfers/dispatch-new";
+
+      await apiClient.post(endpoint, payload);
       setAddModalOpen(false);
-      showNotice("success", "Stock transfer completed and warehouse balances updated.");
+      setTransferLines([]);
+      showNotice(
+        "success",
+        mode === "DRAFT"
+          ? "Draft stock transfer saved (no inventory deducted until dispatched)."
+          : "Stock transfer dispatched into In-Transit. Destination stock will update after Stock Receiving."
+      );
       await fetchData({ silent: true });
     } catch (err) {
-      setAddError(extractApiError(err, "Failed to complete stock transfer."));
+      setAddError(extractApiError(err, "Failed to save stock transfer."));
     } finally {
       addSubmittingRef.current = false;
       setAddSubmitting(false);
+    }
+  };
+
+  const handleCreateTransfer = (e) => {
+    e.preventDefault();
+    submitTransfer("DISPATCH");
+  };
+
+  const handleDispatchDraft = async (record) => {
+    if (dispatchingId) return;
+    setDispatchingId(record.id);
+    try {
+      await apiClient.post(`/inventory/transfers/${record.id}/dispatch`);
+      showNotice(
+        "success",
+        `Transfer ${record.refNumber} dispatched into In-Transit stock.`
+      );
+      await fetchData({ silent: true });
+    } catch (err) {
+      showNotice("danger", extractApiError(err, "Failed to dispatch draft transfer."));
+    } finally {
+      setDispatchingId(null);
     }
   };
 
@@ -352,7 +603,6 @@ const StockTransfer = () => {
     setImportFileName(file.name);
     try {
       const parsed = await parseTransferImportFile(file);
-      // Enrich with client-side warehouse/SKU existence preview checks
       const whCodes = new Set(
         warehouses.flatMap((w) => [w.code?.toLowerCase(), w.name?.toLowerCase()]).filter(Boolean)
       );
@@ -452,17 +702,19 @@ const StockTransfer = () => {
 
   const columns = [
     {
-      title: "From Warehouse",
-      dataIndex: "fromWarehouse",
-      sorter: (a, b) => a.fromWarehouse.localeCompare(b.fromWarehouse),
+      title: "From Location",
+      dataIndex: "fromLocationLabel",
+      sorter: (a, b) => a.fromLocationLabel.localeCompare(b.fromLocationLabel),
+      render: (_, record) => <span>{record.fromLocationLabel}</span>,
     },
     {
-      title: "To Warehouse",
-      dataIndex: "toWarehouse",
-      sorter: (a, b) => a.toWarehouse.localeCompare(b.toWarehouse),
+      title: "To Location",
+      dataIndex: "toLocationLabel",
+      sorter: (a, b) => a.toLocationLabel.localeCompare(b.toLocationLabel),
+      render: (_, record) => <span>{record.toLocationLabel}</span>,
     },
     {
-      title: "No Of Products",
+      title: "Products",
       dataIndex: "noOfProducts",
       sorter: (a, b) => a.noOfProducts - b.noOfProducts,
     },
@@ -478,27 +730,34 @@ const StockTransfer = () => {
       sorter: (a, b) => a.refNumber.localeCompare(b.refNumber),
     },
     {
-      title: "Date",
-      dataIndex: "date",
-      sorter: (a, b) =>
-        new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime(),
+      title: "Date & Time",
+      dataIndex: "dateTimeDisplay",
+      sorter: (a, b) => (a.sortMs || 0) - (b.sortMs || 0),
+      render: (_, record) => (
+        <div className="lh-sm">
+          <div>{record.date}</div>
+          {record.time && (
+            <div className="small text-muted">{record.time}</div>
+          )}
+          {record.dateTimeLabel && (
+            <div className="small text-muted" style={{ fontSize: "0.72rem" }}>
+              {record.dateTimeLabel}
+            </div>
+          )}
+        </div>
+      ),
     },
     {
       title: "Status",
       dataIndex: "status",
       render: (status, record) => {
         const isReversal = (record.refNumber || "").startsWith("REV-TRF-");
-        const cls =
-          status === "REVERSED" || status === "CANCELLED"
-            ? "bg-secondary"
-            : isReversal
-              ? "bg-info"
-              : status === "PENDING"
-                ? "bg-warning text-dark"
-                : "bg-success";
+        const cls = isReversal
+          ? "bg-info"
+          : TRANSFER_STATUS_BADGE[status] || "bg-success";
         return (
           <span className={`badge ${cls} fw-medium fs-10`}>
-            {isReversal ? "Reversal" : status}
+            {isReversal ? "Reversal" : String(status || "COMPLETED").replace(/_/g, " ")}
           </span>
         );
       },
@@ -508,10 +767,21 @@ const StockTransfer = () => {
       dataIndex: "action",
       key: "action",
       render: (_, record) => {
+        const isDraft = record.status === "DRAFT";
+        const isReceivable = [
+          "DISPATCHED",
+          "IN_TRANSIT",
+          "PARTIALLY_RECEIVED",
+          "RECEIVING_DISCREPANCY",
+        ].includes(record.status);
         const canReverse =
+          canDeleteOperationalRecords(currentUser) &&
           record.status !== "REVERSED" &&
           record.status !== "CANCELLED" &&
+          !isReceivable &&
+          !isDraft &&
           !(record.refNumber || "").startsWith("REV-TRF-");
+
         return (
           <div className="action-table-data">
             <div className="edit-delete-action d-flex align-items-center gap-1">
@@ -523,6 +793,27 @@ const StockTransfer = () => {
               >
                 <i className="ti ti-file-text fs-16" />
               </button>
+              {isDraft && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-outline-primary py-0 px-2"
+                  title="Dispatch Draft into In-Transit"
+                  disabled={dispatchingId === record.id}
+                  onClick={() => handleDispatchDraft(record)}
+                >
+                  {dispatchingId === record.id ? "..." : "Dispatch"}
+                </button>
+              )}
+              {isReceivable && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-outline-success py-0 px-2"
+                  title="Receive In-Transit Stock"
+                  onClick={() => navigate(`/stock-receiving?transferId=${record.id}`)}
+                >
+                  Receive
+                </button>
+              )}
               <button
                 type="button"
                 className={`btn btn-link p-2 border-0 bg-transparent ${
@@ -533,7 +824,9 @@ const StockTransfer = () => {
                     ? record.status === "PENDING"
                       ? "Cancel Pending Transfer"
                       : "Reverse Completed Transfer"
-                    : "Already reversed or cancelled"
+                    : isReceivable
+                      ? "Receive or resolve in-transit shipment in Stock Receiving"
+                      : "Not reversible in current status"
                 }
                 disabled={!canReverse}
                 onClick={() => {
@@ -561,7 +854,7 @@ const StockTransfer = () => {
             <div className="add-item d-flex">
               <div className="page-title">
                 <h4 className="fw-bold">Stock Transfer</h4>
-                <h6>Transfer real inventory safely between company warehouses</h6>
+                <h6>Transfer real inventory safely between warehouses and stores</h6>
               </div>
             </div>
             <ul className="table-top-head">
@@ -615,7 +908,7 @@ const StockTransfer = () => {
                   <input
                     type="text"
                     className="form-control form-control-sm pe-4"
-                    placeholder="Search ref #, warehouse, SKU, or product..."
+                    placeholder="Search ref #, location, article code, SKU..."
                     value={searchTerm}
                     onChange={(e) => setSearchTerm(e.target.value)}
                     aria-label="Search stock transfers"
@@ -641,31 +934,57 @@ const StockTransfer = () => {
                 )}
                 <select
                   className="form-select form-select-sm"
-                  style={{ width: "auto", minWidth: 150 }}
+                  style={{ width: "auto", minWidth: 165 }}
                   value={fromFilter}
                   onChange={(e) => setFromFilter(e.target.value)}
-                  aria-label="Filter by From Warehouse"
+                  aria-label="Filter by From Location"
                 >
-                  <option value="ALL">From Warehouse: All</option>
-                  {warehouses.map((w) => (
-                    <option key={w.id} value={w.id}>
-                      {w.name}
-                    </option>
-                  ))}
+                  <option value="ALL">From Location: All</option>
+                  {independentActiveWarehouses.length > 0 && (
+                    <optgroup label="Warehouses">
+                      {independentActiveWarehouses.map((w) => (
+                        <option key={`wh-${w.id}`} value={`WH:${w.id}`}>
+                          {w.name} (Warehouse)
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  {stores.length > 0 && (
+                    <optgroup label="Stores">
+                      {stores.map((s) => (
+                        <option key={`st-${s.id}`} value={`ST:${s.id}`}>
+                          {s.name} (Store)
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
                 </select>
                 <select
                   className="form-select form-select-sm"
-                  style={{ width: "auto", minWidth: 150 }}
+                  style={{ width: "auto", minWidth: 165 }}
                   value={toFilter}
                   onChange={(e) => setToFilter(e.target.value)}
-                  aria-label="Filter by To Warehouse"
+                  aria-label="Filter by To Location"
                 >
-                  <option value="ALL">To Warehouse: All</option>
-                  {warehouses.map((w) => (
-                    <option key={w.id} value={w.id}>
-                      {w.name}
-                    </option>
-                  ))}
+                  <option value="ALL">To Location: All</option>
+                  {independentActiveWarehouses.length > 0 && (
+                    <optgroup label="Warehouses">
+                      {independentActiveWarehouses.map((w) => (
+                        <option key={`wh-${w.id}`} value={`WH:${w.id}`}>
+                          {w.name} (Warehouse)
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  {stores.length > 0 && (
+                    <optgroup label="Stores">
+                      {stores.map((s) => (
+                        <option key={`st-${s.id}`} value={`ST:${s.id}`}>
+                          {s.name} (Store)
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
                 </select>
                 <select
                   className="form-select form-select-sm"
@@ -704,7 +1023,12 @@ const StockTransfer = () => {
                   </div>
                 )}
                 {!loading && !error && (
-                  <Table columns={columns} dataSource={filteredData} hideSearch />
+                  <Table
+                    props={`${fromFilter}|${toFilter}|${dateFilter}|${searchTerm.trim()}`}
+                    columns={columns}
+                    dataSource={filteredData}
+                    hideSearch
+                  />
                 )}
               </div>
             </div>
@@ -722,7 +1046,7 @@ const StockTransfer = () => {
           aria-modal="true"
           style={{ backgroundColor: "rgba(9, 13, 26, 0.55)", zIndex: 1060 }}
         >
-          <div className="modal-dialog modal-dialog-centered modal-lg">
+          <div className="modal-dialog modal-dialog-centered modal-lg modal-dialog-scrollable">
             <div className="modal-content">
               <div className="modal-header">
                 <div className="page-title">
@@ -733,94 +1057,355 @@ const StockTransfer = () => {
                   className="close bg-danger text-white fs-16 btn-close"
                   aria-label="Close"
                   disabled={addSubmitting}
-                  onClick={() => setAddModalOpen(false)}
+                  onClick={handleCloseAddModal}
                 >
                   <span aria-hidden="true">×</span>
                 </button>
               </div>
               <form onSubmit={handleCreateTransfer}>
-                <div className="modal-body">
+                <div className="modal-body" style={{ maxHeight: "72dvh", overflowY: "auto" }}>
                   {addError && <div className="alert alert-danger py-2">{addError}</div>}
-                  {warehouses.length < 2 && (
+
+                  {activeWarehouses.length < 2 && (
                     <div className="alert alert-warning small">
-                      At least <strong>two warehouses</strong> are required to perform a stock
-                      transfer. Please create a second warehouse first.
+                      At least <strong>two distinct active inventory locations</strong> are
+                      required to perform a stock transfer. Please ensure at least two active
+                      warehouses are configured.
                     </div>
                   )}
+
+                  {/* Source & Destination Dynamic Location Selection */}
                   <div className="row g-3 mb-3">
+                    {/* Source Column */}
                     <div className="col-md-6">
-                      <label className="form-label">
-                        From Warehouse <span className="text-danger">*</span>
-                      </label>
-                      <select
-                        className="form-select"
-                        value={fromWarehouseId}
-                        onChange={(e) => {
-                          setFromWarehouseId(e.target.value);
-                          setTransferLines([]);
-                        }}
-                        required
-                      >
-                        <option value="">Select Source Warehouse</option>
-                        {warehouses.map((w) => (
-                          <option key={w.id} value={w.id}>
-                            {w.name} ({w.code})
-                          </option>
-                        ))}
-                      </select>
+                      <div className="border rounded p-3 h-100 bg-light-subtle">
+                        <div className="mb-2">
+                          <label className="form-label fw-semibold small mb-1">
+                            From Location Type <span className="text-danger">*</span>
+                          </label>
+                          <select
+                            className="form-select form-select-sm"
+                            aria-label="From Location Type"
+                            value={fromLocationType}
+                            onChange={(e) => {
+                              const nextType = e.target.value;
+                              setFromLocationType(nextType);
+                              setFromWarehouseId("");
+                              setFromStoreId("");
+                              resetSourceDependentLines();
+                            }}
+                          >
+                            <option value="WAREHOUSE">Warehouse</option>
+                            <option value="STORE">Store</option>
+                          </select>
+                        </div>
+
+                        {fromLocationType === "WAREHOUSE" ? (
+                          <div>
+                            <label className="form-label small mb-1">
+                              From Warehouse <span className="text-danger">*</span>
+                            </label>
+                            <select
+                              className="form-select form-select-sm"
+                              aria-label="From Warehouse"
+                              value={fromWarehouseId}
+                              onChange={(e) => {
+                                setFromWarehouseId(e.target.value);
+                                resetSourceDependentLines();
+                              }}
+                              required
+                            >
+                              <option value="">Select Source Warehouse</option>
+                              {eligibleIndependentSourceWarehouses.map((w) => (
+                                <option key={w.id} value={w.id}>
+                                  {w.name} ({w.code})
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        ) : (
+                          <div>
+                            <label className="form-label small mb-1">
+                              From Store <span className="text-danger">*</span>
+                            </label>
+                            <select
+                              className="form-select form-select-sm"
+                              aria-label="From Store"
+                              value={fromStoreId}
+                              onChange={(e) => {
+                                setFromStoreId(e.target.value);
+                                setFromWarehouseId("");
+                                resetSourceDependentLines();
+                              }}
+                              required
+                            >
+                              <option value="">Select Source Store</option>
+                              {eligibleSourceStores.map((s) => (
+                                <option key={s.id} value={s.id}>
+                                  {s.name} ({s.code})
+                                </option>
+                              ))}
+                            </select>
+
+                            {fromResolved.status === "RESOLVED" && fromResolved.warehouse && (
+                              <div className="small text-muted mt-1">
+                                Inventory warehouse:{" "}
+                                <strong>
+                                  {fromResolved.warehouse.name} ({fromResolved.warehouse.code})
+                                </strong>
+                              </div>
+                            )}
+
+                            {fromResolved.linkedWarehouses.length > 1 && (
+                              <div className="mt-2">
+                                <label className="form-label small mb-1">
+                                  Source Warehouse (for Store) <span className="text-danger">*</span>
+                                </label>
+                                <select
+                                  className="form-select form-select-sm"
+                                  aria-label="Source Store Warehouse"
+                                  value={fromWarehouseId}
+                                  onChange={(e) => {
+                                    setFromWarehouseId(e.target.value);
+                                    resetSourceDependentLines();
+                                  }}
+                                  required
+                                >
+                                  <option value="">Select Store Warehouse</option>
+                                  {fromResolved.linkedWarehouses.map((w) => (
+                                    <option key={w.id} value={w.id}>
+                                      {w.name} ({w.code})
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                            )}
+
+                            {fromResolved.status === "NO_LINKED_WAREHOUSE" && (
+                              <div className="alert alert-warning py-1 px-2 small mt-2 mb-0">
+                                <div>{fromResolved.error}</div>
+                                {fromStoreId && !isInventoryUser(currentUser) ? (
+                                  <button
+                                    type="button"
+                                    className="btn btn-sm btn-outline-dark mt-1 py-0 px-2"
+                                    disabled={configuringStoreId === fromStoreId}
+                                    onClick={() => handleConfigureStoreInventory(fromStoreId)}
+                                  >
+                                    {configuringStoreId === fromStoreId
+                                      ? "Configuring..."
+                                      : "Configure Store Inventory"}
+                                  </button>
+                                ) : fromStoreId ? (
+                                  <div className="mt-1 text-muted">
+                                    Please ask an authorized administrator to configure this store&apos;s inventory location.
+                                  </div>
+                                ) : null}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
                     </div>
+
+                    {/* Destination Column */}
                     <div className="col-md-6">
-                      <label className="form-label">
-                        To Warehouse <span className="text-danger">*</span>
-                      </label>
-                      <select
-                        className="form-select"
-                        value={toWarehouseId}
-                        onChange={(e) => setToWarehouseId(e.target.value)}
-                        required
-                      >
-                        <option value="">Select Destination Warehouse</option>
-                        {warehouses
-                          .filter((w) => w.id !== fromWarehouseId)
-                          .map((w) => (
-                            <option key={w.id} value={w.id}>
-                              {w.name} ({w.code})
-                            </option>
-                          ))}
-                      </select>
+                      <div className="border rounded p-3 h-100 bg-light-subtle">
+                        <div className="mb-2">
+                          <label className="form-label fw-semibold small mb-1">
+                            To Location Type <span className="text-danger">*</span>
+                          </label>
+                          <select
+                            className="form-select form-select-sm"
+                            aria-label="To Location Type"
+                            value={toLocationType}
+                            onChange={(e) => {
+                              const nextType = e.target.value;
+                              setToLocationType(nextType);
+                              setToWarehouseId("");
+                              setToStoreId("");
+                              setAddError("");
+                            }}
+                          >
+                            <option value="WAREHOUSE">Warehouse</option>
+                            <option value="STORE">Store</option>
+                          </select>
+                        </div>
+
+                        {toLocationType === "WAREHOUSE" ? (
+                          <div>
+                            <label className="form-label small mb-1">
+                              To Warehouse <span className="text-danger">*</span>
+                            </label>
+                            <select
+                              className="form-select form-select-sm"
+                              aria-label="To Warehouse"
+                              value={toWarehouseId}
+                              onChange={(e) => {
+                                setToWarehouseId(e.target.value);
+                                setAddError("");
+                              }}
+                              required
+                            >
+                              <option value="">Select Destination Warehouse</option>
+                              {independentActiveWarehouses.map((w) => (
+                                <option key={w.id} value={w.id}>
+                                  {w.name} ({w.code})
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        ) : (
+                          <div>
+                            <label className="form-label small mb-1">
+                              To Store <span className="text-danger">*</span>
+                            </label>
+                            <select
+                              className="form-select form-select-sm"
+                              aria-label="To Store"
+                              value={toStoreId}
+                              onChange={(e) => {
+                                setToStoreId(e.target.value);
+                                setToWarehouseId("");
+                                setAddError("");
+                              }}
+                              required
+                            >
+                              <option value="">Select Destination Store</option>
+                              {activeStores.map((s) => (
+                                <option key={s.id} value={s.id}>
+                                  {s.name} ({s.code})
+                                </option>
+                              ))}
+                            </select>
+
+                            {toResolved.status === "RESOLVED" && toResolved.warehouse && (
+                              <div className="small text-muted mt-1">
+                                Inventory warehouse:{" "}
+                                <strong>
+                                  {toResolved.warehouse.name} ({toResolved.warehouse.code})
+                                </strong>
+                              </div>
+                            )}
+
+                            {toResolved.linkedWarehouses.length > 1 && (
+                              <div className="mt-2">
+                                <label className="form-label small mb-1">
+                                  Destination Warehouse (for Store){" "}
+                                  <span className="text-danger">*</span>
+                                </label>
+                                <select
+                                  className="form-select form-select-sm"
+                                  aria-label="Destination Store Warehouse"
+                                  value={toWarehouseId}
+                                  onChange={(e) => {
+                                    setToWarehouseId(e.target.value);
+                                    setAddError("");
+                                  }}
+                                  required
+                                >
+                                  <option value="">Select Store Warehouse</option>
+                                  {toResolved.linkedWarehouses.map((w) => (
+                                    <option key={w.id} value={w.id}>
+                                      {w.name} ({w.code})
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                            )}
+
+                            {toResolved.status === "NO_LINKED_WAREHOUSE" && (
+                              <div className="alert alert-warning py-1 px-2 small mt-2 mb-0">
+                                <div>{toResolved.error}</div>
+                                {toStoreId && !isInventoryUser(currentUser) ? (
+                                  <button
+                                    type="button"
+                                    className="btn btn-sm btn-outline-dark mt-1 py-0 px-2"
+                                    disabled={configuringStoreId === toStoreId}
+                                    onClick={() => handleConfigureStoreInventory(toStoreId)}
+                                  >
+                                    {configuringStoreId === toStoreId
+                                      ? "Configuring..."
+                                      : "Configure Store Inventory"}
+                                  </button>
+                                ) : toStoreId ? (
+                                  <div className="mt-1 text-muted">
+                                    Please ask an authorized administrator to configure this store&apos;s inventory location.
+                                  </div>
+                                ) : null}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
                     </div>
                   </div>
 
-                  {/* Product & Variant Line Picker */}
+                  {fromResolved.warehouseId &&
+                    toResolved.warehouseId &&
+                    fromResolved.warehouseId === toResolved.warehouseId && (
+                      <div className="alert alert-danger py-2 small mb-3">
+                        Source and destination resolve to the same underlying inventory
+                        warehouse. Please select two distinct locations.
+                      </div>
+                    )}
+
+                  {/* Product Picker (Available Sellable Stock Only, No Variants Column) */}
                   <div className="border rounded p-3 mb-3 bg-light">
+                    <div className="d-flex justify-content-between align-items-center mb-2 flex-wrap gap-2">
+                      <span className="fw-semibold small">Add Transfer Products</span>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-outline-secondary"
+                        disabled={!resolvedSourceWarehouseId || transferableProducts.length === 0}
+                        onClick={() => setBulkOpen((prev) => !prev)}
+                      >
+                        <i className="ti ti-list-check me-1" />
+                        {bulkOpen ? "Hide Bulk Add" : "Bulk Add Products"}
+                      </button>
+                    </div>
+
                     <div className="row g-2 align-items-end">
                       <div className="col-md-4">
-                        <label className="form-label small mb-1">Filter Product (SKU / Name)</label>
+                        <label className="form-label small mb-1">
+                          Search (Name / SKU / Article / Barcode)
+                        </label>
                         <input
                           type="text"
                           className="form-control form-control-sm"
-                          placeholder="Type to filter..."
+                          placeholder="Search product, SKU, article code..."
                           value={productQuery}
                           onChange={(e) => setProductQuery(e.target.value)}
+                          disabled={!resolvedSourceWarehouseId}
                         />
                       </div>
                       <div className="col-md-4">
                         <label className="form-label small mb-1">Product</label>
                         <select
                           className="form-select form-select-sm"
+                          aria-label="Select product to transfer"
                           value={selectedProdId}
-                          onChange={(e) => {
-                            const next = products.find((p) => p.id === e.target.value);
-                            setSelectedProdId(e.target.value);
-                            setSelectedVarId(next?.variants?.[0]?.id || "");
-                          }}
+                          onChange={(e) => setSelectedProdId(e.target.value)}
+                          disabled={!resolvedSourceWarehouseId}
                         >
-                          <option value="">Select Product</option>
-                          {matchingProducts.map((p) => (
-                            <option key={p.id} value={p.id}>
-                              {p.name} ({p.sku}) — Avail: {getProductSourceStock(p, fromWarehouseId)}
-                            </option>
-                          ))}
+                          <option value="">
+                            {!resolvedSourceWarehouseId
+                              ? "Select source location first"
+                              : transferableProducts.length === 0
+                                ? "No available stock at source"
+                                : "Select Product"}
+                          </option>
+                          {transferableProducts.map((p) => {
+                            const avail = getAvailableSellableStockAtWarehouse(
+                              p,
+                              resolvedSourceWarehouseId
+                            );
+                            return (
+                              <option key={p.id} value={p.id}>
+                                {p.name} ({p.articleCode || p.sku}) — Avail: {avail}{" "}
+                                {p.unit || "Pcs"}
+                              </option>
+                            );
+                          })}
                         </select>
                       </div>
                       <div className="col-md-2">
@@ -829,9 +1414,11 @@ const StockTransfer = () => {
                           type="number"
                           min="1"
                           step="1"
+                          max={activeSourceStock || undefined}
                           className="form-control form-control-sm"
                           value={lineQty}
                           onChange={(e) => setLineQty(e.target.value)}
+                          disabled={!resolvedSourceWarehouseId}
                         />
                       </div>
                       <div className="col-md-2">
@@ -839,66 +1426,142 @@ const StockTransfer = () => {
                           type="button"
                           className="btn btn-sm btn-primary w-100"
                           onClick={handleAddLine}
-                          disabled={warehouses.length < 2}
+                          disabled={!resolvedSourceWarehouseId || !activeProduct}
                         >
                           Add Line
                         </button>
                       </div>
                     </div>
-                    {activeProduct?.variants?.length > 0 && (
-                      <div className="mt-2">
-                        <label className="form-label small mb-1">Variant (Color / Size)</label>
-                        <select
-                          className="form-select form-select-sm"
-                          value={selectedVarId}
-                          onChange={(e) => setSelectedVarId(e.target.value)}
-                        >
-                          {activeProduct.variants.map((v) => (
-                            <option key={v.id} value={v.id}>
-                              {v.color} / {v.size} ({v.sku})
-                            </option>
-                          ))}
-                        </select>
+
+                    {activeProduct && resolvedSourceWarehouseId && (
+                      <div className="small text-muted mt-2">
+                        Available sellable stock (excluding reserved, damaged &amp; in-transit):{" "}
+                        <strong>{activeSourceStock}</strong> {activeProduct.unit || "Pcs"}
+                        {activeProduct.articleCode ? ` • Article: ${activeProduct.articleCode}` : ""}
+                        {activeProduct.sku ? ` • SKU: ${activeProduct.sku}` : ""}
                       </div>
                     )}
-                    {activeProduct && fromWarehouseId && (
-                      <div className="small text-muted mt-2">
-                        Available in selected source warehouse:{" "}
-                        <strong>{activeSourceStock}</strong> {activeProduct.unit || "Pcs"}
+
+                    {/* Bulk Add Products Panel */}
+                    {bulkOpen && resolvedSourceWarehouseId && (
+                      <div className="mt-3 pt-2 border-top">
+                        <div
+                          className="table-responsive bg-white border rounded"
+                          style={{ maxHeight: 190 }}
+                        >
+                          <table className="table table-sm mb-0 align-middle small">
+                            <thead className="table-light">
+                              <tr>
+                                <th style={{ width: 32 }} />
+                                <th>Product</th>
+                                <th>Article Code</th>
+                                <th className="text-end">Available</th>
+                                <th style={{ width: 90 }}>Qty</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {transferableProducts.map((p) => {
+                                const avail = getAvailableSellableStockAtWarehouse(
+                                  p,
+                                  resolvedSourceWarehouseId
+                                );
+                                const alreadyAdded = transferLines.some(
+                                  (l) => l.productId === p.id
+                                );
+                                const checked = Object.prototype.hasOwnProperty.call(
+                                  bulkSelection,
+                                  p.id
+                                );
+                                return (
+                                  <tr key={p.id} className={alreadyAdded ? "table-light text-muted" : ""}>
+                                    <td>
+                                      <input
+                                        type="checkbox"
+                                        className="form-check-input"
+                                        disabled={alreadyAdded}
+                                        checked={checked}
+                                        onChange={(e) =>
+                                          handleToggleBulkProduct(p, e.target.checked)
+                                        }
+                                      />
+                                    </td>
+                                    <td>
+                                      {p.name}{" "}
+                                      <span className="text-muted">({p.sku || "—"})</span>
+                                    </td>
+                                    <td>{p.articleCode || "—"}</td>
+                                    <td className="text-end fw-semibold">
+                                      {avail} {p.unit || "Pcs"}
+                                    </td>
+                                    <td>
+                                      <input
+                                        type="number"
+                                        min="1"
+                                        max={avail}
+                                        step="1"
+                                        className="form-control form-control-sm"
+                                        disabled={!checked || alreadyAdded}
+                                        value={checked ? bulkSelection[p.id] : ""}
+                                        onChange={(e) =>
+                                          handleBulkQtyChange(p.id, e.target.value)
+                                        }
+                                      />
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                        <div className="d-flex justify-content-end mt-2">
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-primary"
+                            onClick={handleApplyBulkAdd}
+                            disabled={Object.keys(bulkSelection).length === 0}
+                          >
+                            Add Selected Products ({Object.keys(bulkSelection).length})
+                          </button>
+                        </div>
                       </div>
                     )}
                   </div>
 
-                  {/* Transfer Lines Table */}
+                  {/* Transfer Lines Table — Product | Article Code | Qty | Action */}
                   <div className="table-responsive mb-3">
                     <table className="table table-sm table-bordered mb-0">
                       <thead>
                         <tr>
                           <th>Product</th>
-                          <th>Variant</th>
+                          <th>Article Code</th>
                           <th className="text-end">Qty</th>
-                          <th style={{ width: 60 }} />
+                          <th className="text-center" style={{ width: 70 }}>
+                            Action
+                          </th>
                         </tr>
                       </thead>
                       <tbody>
                         {transferLines.length === 0 ? (
                           <tr>
                             <td colSpan={4} className="text-center text-muted py-3">
-                              No items added yet. Select a product and click &ldquo;Add Line&rdquo;.
+                              No items added yet. Select a product and click &ldquo;Add Line&rdquo;
+                              or use &ldquo;Bulk Add Products&rdquo;.
                             </td>
                           </tr>
                         ) : (
                           transferLines.map((l) => (
                             <tr key={l.key}>
                               <td>
-                                {l.productName} <span className="text-muted small">({l.productSku})</span>
+                                {l.productName}{" "}
+                                <span className="text-muted small">({l.productSku})</span>
                               </td>
-                              <td>{l.variantLabel}</td>
+                              <td>{l.articleCode}</td>
                               <td className="text-end fw-semibold">{l.quantity}</td>
                               <td className="text-center">
                                 <button
                                   type="button"
                                   className="btn btn-link btn-sm text-danger p-0"
+                                  title="Remove item"
                                   onClick={() => handleRemoveLine(l.key)}
                                 >
                                   <i className="ti ti-trash" />
@@ -913,7 +1576,7 @@ const StockTransfer = () => {
 
                   <div className="row g-3">
                     <div className="col-md-4">
-                      <label className="form-label">Shipping Charge (PKR)</label>
+                      <label className="form-label">Shipping Charge (Rs)</label>
                       <input
                         type="number"
                         min="0"
@@ -940,16 +1603,36 @@ const StockTransfer = () => {
                     type="button"
                     className="btn btn-secondary"
                     disabled={addSubmitting}
-                    onClick={() => setAddModalOpen(false)}
+                    onClick={handleCloseAddModal}
                   >
                     Cancel
                   </button>
                   <button
+                    type="button"
+                    className="btn btn-outline-primary"
+                    disabled={
+                      addSubmitting ||
+                      !endpointValidation.valid ||
+                      transferLines.length === 0
+                    }
+                    onClick={() => submitTransfer("DRAFT")}
+                  >
+                    {addSubmitting && addSubmitMode === "DRAFT"
+                      ? "Saving Draft..."
+                      : "Save as Draft"}
+                  </button>
+                  <button
                     type="submit"
                     className="btn btn-primary"
-                    disabled={addSubmitting || warehouses.length < 2 || transferLines.length === 0}
+                    disabled={
+                      addSubmitting ||
+                      !endpointValidation.valid ||
+                      transferLines.length === 0
+                    }
                   >
-                    {addSubmitting ? "Transferring..." : "Confirm Transfer"}
+                    {addSubmitting && addSubmitMode === "DISPATCH"
+                      ? "Dispatching..."
+                      : "Confirm Transfer"}
                   </button>
                 </div>
               </form>
@@ -1113,16 +1796,16 @@ const StockTransfer = () => {
               <div className="modal-body">
                 <div className="row g-2 mb-3 small">
                   <div className="col-md-4">
-                    <strong>From:</strong> {viewTarget.fromWarehouse}
+                    <strong>From:</strong> {viewTarget.fromLocationLabel}
                   </div>
                   <div className="col-md-4">
-                    <strong>To:</strong> {viewTarget.toWarehouse}
+                    <strong>To:</strong> {viewTarget.toLocationLabel}
                   </div>
                   <div className="col-md-4">
-                    <strong>Date:</strong> {viewTarget.date}
+                    <strong>Date &amp; Time:</strong> {viewTarget.dateTimeDisplay}
                   </div>
                   <div className="col-md-4">
-                    <strong>Status:</strong> {viewTarget.status}
+                    <strong>Status:</strong> {String(viewTarget.status || "").replace(/_/g, " ")}
                   </div>
                   <div className="col-md-4">
                     <strong>Created By:</strong> {viewTarget.createdByName}
@@ -1141,7 +1824,8 @@ const StockTransfer = () => {
                     <thead>
                       <tr>
                         <th>Product</th>
-                        <th>SKU / Variant</th>
+                        <th>Article Code</th>
+                        <th>SKU</th>
                         <th className="text-end">Qty</th>
                       </tr>
                     </thead>
@@ -1149,11 +1833,8 @@ const StockTransfer = () => {
                       {(viewTarget.items || []).map((item, idx) => (
                         <tr key={item.id || idx}>
                           <td>{item.productName}</td>
-                          <td>
-                            {[item.variantSku || item.productSku, item.color, item.size]
-                              .filter(Boolean)
-                              .join(" • ") || "—"}
-                          </td>
+                          <td>{item.productArticleCode || "—"}</td>
+                          <td>{item.productSku || "—"}</td>
                           <td className="text-end fw-semibold">{item.quantity}</td>
                         </tr>
                       ))}
@@ -1217,7 +1898,7 @@ const StockTransfer = () => {
                     <strong>{reverseTarget.refNumber}</strong> will not be permanently deleted.{" "}
                     {reverseTarget.status === "PENDING"
                       ? "It will be marked CANCELLED without moving stock."
-                      : `Reversing it will move ${reverseTarget.totalQuantity} Pcs back from ${reverseTarget.toWarehouse} to ${reverseTarget.fromWarehouse} in a single transaction if destination stock is available.`}
+                      : `Reversing it will move ${reverseTarget.totalQuantity} Pcs back from ${reverseTarget.toLocationLabel} to ${reverseTarget.fromLocationLabel} in a single transaction if destination stock is available.`}
                   </div>
                   <div className="mb-0">
                     <label className="form-label">

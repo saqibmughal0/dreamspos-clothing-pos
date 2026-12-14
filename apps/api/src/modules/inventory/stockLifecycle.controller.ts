@@ -9,7 +9,8 @@ export class StockLifecycleController {
       const data = await stockLifecycleService.createDraftTransfer(
         req.user!.companyId,
         req.body,
-        req.user!.id
+        req.user!.id,
+        { id: req.user!.id, role: req.user!.role, storeId: req.user!.storeId }
       );
       res.status(201).json({ success: true, data });
     } catch (err) {
@@ -22,7 +23,8 @@ export class StockLifecycleController {
       const data = await stockLifecycleService.createAndDispatchTransfer(
         req.user!.companyId,
         req.body,
-        req.user!.id
+        req.user!.id,
+        { id: req.user!.id, role: req.user!.role, storeId: req.user!.storeId }
       );
       res.status(201).json({ success: true, data });
     } catch (err) {
@@ -35,7 +37,8 @@ export class StockLifecycleController {
       const data = await stockLifecycleService.dispatchTransfer(
         req.user!.companyId,
         String(req.params.id),
-        req.user!.id
+        req.user!.id,
+        { id: req.user!.id, role: req.user!.role, storeId: req.user!.storeId }
       );
       res.status(200).json({ success: true, data });
     } catch (err) {
@@ -49,7 +52,8 @@ export class StockLifecycleController {
         req.user!.companyId,
         String(req.params.id),
         req.body,
-        req.user!.id
+        req.user!.id,
+        { id: req.user!.id, role: req.user!.role, storeId: req.user!.storeId }
       );
       res.status(201).json({ success: true, data });
     } catch (err) {
@@ -73,14 +77,20 @@ export class StockLifecycleController {
 
   async listReceiving(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
-      const { status, fromWarehouseId, toWarehouseId, search, onlyInTransit } = req.query;
-      const data = await stockLifecycleService.listReceivingTransfers(req.user!.companyId, {
-        status: status as string | undefined,
-        fromWarehouseId: fromWarehouseId as string | undefined,
-        toWarehouseId: toWarehouseId as string | undefined,
-        search: search as string | undefined,
-        onlyInTransit: onlyInTransit === "true",
-      });
+      const { status, fromWarehouseId, toWarehouseId, fromStoreId, toStoreId, search, onlyInTransit } = req.query;
+      const data = await stockLifecycleService.listReceivingTransfers(
+        req.user!.companyId,
+        {
+          status: status as string | undefined,
+          fromWarehouseId: fromWarehouseId as string | undefined,
+          toWarehouseId: toWarehouseId as string | undefined,
+          fromStoreId: fromStoreId as string | undefined,
+          toStoreId: toStoreId as string | undefined,
+          search: search as string | undefined,
+          onlyInTransit: onlyInTransit === "true",
+        },
+        { id: req.user!.id, role: req.user!.role, storeId: req.user!.storeId }
+      );
       res.status(200).json({ success: true, data });
     } catch (err) {
       next(err);

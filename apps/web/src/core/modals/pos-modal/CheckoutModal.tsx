@@ -2,6 +2,15 @@ import React, { useState, useEffect, useRef } from "react";
 import { usePosStore } from "../../posStore";
 import { apiClient } from "../../apiClient";
 import { formatCurrency } from "../../utils/businessSettings";
+import {
+  computeSplitFromCard,
+  computeSplitFromCash,
+  createInitialSplitState,
+  recalculateSplitForPayable,
+  roundMoney,
+  SplitField,
+  validateSplitAllocation,
+} from "./splitPaymentHelpers";
 
 const LEGACY_WALKIN_IDS = new Set(["cust-walkin", "walk-in", "walkin"]);
 
@@ -93,8 +102,10 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     "CASH" | "CARD" | "BANK_TRANSFER" | "JAZZCASH" | "EASYPAISA" | "CHEQUE" | "SPLIT" | "CREDIT"
   >("CASH");
   const [tenderAmount, setTenderAmount] = useState<number>(grandTotal);
-  const [splitCash, setSplitCash] = useState<number>(grandTotal / 2);
-  const [splitCard, setSplitCard] = useState<number>(grandTotal / 2);
+  const initialSplit = createInitialSplitState(grandTotal);
+  const [splitCashInput, setSplitCashInput] = useState<string>(initialSplit.cashInput);
+  const [splitCardInput, setSplitCardInput] = useState<string>(initialSplit.cardInput);
+  const [lastEditedSplitField, setLastEditedSplitField] = useState<SplitField>("CASH");
   const [referenceNumber, setReferenceNumber] = useState<string>("");
   const [useAdvanceAmount, setUseAdvanceAmount] = useState<number>(0);
   const [dueDate, setDueDate] = useState<string>("");
@@ -112,8 +123,10 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     setError("");
     setPaymentMode("CASH");
     setTenderAmount(grandTotal);
-    setSplitCash(Math.round((grandTotal / 2) * 100) / 100);
-    setSplitCard(Math.round((grandTotal - Math.round((grandTotal / 2) * 100) / 100) * 100) / 100);
+    const resetSplit = createInitialSplitState(grandTotal);
+    setSplitCashInput(resetSplit.cashInput);
+    setSplitCardInput(resetSplit.cardInput);
+    setLastEditedSplitField("CASH");
     setReferenceNumber("");
     setUseAdvanceAmount(0);
     setAllowCreditOverride(false);
@@ -160,14 +173,39 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   const clampedAdvance = isRegisteredCustomer
     ? Math.min(Math.max(0, Number(useAdvanceAmount) || 0), availableAdvance, grandTotal)
     : 0;
-  const remainingAfterAdvance = Math.max(0, Math.round((grandTotal - clampedAdvance) * 100) / 100);
+  const remainingAfterAdvance = Math.max(0, roundMoney(grandTotal - clampedAdvance));
+
+  const splitValidation = validateSplitAllocation({
+    payable: remainingAfterAdvance,
+    cashInput: splitCashInput,
+    cardInput: splitCardInput,
+    currencySymbol,
+  });
+  const splitCash = splitValidation.cashValue;
+  const splitCard = splitValidation.cardValue;
 
   const effectiveTender =
     paymentMode === "CREDIT"
       ? 0
       : paymentMode === "SPLIT"
-        ? Math.max(0, Number(splitCash) || 0) + Math.max(0, Number(splitCard) || 0)
+        ? roundMoney(Math.max(0, splitCash) + Math.max(0, splitCard))
         : Math.max(0, Number(tenderAmount) || 0);
+
+  const isSplitInvalid = paymentMode === "SPLIT" && !splitValidation.valid;
+
+  const handleSplitCashChange = (raw: string) => {
+    const next = computeSplitFromCash(remainingAfterAdvance, raw);
+    setSplitCashInput(next.cashInput);
+    setSplitCardInput(next.cardInput);
+    setLastEditedSplitField("CASH");
+  };
+
+  const handleSplitCardChange = (raw: string) => {
+    const next = computeSplitFromCard(remainingAfterAdvance, raw);
+    setSplitCashInput(next.cashInput);
+    setSplitCardInput(next.cardInput);
+    setLastEditedSplitField("CARD");
+  };
 
   const appliedPayment = Math.min(effectiveTender, remainingAfterAdvance);
   const newInvoiceDue = Math.max(0, Math.round((remainingAfterAdvance - appliedPayment) * 100) / 100);
@@ -199,8 +237,8 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     if (paymentMode === "CREDIT") {
       payments = [];
     } else if (paymentMode === "SPLIT") {
-      if (splitCash < 0 || splitCard < 0) {
-        setError("Split payment amounts cannot be negative.");
+      if (!splitValidation.valid) {
+        setError(splitValidation.error);
         return;
       }
       payments = [
@@ -396,8 +434,10 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                       if (m.key === "CREDIT") {
                         setTenderAmount(0);
                       } else if (m.key === "SPLIT") {
-                        setSplitCash(Math.round((remainingAfterAdvance / 2) * 100) / 100);
-                        setSplitCard(Math.round((remainingAfterAdvance - Math.round((remainingAfterAdvance / 2) * 100) / 100) * 100) / 100);
+                        const nextSplit = createInitialSplitState(remainingAfterAdvance);
+                        setSplitCashInput(nextSplit.cashInput);
+                        setSplitCardInput(nextSplit.cardInput);
+                        setLastEditedSplitField("CASH");
                       } else {
                         setTenderAmount(remainingAfterAdvance);
                       }
@@ -427,8 +467,18 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                     onChange={(e) => {
                       const val = Math.max(0, Math.min(parseFloat(e.target.value) || 0, availableAdvance, grandTotal));
                       setUseAdvanceAmount(val);
-                      if (paymentMode !== "CREDIT") {
-                        setTenderAmount(Math.max(0, Math.round((grandTotal - val) * 100) / 100));
+                      const nextRemaining = Math.max(0, roundMoney(grandTotal - val));
+                      if (paymentMode === "SPLIT") {
+                        const nextSplit = recalculateSplitForPayable(
+                          nextRemaining,
+                          lastEditedSplitField,
+                          splitCashInput,
+                          splitCardInput
+                        );
+                        setSplitCashInput(nextSplit.cashInput);
+                        setSplitCardInput(nextSplit.cardInput);
+                      } else if (paymentMode !== "CREDIT") {
+                        setTenderAmount(nextRemaining);
                       }
                     }}
                   />
@@ -438,8 +488,18 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                     onClick={() => {
                       const maxUse = Math.min(availableAdvance, grandTotal);
                       setUseAdvanceAmount(maxUse);
-                      if (paymentMode !== "CREDIT") {
-                        setTenderAmount(Math.max(0, Math.round((grandTotal - maxUse) * 100) / 100));
+                      const nextRemaining = Math.max(0, roundMoney(grandTotal - maxUse));
+                      if (paymentMode === "SPLIT") {
+                        const nextSplit = recalculateSplitForPayable(
+                          nextRemaining,
+                          lastEditedSplitField,
+                          splitCashInput,
+                          splitCardInput
+                        );
+                        setSplitCashInput(nextSplit.cashInput);
+                        setSplitCardInput(nextSplit.cardInput);
+                      } else if (paymentMode !== "CREDIT") {
+                        setTenderAmount(nextRemaining);
                       }
                     }}
                   >
@@ -519,9 +579,11 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                       type="number"
                       step="0.01"
                       min="0"
-                      className="form-control"
-                      value={splitCash}
-                      onChange={(e) => setSplitCash(parseFloat(e.target.value) || 0)}
+                      max={remainingAfterAdvance}
+                      className={`form-control ${isSplitInvalid && lastEditedSplitField === "CASH" ? "is-invalid" : ""}`}
+                      aria-label="Cash Portion"
+                      value={splitCashInput}
+                      onChange={(e) => handleSplitCashChange(e.target.value)}
                     />
                   </div>
                   <div className="col-6">
@@ -530,12 +592,19 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                       type="number"
                       step="0.01"
                       min="0"
-                      className="form-control"
-                      value={splitCard}
-                      onChange={(e) => setSplitCard(parseFloat(e.target.value) || 0)}
+                      max={remainingAfterAdvance}
+                      className={`form-control ${isSplitInvalid && lastEditedSplitField === "CARD" ? "is-invalid" : ""}`}
+                      aria-label="Card Portion"
+                      value={splitCardInput}
+                      onChange={(e) => handleSplitCardChange(e.target.value)}
                     />
                   </div>
                 </div>
+                {isSplitInvalid && (
+                  <div className="alert alert-danger py-2 px-3 fs-12 mb-0" role="alert">
+                    {splitValidation.error}
+                  </div>
+                )}
               </div>
             )}
 
@@ -597,7 +666,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
             <button
               type="button"
               className="btn btn-primary btn-sm px-4 fw-bold"
-              disabled={submitting || (!isRegisteredCustomer && newInvoiceDue > 0)}
+              disabled={submitting || isSplitInvalid || (!isRegisteredCustomer && newInvoiceDue > 0)}
               onClick={handleCompleteSale}
             >
               {submitting

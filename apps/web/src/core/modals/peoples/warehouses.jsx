@@ -7,12 +7,21 @@ import RefreshIcon from "../../common/tooltip-content/refresh";
 import CollapesIcon from "../../common/tooltip-content/collapes";
 import { PlusCircle } from "feather-icons-react/build/IconComponents";
 import { apiClient } from "../../apiClient";
+import { canDeleteOperationalRecords } from "../../utils/rbac";
 import {
   exportWarehousesToPdf,
   exportWarehousesToExcel,
 } from "../../utils/productExport";
 
-function mapWarehouseRow(w) {
+export function formatWarehouseStock(qty) {
+  const num = Number(qty ?? 0);
+  const safe = Number.isFinite(num) ? num : 0;
+  return `${new Intl.NumberFormat("en-US", { maximumFractionDigits: 4 }).format(safe)} Pcs`;
+}
+
+export function mapWarehouseRow(w) {
+  const isActive = w.isActive !== false;
+  const totalStock = Number.isFinite(Number(w.totalStock)) ? Number(w.totalStock) : 0;
   return {
     id: w.id,
     key: w.id,
@@ -21,6 +30,16 @@ function mapWarehouseRow(w) {
     phone: w.phone || "—",
     email: w.email || "—",
     address: w.address || "—",
+    storeId: w.storeId || "",
+    storeName: w.storeName || w.store?.name || "",
+    isInternalStoreLocation: Boolean(
+      w.isInternalStoreLocation ||
+        (w.storeId && String(w.code || "").toUpperCase().startsWith("STR-INV-"))
+    ),
+    totalStock,
+    stockDisplay: formatWarehouseStock(totalStock),
+    isActive,
+    status: isActive ? "Active" : "Inactive",
     createdAt: w.createdAt,
     createdon: w.createdAt ? new Date(w.createdAt).toLocaleDateString("en-PK") : "—",
   };
@@ -40,13 +59,14 @@ function filterWarehouses(items, searchTerm) {
 
 const WareHouses = () => {
   const [dataSource, setDataSource] = useState([]);
+  const [stores, setStores] = useState([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [notice, setNotice] = useState({ type: "", msg: "" });
   const [error, setError] = useState(null);
   const [searchTerm, setSearchTerm] = useState("");
-  const [form, setForm] = useState({ id: null, name: "", code: "", phone: "", email: "", address: "" });
+  const [form, setForm] = useState({ id: null, name: "", code: "", phone: "", email: "", address: "", storeId: "", isActive: true });
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState(null);
   const isFetchingRef = useRef(false);
@@ -61,9 +81,13 @@ const WareHouses = () => {
     if (!opts.keepNotice) setNotice({ type: "", msg: "" });
 
     try {
-      const res = await apiClient.get("/catalog/warehouses");
+      const [res, storeRes] = await Promise.all([
+        apiClient.get("/catalog/warehouses"),
+        apiClient.get("/catalog/stores").catch(() => ({ data: { data: { items: [] } } })),
+      ]);
       const items = res.data?.data?.items || [];
       setDataSource(items.map(mapWarehouseRow));
+      setStores(storeRes.data?.data?.items || []);
     } catch (err) {
       const msg = err?.response?.data?.message || err?.message || "Failed to load warehouses";
       if (isRefresh) {
@@ -144,13 +168,15 @@ const WareHouses = () => {
         phone: form.phone || undefined,
         email: form.email || undefined,
         address: form.address || undefined,
+        storeId: form.storeId ? form.storeId : null,
+        isActive: Boolean(form.isActive),
       };
       if (isEdit && form.id) {
         await apiClient.put(`/catalog/warehouses/${form.id}`, payload);
       } else {
         await apiClient.post("/catalog/warehouses", payload);
       }
-      setForm({ id: null, name: "", code: "", phone: "", email: "", address: "" });
+      setForm({ id: null, name: "", code: "", phone: "", email: "", address: "", storeId: "", isActive: true });
       document.querySelector(isEdit ? "#edit-warehouse .btn-close" : "#add-warehouse .btn-close")?.click();
       fetchWarehouses({ refresh: true, keepNotice: true });
     } catch (err) {
@@ -172,13 +198,43 @@ const WareHouses = () => {
   const filtered = filterWarehouses(dataSource, searchTerm);
 
   const columns = [
-    { title: "Warehouse", dataIndex: "warehouse", sorter: (a, b) => a.warehouse.localeCompare(b.warehouse) },
+    {
+      title: "Warehouse",
+      dataIndex: "warehouse",
+      sorter: (a, b) => a.warehouse.localeCompare(b.warehouse),
+      render: (text, record) => (
+        <div>
+          <span>{text}</span>
+          {record.isInternalStoreLocation && (
+            <span className="badge bg-info-subtle text-info ms-2 fs-10">
+              Store Inventory
+            </span>
+          )}
+        </div>
+      ),
+    },
     { title: "Code", dataIndex: "code" },
     { title: "Phone", dataIndex: "phone" },
     { title: "Address", dataIndex: "address" },
+    {
+      title: "Stock",
+      dataIndex: "totalStock",
+      sorter: (a, b) => (a.totalStock || 0) - (b.totalStock || 0),
+      render: (_, record) => <span className="fw-medium">{record.stockDisplay}</span>,
+    },
+    {
+      title: "Status",
+      dataIndex: "status",
+      sorter: (a, b) => a.status.localeCompare(b.status),
+      render: (text) => (
+        <span className={`badge ${text === "Active" ? "bg-success" : "bg-danger"} badge-xs`}>
+          {text}
+        </span>
+      ),
+    },
     { title: "Created On", dataIndex: "createdon" },
     {
-      title: "",
+      title: "Action",
       key: "actions",
       render: (_, record) => (
         <div className="action-table-data">
@@ -197,14 +253,18 @@ const WareHouses = () => {
                   phone: record.phone === "—" ? "" : record.phone,
                   email: record.email === "—" ? "" : record.email,
                   address: record.address === "—" ? "" : record.address,
+                  storeId: record.storeId || "",
+                  isActive: record.isActive !== false,
                 });
               }}
             >
               <i data-feather="edit" className="feather-edit" />
             </Link>
-            <Link className="p-2" to="#" onClick={() => handleDelete(record.id)}>
-              <i data-feather="trash-2" className="feather-trash-2" />
-            </Link>
+            {canDeleteOperationalRecords() && (
+              <Link className="p-2" to="#" onClick={() => handleDelete(record.id)}>
+                <i data-feather="trash-2" className="feather-trash-2" />
+              </Link>
+            )}
           </div>
         </div>
       ),
@@ -234,7 +294,7 @@ const WareHouses = () => {
               data-bs-target="#add-warehouse"
               onClick={() => {
                 setFormError(null);
-                setForm({ id: null, name: "", code: "", phone: "", email: "", address: "" });
+                setForm({ id: null, name: "", code: "", phone: "", email: "", address: "", storeId: "", isActive: true });
               }}
             >
               <PlusCircle className="me-2" /> Add Warehouse
@@ -318,6 +378,32 @@ const WareHouses = () => {
                   <label className="form-label">Address</label>
                   <input type="text" className="form-control" value={form.address} onChange={(e) => setForm({ ...form, address: e.target.value })} />
                 </div>
+                <div className="mb-3">
+                  <label className="form-label">Assigned Store / Branch (Optional)</label>
+                  <select
+                    className="form-select"
+                    value={form.storeId || ""}
+                    onChange={(e) => setForm({ ...form, storeId: e.target.value })}
+                  >
+                    <option value="">Central Warehouse (Unassigned)</option>
+                    {stores.map((st) => (
+                      <option key={st.id} value={st.id}>
+                        {st.name}{st.isActive === false ? " (Inactive)" : ""}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="mb-3">
+                  <label className="form-label">Status</label>
+                  <select
+                    className="form-select"
+                    value={form.isActive ? "ACTIVE" : "INACTIVE"}
+                    onChange={(e) => setForm({ ...form, isActive: e.target.value === "ACTIVE" })}
+                  >
+                    <option value="ACTIVE">Active</option>
+                    <option value="INACTIVE">Inactive</option>
+                  </select>
+                </div>
               </div>
               <div className="modal-footer">
                 <button type="button" className="btn me-2 btn-secondary" data-bs-dismiss="modal">Cancel</button>
@@ -354,6 +440,32 @@ const WareHouses = () => {
                 <div className="mb-3">
                   <label className="form-label">Address</label>
                   <input type="text" className="form-control" value={form.address} onChange={(e) => setForm({ ...form, address: e.target.value })} />
+                </div>
+                <div className="mb-3">
+                  <label className="form-label">Assigned Store / Branch (Optional)</label>
+                  <select
+                    className="form-select"
+                    value={form.storeId || ""}
+                    onChange={(e) => setForm({ ...form, storeId: e.target.value })}
+                  >
+                    <option value="">Central Warehouse (Unassigned)</option>
+                    {stores.map((st) => (
+                      <option key={st.id} value={st.id}>
+                        {st.name}{st.isActive === false ? " (Inactive)" : ""}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="mb-3">
+                  <label className="form-label">Status</label>
+                  <select
+                    className="form-select"
+                    value={form.isActive ? "ACTIVE" : "INACTIVE"}
+                    onChange={(e) => setForm({ ...form, isActive: e.target.value === "ACTIVE" })}
+                  >
+                    <option value="ACTIVE">Active</option>
+                    <option value="INACTIVE">Inactive</option>
+                  </select>
                 </div>
               </div>
               <div className="modal-footer">

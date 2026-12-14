@@ -355,10 +355,17 @@ export class PurchaseService {
       }
 
       const warehouse = await tx.warehouse.findFirst({
-        where: { id: input.warehouseId, companyId }
+        where: { id: input.warehouseId, companyId },
+        include: { store: { select: { id: true, name: true, isActive: true } } }
       });
       if (!warehouse) {
         throw new AppError(404, "Selected warehouse was not found for your company.");
+      }
+      if ((warehouse as any).isActive === false || (warehouse as any).store?.isActive === false) {
+        throw new AppError(
+          403,
+          "Cannot create a new purchase for an inactive store or warehouse."
+        );
       }
 
       // Check duplicate product/variant lines and verify ownership

@@ -100,7 +100,8 @@ describe("HRM Employees — List, Get by ID, Edit, Salary RBAC, Isolation & Safe
     const resCashier = await runRouter(hrmRouter, "GET", "/employees", {
       headers: { authorization: `Bearer ${cashierTokenA}` },
     });
-    expect(resCashier.status).toBe(403);
+    expect(resCashier.status).toBe(200);
+    expect(resCashier.body.data.items[0].basicSalary).toBeNull();
   });
 
   it("2. GET /employees/:id validates UUID (400), enforces company isolation (404), and blocks Cashier (403)", async () => {
@@ -136,7 +137,8 @@ describe("HRM Employees — List, Get by ID, Edit, Salary RBAC, Isolation & Safe
     const resCashier = await runRouter(hrmRouter, "GET", `/employees/${empId1}`, {
       headers: { authorization: `Bearer ${cashierTokenA}` },
     });
-    expect(resCashier.status).toBe(403);
+    expect(resCashier.status).toBe(200);
+    expect(resCashier.body.data.basicSalary).toBeNull();
 
     const resCross = await runRouter(hrmRouter, "GET", `/employees/${empId1}`, {
       headers: { authorization: `Bearer ${adminTokenB}` },
@@ -294,15 +296,9 @@ describe("HRM Employees — List, Get by ID, Edit, Salary RBAC, Isolation & Safe
     expect(resDeleted.status).toBe(200);
   });
 
-  it("5. RBAC: 401 unauthenticated; 403 Cashier on POST, PUT, DELETE", async () => {
+  it("5. RBAC: 401 unauthenticated; 403 Cashier on PUT, DELETE", async () => {
     const resNoAuth = await runRouter(hrmRouter, "GET", "/employees", {});
     expect(resNoAuth.status).toBe(401);
-
-    const resCashierPost = await runRouter(hrmRouter, "POST", "/employees", {
-      headers: { authorization: `Bearer ${cashierTokenA}` },
-      body: { firstName: "A", lastName: "B" },
-    });
-    expect(resCashierPost.status).toBe(403);
 
     const resCashierPut = await runRouter(hrmRouter, "PUT", `/employees/${empId1}`, {
       headers: { authorization: `Bearer ${cashierTokenA}` },

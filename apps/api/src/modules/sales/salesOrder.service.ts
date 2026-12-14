@@ -87,7 +87,13 @@ export class SalesOrderService {
         : Promise.resolve(null),
     ]);
     if (!store) throw new NotFoundError("Selected store not found.");
+    if ((store as any).isActive === false) {
+      throw new ForbiddenError(`Store "${store.name}" is currently inactive and cannot create new sales orders.`);
+    }
     if (!warehouse) throw new NotFoundError("Selected fulfillment warehouse not found.");
+    if ((warehouse as any).isActive === false) {
+      throw new ForbiddenError(`Warehouse "${warehouse.name}" is currently inactive.`);
+    }
     if (input.customerId && !customer) throw new NotFoundError("Selected customer not found.");
 
     const products = await prisma.product.findMany({

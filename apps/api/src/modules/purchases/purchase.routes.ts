@@ -18,6 +18,7 @@ purchaseRouter.use(
     UserRole.SUPER_ADMIN,
     UserRole.ADMIN,
     UserRole.STORE_MANAGER,
+    UserRole.ACCOUNTANT,
     UserRole.WAREHOUSE_STAFF,
     UserRole.INVENTORY_CLERK,
   ])
@@ -27,6 +28,7 @@ const purchaseWriteRoles = [
   UserRole.ADMIN,
   UserRole.SUPER_ADMIN,
   UserRole.STORE_MANAGER,
+  UserRole.ACCOUNTANT,
   UserRole.INVENTORY_CLERK,
   UserRole.WAREHOUSE_STAFF
 ];

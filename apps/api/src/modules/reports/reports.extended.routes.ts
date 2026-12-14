@@ -1,9 +1,26 @@
 import { Router, Request, Response, NextFunction } from "express";
 import { prisma } from "@dreamspos/database";
+import { UserRole } from "@dreamspos/shared";
+import { requireRoles } from "../../middleware/auth";
 import { AppError } from "../../utils/errors";
 import { resolveAuthorizedStoreScope } from "../../utils/branchScope";
 
 export const reportsExtendedRouter = Router();
+const reportAdminRoles = [
+  UserRole.SUPER_ADMIN,
+  UserRole.ADMIN,
+  UserRole.STORE_MANAGER,
+  UserRole.ACCOUNTANT,
+  UserRole.SUPERVISOR,
+];
+const reportNonInventoryRoles = [
+  UserRole.SUPER_ADMIN,
+  UserRole.ADMIN,
+  UserRole.STORE_MANAGER,
+  UserRole.CASHIER,
+  UserRole.ACCOUNTANT,
+  UserRole.SUPERVISOR,
+];
 
 const DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -39,7 +56,7 @@ function getDateFilter(req: Request) {
 }
 
 // 1. Best Seller Report
-reportsExtendedRouter.get("/best-sellers", async (req: Request, res: Response, next: NextFunction) => {
+reportsExtendedRouter.get("/best-sellers", requireRoles(reportNonInventoryRoles), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const companyId = req.user!.companyId;
     const storeId = resolveAuthorizedStoreScope(
@@ -96,7 +113,7 @@ reportsExtendedRouter.get("/best-sellers", async (req: Request, res: Response, n
 });
 
 // 2. Customer Report
-reportsExtendedRouter.get("/customers", async (req: Request, res: Response, next: NextFunction) => {
+reportsExtendedRouter.get("/customers", requireRoles(reportNonInventoryRoles), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const companyId = req.user!.companyId;
     const storeId = resolveAuthorizedStoreScope(
@@ -147,7 +164,7 @@ reportsExtendedRouter.get("/customers", async (req: Request, res: Response, next
 });
 
 // 3. Customer Due Report
-reportsExtendedRouter.get("/customer-due", async (req: Request, res: Response, next: NextFunction) => {
+reportsExtendedRouter.get("/customer-due", requireRoles(reportNonInventoryRoles), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const companyId = req.user!.companyId;
     const storeId = resolveAuthorizedStoreScope(
@@ -186,7 +203,7 @@ reportsExtendedRouter.get("/customer-due", async (req: Request, res: Response, n
 });
 
 // 4. Supplier Report
-reportsExtendedRouter.get("/suppliers", async (req: Request, res: Response, next: NextFunction) => {
+reportsExtendedRouter.get("/suppliers", requireRoles(reportNonInventoryRoles), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const companyId = req.user!.companyId;
     const dateFilter = getDateFilter(req);
@@ -218,7 +235,7 @@ reportsExtendedRouter.get("/suppliers", async (req: Request, res: Response, next
 });
 
 // 5. Supplier Due Report
-reportsExtendedRouter.get("/supplier-due", async (req: Request, res: Response, next: NextFunction) => {
+reportsExtendedRouter.get("/supplier-due", requireRoles(reportNonInventoryRoles), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const companyId = req.user!.companyId;
     const dateFilter = getDateFilter(req);
@@ -250,7 +267,7 @@ reportsExtendedRouter.get("/supplier-due", async (req: Request, res: Response, n
 });
 
 // 6. Tax Report
-reportsExtendedRouter.get("/tax", async (req: Request, res: Response, next: NextFunction) => {
+reportsExtendedRouter.get("/tax", requireRoles(reportAdminRoles), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const companyId = req.user!.companyId;
     const storeId = resolveAuthorizedStoreScope(
@@ -304,7 +321,7 @@ reportsExtendedRouter.get("/tax", async (req: Request, res: Response, next: Next
 });
 
 // 7. Income Report
-reportsExtendedRouter.get("/income", async (req: Request, res: Response, next: NextFunction) => {
+reportsExtendedRouter.get("/income", requireRoles(reportAdminRoles), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const companyId = req.user!.companyId;
     const dateFilter = getDateFilter(req);
@@ -331,7 +348,7 @@ reportsExtendedRouter.get("/income", async (req: Request, res: Response, next: N
 });
 
 // 8. Invoice Report
-reportsExtendedRouter.get("/invoices", async (req: Request, res: Response, next: NextFunction) => {
+reportsExtendedRouter.get("/invoices", requireRoles(reportNonInventoryRoles), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const companyId = req.user!.companyId;
     const storeId = resolveAuthorizedStoreScope(
@@ -456,7 +473,7 @@ reportsExtendedRouter.get("/stock-history", async (req: Request, res: Response, 
 });
 
 // 11. Product Report
-reportsExtendedRouter.get("/products", async (req: Request, res: Response, next: NextFunction) => {
+reportsExtendedRouter.get("/products", requireRoles(reportNonInventoryRoles), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const companyId = req.user!.companyId;
     const products = await prisma.product.findMany({
@@ -488,7 +505,7 @@ reportsExtendedRouter.get("/products", async (req: Request, res: Response, next:
 });
 
 // 12. Product Expired Report
-reportsExtendedRouter.get("/product-expired", async (req: Request, res: Response, next: NextFunction) => {
+reportsExtendedRouter.get("/product-expired", requireRoles(reportNonInventoryRoles), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const companyId = req.user!.companyId;
     const products = await prisma.product.findMany({
@@ -510,7 +527,7 @@ reportsExtendedRouter.get("/product-expired", async (req: Request, res: Response
 });
 
 // 13. Product Quality / Quantity Alert Report
-reportsExtendedRouter.get("/product-quality", async (req: Request, res: Response, next: NextFunction) => {
+reportsExtendedRouter.get("/product-quality", requireRoles(reportNonInventoryRoles), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const companyId = req.user!.companyId;
     const products = await prisma.product.findMany({

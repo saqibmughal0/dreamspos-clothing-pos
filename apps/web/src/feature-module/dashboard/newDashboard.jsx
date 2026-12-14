@@ -10,6 +10,10 @@ import PredefinedDateRanges from '../../core/common/range-picker/datePicker';
 import { apiClient } from '../../core/apiClient';
 import ErrorBoundary from '../../core/common/errorBoundary/ErrorBoundary';
 import { formatCurrency } from '../../core/utils/businessSettings';
+import { isInventoryUser, isSupervisorUser } from '../../core/utils/rbac';
+import InventoryDashboard from './InventoryDashboard';
+import SupervisorDashboard from './SupervisorDashboard';
+import { EMPTY_OVERVIEW, normalizeOverview } from './dashboardHelpers';
 
 ChartJS.register(
     CategoryScale,
@@ -22,63 +26,6 @@ ChartJS.register(
     Tooltip,
     Legend
 );
-
-const EMPTY_OVERVIEW = {
-    period: '1Y',
-    kpis: {
-        totalSales: 0,
-        totalSalesReturns: 0,
-        totalPurchases: 0,
-        totalExpenses: 0,
-        profit: 0,
-        invoiceDue: 0,
-        paymentReturns: 0,
-        changes: {
-            salesPct: 0,
-            salesReturnPct: 0,
-            purchasePct: 0,
-            expensePct: 0,
-            profitPct: 0,
-            invoiceDuePct: 0,
-            paymentReturnPct: 0,
-        },
-    },
-    salesAndPurchaseChart: {
-        categories: ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'],
-        sales: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-        purchase: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-        totalSales: 0,
-        totalPurchase: 0,
-    },
-    overallInfo: { suppliersCount: 0, customersCount: 0, ordersCount: 0 },
-    customersOverview: { firstTimeCount: 0, returnCount: 0, firstTimePct: 0, returnPct: 0 },
-    topSellingProducts: [],
-    lowStockProducts: [],
-    lowStockTotalCount: 0,
-    recentSales: [],
-    salesStatistics: {
-        categories: ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'],
-        revenue: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-        expenses: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-        totalRevenue: 0,
-        totalExpenses: 0,
-        revenueChangePct: 0,
-        expensesChangePct: 0,
-    },
-    recentTransactions: { all: [], sales: [], purchase: [], expenses: [] },
-    topCustomers: [],
-    topCategories: [],
-    catalogSummary: { totalCategoriesCount: 0, totalProductsCount: 0 },
-    orderHeatmap: [
-        { name: '8 Am', data: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map(x => ({ x, y: 0 })) },
-        { name: '10 Am', data: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map(x => ({ x, y: 0 })) },
-        { name: '12 Pm', data: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map(x => ({ x, y: 0 })) },
-        { name: '2 Pm', data: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map(x => ({ x, y: 0 })) },
-        { name: '4 Pm', data: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map(x => ({ x, y: 0 })) },
-        { name: '6 Pm', data: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map(x => ({ x, y: 0 })) },
-        { name: '8 Pm', data: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map(x => ({ x, y: 0 })) },
-    ],
-};
 
 const formatRs = (val) =>
     `Rs ${Number(val || 0).toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
@@ -112,7 +59,7 @@ const PERIOD_LABELS = {
     '1Y': 'Yearly',
 };
 
-const NewDashboard = () => {
+const StandardDashboard = () => {
     const route = all_routes;
     const [overview, setOverview] = useState(EMPTY_OVERVIEW);
     const [businessSettings, setBusinessSettings] = useState(null);
@@ -148,7 +95,7 @@ const NewDashboard = () => {
             }
             const res = await apiClient.get('/dashboard/overview', { params });
             if (res.data?.success && res.data.data) {
-                setOverview(res.data.data);
+                setOverview(normalizeOverview(res.data.data));
             } else {
                 setOverview(EMPTY_OVERVIEW);
             }
@@ -968,6 +915,16 @@ const NewDashboard = () => {
             </div>
         </div>
     );
+};
+
+const NewDashboard = () => {
+    if (isInventoryUser()) {
+        return <InventoryDashboard />;
+    }
+    if (isSupervisorUser()) {
+        return <SupervisorDashboard />;
+    }
+    return <StandardDashboard />;
 };
 
 export default NewDashboard;

@@ -7,6 +7,7 @@ import RefreshIcon from "../../core/common/tooltip-content/refresh";
 import CollapesIcon from "../../core/common/tooltip-content/collapes";
 import { PlusCircle } from "feather-icons-react/build/IconComponents";
 import { apiClient } from "../../core/apiClient";
+import { canDeleteOperationalRecords, canEditOperationalRecords } from "../../core/utils/rbac";
 import {
   exportExpenseCategoriesToPdf,
   exportExpenseCategoriesToExcel,
@@ -377,28 +378,32 @@ const ExpenseCategory = () => {
             >
               <i className="ti ti-eye" />
             </Link>
-            <Link
-              className="me-2 p-2 mb-0"
-              to="#"
-              title="Edit Category"
-              onClick={(e) => {
-                e.preventDefault();
-                openEditModal(record);
-              }}
-            >
-              <i className="ti ti-edit" />
-            </Link>
-            <Link
-              className="p-2 mb-0 text-danger"
-              to="#"
-              title="Delete Category"
-              onClick={(e) => {
-                e.preventDefault();
-                setDeleteTarget(record);
-              }}
-            >
-              <i className="ti ti-trash" />
-            </Link>
+            {canEditOperationalRecords() && (
+              <Link
+                className="me-2 p-2 mb-0"
+                to="#"
+                title="Edit Category"
+                onClick={(e) => {
+                  e.preventDefault();
+                  openEditModal(record);
+                }}
+              >
+                <i className="ti ti-edit" />
+              </Link>
+            )}
+            {canDeleteOperationalRecords() && (
+              <Link
+                className="p-2 mb-0 text-danger"
+                to="#"
+                title="Delete Category"
+                onClick={(e) => {
+                  e.preventDefault();
+                  setDeleteTarget(record);
+                }}
+              >
+                <i className="ti ti-trash" />
+              </Link>
+            )}
           </div>
         </div>
       ),

@@ -108,18 +108,7 @@ describe("Stock Adjustment Operations — Real Data, Atomic Stock, RBAC & Safe R
     expect(res.items[0].items[0].productSku).toBe("SKU-1");
   });
 
-  it("2. Rejects unauthorized stock adjustment creation and reversal for CASHIER role (403)", async () => {
-    const createRes = await runRouter(inventoryRouter, "POST", "/adjustments", {
-      headers: { authorization: `Bearer ${cashierToken}` },
-      body: {
-        warehouseId: whId,
-        type: "ADDITION",
-        reason: "Unauthorized",
-        items: [{ productId: prodId, type: "ADD", quantity: 1 }],
-      },
-    });
-    expect(createRes.status).toBe(403);
-
+  it("2. Rejects unauthorized stock adjustment reversal for CASHIER role (403)", async () => {
     const revRes = await runRouter(inventoryRouter, "POST", `/adjustments/${adjId}/reverse`, {
       headers: { authorization: `Bearer ${cashierToken}` },
       body: { reason: "Unauthorized reversal" },

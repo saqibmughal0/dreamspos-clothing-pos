@@ -19,8 +19,10 @@ inventoryRouter.use(
     UserRole.SUPER_ADMIN,
     UserRole.ADMIN,
     UserRole.STORE_MANAGER,
+    UserRole.INVENTORY,
     UserRole.WAREHOUSE_STAFF,
     UserRole.INVENTORY_CLERK,
+    UserRole.CASHIER,
   ])
 );
 
@@ -28,8 +30,10 @@ const adjustmentWriteRoles = [
   UserRole.ADMIN,
   UserRole.SUPER_ADMIN,
   UserRole.STORE_MANAGER,
+  UserRole.INVENTORY,
   UserRole.INVENTORY_CLERK,
-  UserRole.WAREHOUSE_STAFF
+  UserRole.WAREHOUSE_STAFF,
+  UserRole.CASHIER,
 ];
 
 const adjustmentReverseRoles = [
@@ -42,9 +46,17 @@ inventoryRouter.post("/adjustments", requireRoles(adjustmentWriteRoles), validat
 inventoryRouter.get("/adjustments", inventoryController.listAdjustments);
 inventoryRouter.post("/adjustments/:id/reverse", requireRoles(adjustmentReverseRoles), inventoryController.reverseAdjustment);
 
-inventoryRouter.post("/transfers", requireRoles(adjustmentWriteRoles), validateBody(StockTransferCreateSchema), inventoryController.createTransfer);
+const legacyTransferWriteRoles = [
+  UserRole.ADMIN,
+  UserRole.SUPER_ADMIN,
+  UserRole.STORE_MANAGER,
+  UserRole.INVENTORY_CLERK,
+  UserRole.WAREHOUSE_STAFF
+];
+
+inventoryRouter.post("/transfers", requireRoles(legacyTransferWriteRoles), validateBody(StockTransferCreateSchema), inventoryController.createTransfer);
 inventoryRouter.get("/transfers", inventoryController.listTransfers);
-inventoryRouter.post("/transfers/import", requireRoles(adjustmentWriteRoles), inventoryController.importTransfers);
+inventoryRouter.post("/transfers/import", requireRoles(legacyTransferWriteRoles), inventoryController.importTransfers);
 inventoryRouter.post("/transfers/:id/reverse", requireRoles(adjustmentReverseRoles), inventoryController.reverseTransfer);
 
 inventoryRouter.get("/valuation", inventoryController.getValuation);

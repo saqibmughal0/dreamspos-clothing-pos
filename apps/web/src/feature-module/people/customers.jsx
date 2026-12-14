@@ -6,6 +6,7 @@ import RefreshIcon from "../../core/common/tooltip-content/refresh";
 import CollapesIcon from "../../core/common/tooltip-content/collapes";
 import CommonFooter from "../../core/common/footer/commonFooter";
 import { apiClient } from "../../core/apiClient";
+import { canDeleteOperationalRecords, canEditOperationalRecords } from "../../core/utils/rbac";
 import {
   exportCustomersToPdf,
   exportCustomersToExcel,
@@ -702,28 +703,32 @@ const Customers = () => {
             >
               <i className="ti ti-eye" />
             </Link>
-            <Link
-              className="me-2 p-2"
-              to="#"
-              title="Edit Customer"
-              onClick={(e) => {
-                e.preventDefault();
-                openEditModal(record);
-              }}
-            >
-              <i className="ti ti-edit" />
-            </Link>
-            <Link
-              className="p-2 text-danger"
-              to="#"
-              title="Delete Customer"
-              onClick={(e) => {
-                e.preventDefault();
-                openDeleteModal(record);
-              }}
-            >
-              <i className="ti ti-trash" />
-            </Link>
+            {canEditOperationalRecords() && (
+              <Link
+                className="me-2 p-2"
+                to="#"
+                title="Edit Customer"
+                onClick={(e) => {
+                  e.preventDefault();
+                  openEditModal(record);
+                }}
+              >
+                <i className="ti ti-edit" />
+              </Link>
+            )}
+            {canDeleteOperationalRecords() && (
+              <Link
+                className="p-2 text-danger"
+                to="#"
+                title="Delete Customer"
+                onClick={(e) => {
+                  e.preventDefault();
+                  openDeleteModal(record);
+                }}
+              >
+                <i className="ti ti-trash" />
+              </Link>
+            )}
           </div>
         </div>
       ),

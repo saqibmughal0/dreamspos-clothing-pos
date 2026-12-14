@@ -250,15 +250,9 @@ describe("HRM Departments — List, Get by ID, Add, Edit, Safe Delete & RBAC", (
     expect(resDeleted.status).toBe(200);
   });
 
-  it("6. RBAC: 401 unauthenticated; 403 Cashier on POST, PUT, DELETE", async () => {
+  it("6. RBAC: 401 unauthenticated; 403 Cashier on PUT, DELETE", async () => {
     const resNoAuth = await runRouter(hrmRouter, "GET", "/departments", {});
     expect(resNoAuth.status).toBe(401);
-
-    const resCashierPost = await runRouter(hrmRouter, "POST", "/departments", {
-      headers: { authorization: `Bearer ${cashierTokenA}` },
-      body: { name: "Test" },
-    });
-    expect(resCashierPost.status).toBe(403);
 
     const resCashierPut = await runRouter(hrmRouter, "PUT", `/departments/${deptId1}`, {
       headers: { authorization: `Bearer ${cashierTokenA}` },

@@ -85,6 +85,18 @@ export class SaleService {
     warehouseId?: string
   ) {
     return await prisma.$transaction(async (tx) => {
+      if (tx.store && typeof tx.store.findFirst === "function") {
+        const targetStore = await tx.store.findFirst({
+          where: { id: storeId, companyId },
+          select: { id: true, name: true, isActive: true },
+        });
+        if (targetStore && (targetStore as any).isActive === false) {
+          throw new ForbiddenError(
+            `Store "${targetStore.name}" is currently inactive and cannot initiate new sales.`
+          );
+        }
+      }
+
       let customerRecord: any = null;
       let savedCustomerDiscountType: "PERCENTAGE" | "FIXED" = "PERCENTAGE";
       let savedCustomerDiscountValue = 0;

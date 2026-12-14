@@ -272,15 +272,20 @@ describe("Expenses Module Operations — List, Filters, Add, View, Edit, Safe De
     expect(deleteSpy).toHaveBeenCalled();
   });
 
-  it("7. Enforces 401 Auth and 403 RBAC (Cashier & non-Admin delete)", async () => {
+  it("7. Enforces 401 Auth and 403 RBAC (Cashier edit/delete & non-Admin delete)", async () => {
     const resUnauth = await runRouter(financeRouter, "GET", "/expenses", {});
     expect(resUnauth.status).toBe(401);
 
-    const resCashier = await runRouter(financeRouter, "POST", "/expenses", {
+    const resCashierEdit = await runRouter(financeRouter, "PUT", `/expenses/${expId1}`, {
       headers: { authorization: `Bearer ${cashierTokenA}` },
-      body: { categoryId: catId1, amount: 100 },
+      body: { amount: 100 },
     });
-    expect(resCashier.status).toBe(403);
+    expect(resCashierEdit.status).toBe(403);
+
+    const resCashierDelete = await runRouter(financeRouter, "DELETE", `/expenses/${expId1}`, {
+      headers: { authorization: `Bearer ${cashierTokenA}` },
+    });
+    expect(resCashierDelete.status).toBe(403);
 
     const resMgrDelete = await runRouter(financeRouter, "DELETE", `/expenses/${expId1}`, {
       headers: { authorization: `Bearer ${managerTokenA}` },

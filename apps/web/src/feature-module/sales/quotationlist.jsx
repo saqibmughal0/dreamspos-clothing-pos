@@ -6,6 +6,7 @@ import RefreshIcon from "../../core/common/tooltip-content/refresh";
 import CollapesIcon from "../../core/common/tooltip-content/collapes";
 import CommonFooter from "../../core/common/footer/commonFooter";
 import { apiClient } from "../../core/apiClient";
+import { canDeleteOperationalRecords, canEditOperationalRecords } from "../../core/utils/rbac";
 import { resolveMediaUrl } from "../../core/utils/mediaUrl";
 import { resolveReceiptBranding, safeTrim } from "../../core/utils/receiptHelpers";
 import {
@@ -830,44 +831,48 @@ const QuotationList = () => {
                   <Printer size={14} className="feather-printer" aria-hidden="true" />
                 )}
               </button>
-              <span
-                className="d-inline-flex"
-                title={editTooltip}
-                style={{ cursor: editDisabled ? "not-allowed" : "pointer" }}
-              >
-                <button
-                  type="button"
-                  className="quotation-action-icon-btn"
-                  style={{ pointerEvents: editDisabled ? "none" : "auto" }}
+              {canEditOperationalRecords() && (
+                <span
+                  className="d-inline-flex"
                   title={editTooltip}
-                  aria-label={editTooltip}
-                  disabled={editDisabled}
-                  onClick={() => openEditModal(record)}
+                  style={{ cursor: editDisabled ? "not-allowed" : "pointer" }}
                 >
-                  {isEditingLoading ? (
-                    <span className="spinner-border spinner-border-sm" role="status" aria-hidden="true" />
-                  ) : (
-                    <Edit size={14} className="feather-edit" aria-hidden="true" />
-                  )}
-                </button>
-              </span>
-              <span
-                className="d-inline-flex"
-                title={deleteTooltip}
-                style={{ cursor: deleteDisabled ? "not-allowed" : "pointer" }}
-              >
-                <button
-                  type="button"
-                  className="quotation-action-icon-btn confirm-text"
-                  style={{ pointerEvents: deleteDisabled ? "none" : "auto" }}
+                  <button
+                    type="button"
+                    className="quotation-action-icon-btn"
+                    style={{ pointerEvents: editDisabled ? "none" : "auto" }}
+                    title={editTooltip}
+                    aria-label={editTooltip}
+                    disabled={editDisabled}
+                    onClick={() => openEditModal(record)}
+                  >
+                    {isEditingLoading ? (
+                      <span className="spinner-border spinner-border-sm" role="status" aria-hidden="true" />
+                    ) : (
+                      <Edit size={14} className="feather-edit" aria-hidden="true" />
+                    )}
+                  </button>
+                </span>
+              )}
+              {canDeleteOperationalRecords() && (
+                <span
+                  className="d-inline-flex"
                   title={deleteTooltip}
-                  aria-label={deleteTooltip}
-                  disabled={deleteDisabled}
-                  onClick={() => openDeleteModal(record)}
+                  style={{ cursor: deleteDisabled ? "not-allowed" : "pointer" }}
                 >
-                  <Trash2 size={14} className="feather-trash-2" aria-hidden="true" />
-                </button>
-              </span>
+                  <button
+                    type="button"
+                    className="quotation-action-icon-btn confirm-text"
+                    style={{ pointerEvents: deleteDisabled ? "none" : "auto" }}
+                    title={deleteTooltip}
+                    aria-label={deleteTooltip}
+                    disabled={deleteDisabled}
+                    onClick={() => openDeleteModal(record)}
+                  >
+                    <Trash2 size={14} className="feather-trash-2" aria-hidden="true" />
+                  </button>
+                </span>
+              )}
             </div>
           </div>
         );

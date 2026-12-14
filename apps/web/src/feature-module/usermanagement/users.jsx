@@ -11,6 +11,9 @@ import { apiClient } from "../../core/apiClient";
 const ASSIGNABLE_ROLE_OPTIONS = [
   { value: "ADMIN", label: "Admin" },
   { value: "CASHIER", label: "Cashier" },
+  { value: "ACCOUNTANT", label: "Accountant" },
+  { value: "INVENTORY", label: "Inventory" },
+  { value: "SUPERVISOR", label: "Supervisor" },
 ];
 
 const STATUS_FILTER_OPTIONS = [
@@ -48,6 +51,9 @@ function getRoleBadgeClass(role) {
   if (role === "SUPER_ADMIN") return "bg-primary";
   if (role === "ADMIN") return "bg-info";
   if (role === "CASHIER") return "bg-warning text-dark";
+  if (role === "ACCOUNTANT") return "bg-success";
+  if (role === "INVENTORY") return "bg-dark";
+  if (role === "SUPERVISOR") return "bg-secondary";
   return "bg-secondary";
 }
 
@@ -55,6 +61,9 @@ function formatRoleLabel(role) {
   if (role === "SUPER_ADMIN") return "Super Admin";
   if (role === "ADMIN") return "Admin";
   if (role === "CASHIER") return "Cashier";
+  if (role === "ACCOUNTANT") return "Accountant";
+  if (role === "INVENTORY") return "Inventory";
+  if (role === "SUPERVISOR") return "Supervisor";
   return role || "—";
 }
 
@@ -225,8 +234,8 @@ const Users = () => {
     if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       errs.email = "A valid Email address is required.";
     }
-    if (!addForm.role || !["ADMIN", "CASHIER"].includes(addForm.role.value)) {
-      errs.role = "Please select either Admin or Cashier role.";
+    if (!addForm.role || !["ADMIN", "CASHIER", "ACCOUNTANT", "INVENTORY", "SUPERVISOR"].includes(addForm.role.value)) {
+      errs.role = "Please select Admin, Cashier, Accountant, Inventory, or Supervisor role.";
     }
     if (!addForm.password || addForm.password.length < 8) {
       errs.password = "Password is required (minimum 8 characters).";

@@ -7,21 +7,30 @@ import { PosCheckoutSchema, UserRole } from "@dreamspos/shared";
 export const posRouter = Router();
 
 posRouter.use(authenticate);
+posRouter.use(
+  requireRoles([
+    UserRole.SUPER_ADMIN,
+    UserRole.ADMIN,
+    UserRole.STORE_MANAGER,
+    UserRole.CASHIER,
+    UserRole.ACCOUNTANT,
+  ])
+);
 
-const POS_SUMMARY_ROLES = [
+const POS_BILLING_ROLES = [
   UserRole.SUPER_ADMIN,
   UserRole.ADMIN,
   UserRole.STORE_MANAGER,
   UserRole.CASHIER,
 ];
 
-posRouter.post("/checkout", validateBody(PosCheckoutSchema), posController.checkout);
-posRouter.get("/receipt/latest", posController.getLatestReceiptData);
+posRouter.post("/checkout", requireRoles(POS_BILLING_ROLES), validateBody(PosCheckoutSchema), posController.checkout);
+posRouter.get("/receipt/latest", requireRoles(POS_BILLING_ROLES), posController.getLatestReceiptData);
 posRouter.get("/receipt/:saleId", posController.getReceiptData);
 
 // Real-time Daily POS Summaries (company & store scoped, timezone-aware)
-posRouter.get("/today-sales-summary", requireRoles(POS_SUMMARY_ROLES), posController.getTodaySalesSummary);
-posRouter.get("/today-profit-summary", requireRoles(POS_SUMMARY_ROLES), posController.getTodayProfitSummary);
+posRouter.get("/today-sales-summary", requireRoles(POS_BILLING_ROLES), posController.getTodaySalesSummary);
+posRouter.get("/today-profit-summary", requireRoles(POS_BILLING_ROLES), posController.getTodayProfitSummary);
 
 // Cash Register Shift endpoints
 posRouter.get("/register/context", posController.getRegisterContext);

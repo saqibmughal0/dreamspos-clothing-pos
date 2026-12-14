@@ -7,6 +7,7 @@ import Sidebar from "../InitialPage/Sidebar/Sidebar";
 import TwoColumnSidebar from '../InitialPage/Sidebar/two-column';
 import HorizontalSidebar from '../InitialPage/Sidebar/horizontalSidebar';
 import CommonFooter from '../core/common/footer/commonFooter';
+import { getEffectiveRole, isRouteAllowedForRole } from '../core/utils/rbac';
 
 const HeaderLayouts = () => {
   const [showLoader, setShowLoader] = useState(true);
@@ -32,30 +33,10 @@ const HeaderLayouts = () => {
           window.location.href = `/email-verification?email=${encodeURIComponent(user.email)}`;
           return;
         }
-        const effectiveRole =
-          (user.email || "").trim().toLowerCase() === "hmsaqibmughal@gmail.com"
-            ? "SUPER_ADMIN"
-            : user.role;
+        const effectiveRole = getEffectiveRole(user);
 
-        // CASHIER is strictly POS-only; block all admin/dashboard/report/inventory/user URLs
-        if (effectiveRole === "CASHIER") {
-          window.location.href = "/pos";
-          return;
-        }
-
-        // User Management routes are strictly SUPER_ADMIN-only
-        const superAdminOnlyPaths = [
-          "/users",
-          "/roles-permissions",
-          "/permissions",
-          "/delete-account",
-        ];
-        if (
-          effectiveRole !== "SUPER_ADMIN" &&
-          superAdminOnlyPaths.some(
-            (p) => location.pathname === p || location.pathname.startsWith(`${p}/`)
-          )
-        ) {
+        // Enforce role-based route protection (default-deny for CASHIER, SUPER_ADMIN-only for User Management)
+        if (!isRouteAllowedForRole(location.pathname, effectiveRole)) {
           window.location.href = "/index";
           return;
         }

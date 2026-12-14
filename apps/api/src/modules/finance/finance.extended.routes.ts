@@ -4,7 +4,12 @@ import { requireRoles } from "../../middleware/auth";
 import { UserRole } from "@dreamspos/shared";
 
 export const financeExtendedRouter = Router();
-const financeRoles = [UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.STORE_MANAGER];
+const financeRoles = [
+  UserRole.ADMIN,
+  UserRole.SUPER_ADMIN,
+  UserRole.STORE_MANAGER,
+  UserRole.ACCOUNTANT,
+];
 
 // --- INCOME CATEGORIES ---
 financeExtendedRouter.get("/income-categories", async (req: Request, res: Response, next: NextFunction) => {

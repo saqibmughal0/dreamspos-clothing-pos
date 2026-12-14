@@ -1,8 +1,64 @@
 import { prisma } from "@dreamspos/database";
-import { AppError, BadRequestError, NotFoundError } from "../../utils/errors";
-import { deductAvailableSellableStockTx } from "../../utils/branchScope";
+import { AppError, BadRequestError, ForbiddenError, NotFoundError } from "../../utils/errors";
+import {
+  deductAvailableSellableStockTx,
+  isMultiBranchRole,
+  UNASSIGNED_STORE_SETUP_MESSAGE,
+} from "../../utils/branchScope";
 import { inventoryService } from "./inventory.service";
 import { stockNotificationsService } from "./stockNotifications.service";
+
+export type TransferLocationType = "WAREHOUSE" | "STORE";
+
+export interface TransferActor {
+  id?: string;
+  role?: string;
+  storeId?: string | null;
+}
+
+export interface TransferLocationMeta {
+  fromLocationType: TransferLocationType;
+  fromStoreId?: string | null;
+  fromStoreName?: string | null;
+  toLocationType: TransferLocationType;
+  toStoreId?: string | null;
+  toStoreName?: string | null;
+}
+
+export function parseTransferLocationMeta(rawNewValues?: string | null): TransferLocationMeta | null {
+  if (!rawNewValues) return null;
+  try {
+    const parsed = JSON.parse(rawNewValues);
+    if (!parsed || (!parsed.fromLocationType && !parsed.toLocationType)) return null;
+    const fromType: TransferLocationType =
+      String(parsed.fromLocationType || "WAREHOUSE").toUpperCase() === "STORE" ? "STORE" : "WAREHOUSE";
+    const toType: TransferLocationType =
+      String(parsed.toLocationType || "WAREHOUSE").toUpperCase() === "STORE" ? "STORE" : "WAREHOUSE";
+    return {
+      fromLocationType: fromType,
+      fromStoreId: parsed.fromStoreId || null,
+      fromStoreName: parsed.fromStoreName || null,
+      toLocationType: toType,
+      toStoreId: parsed.toStoreId || null,
+      toStoreName: parsed.toStoreName || null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function formatLocationDisplay(
+  locationType: TransferLocationType,
+  warehouseName: string,
+  storeName?: string | null
+) {
+  if (locationType === "STORE") {
+    const name = storeName || warehouseName || "—";
+    return { name, label: `${name} (Store)` };
+  }
+  const name = warehouseName || "—";
+  return { name, label: `${name} (Warehouse)` };
+}
 
 function roundQty(val: number): number {
   return Math.round((Number(val || 0) + Number.EPSILON) * 10000) / 10000;
@@ -22,23 +78,136 @@ function validateWholeNumberForPieces(qty: number, unitShortName?: string | null
 
 export class StockLifecycleService {
   /**
+   * Resolves a Warehouse or Store transfer endpoint to its underlying active Warehouse record.
+   * Uses persisted warehouses.store_id relationships only — never matches by name.
+   */
+  private async resolveTransferLocation(
+    companyId: string,
+    side: "source" | "destination",
+    input: {
+      locationType?: string;
+      warehouseId?: string | null;
+      storeId?: string | null;
+    }
+  ): Promise<{
+    locationType: TransferLocationType;
+    warehouse: any;
+    store: { id: string; name: string; code?: string | null; isActive?: boolean } | null;
+  }> {
+    const rawType = String(input.locationType || "WAREHOUSE").trim().toUpperCase();
+    if (rawType !== "WAREHOUSE" && rawType !== "STORE") {
+      throw new BadRequestError(`Invalid ${side} location type "${input.locationType}". Expected WAREHOUSE or STORE.`);
+    }
+    const locationType: TransferLocationType = rawType;
+    const cleanWarehouseId =
+      typeof input.warehouseId === "string" && input.warehouseId.trim() ? input.warehouseId.trim() : undefined;
+    const cleanStoreId =
+      typeof input.storeId === "string" && input.storeId.trim() ? input.storeId.trim() : undefined;
+
+    if (locationType === "WAREHOUSE") {
+      if (!cleanWarehouseId) {
+        throw new BadRequestError(`Please select a ${side} warehouse.`);
+      }
+      const wh = await prisma.warehouse.findFirst({
+        where: { id: cleanWarehouseId, companyId },
+        include: { store: { select: { id: true, name: true, code: true, isActive: true } } },
+      });
+      if (!wh) {
+        throw new NotFoundError(
+          side === "source"
+            ? "Source warehouse not found for your company."
+            : "Destination warehouse not found for your company."
+        );
+      }
+      if ((wh as any).isActive === false || (wh as any).store?.isActive === false) {
+        throw new ForbiddenError(
+          side === "source"
+            ? "Cannot transfer stock from an inactive store/branch or warehouse."
+            : "Cannot transfer or allocate stock into an inactive store/branch or warehouse."
+        );
+      }
+      return { locationType: "WAREHOUSE", warehouse: wh, store: (wh as any).store || null };
+    }
+
+    // locationType === "STORE"
+    if (!cleanStoreId) {
+      throw new BadRequestError(`Please select a ${side} store.`);
+    }
+    const store = await prisma.store.findFirst({
+      where: { id: cleanStoreId, companyId },
+      select: { id: true, name: true, code: true, isActive: true },
+    });
+    if (!store) {
+      throw new NotFoundError(
+        side === "source"
+          ? "Source store not found for your company."
+          : "Destination store not found for your company."
+      );
+    }
+    if (store.isActive === false) {
+      throw new ForbiddenError(
+        side === "source"
+          ? `Cannot transfer stock from inactive store "${store.name}".`
+          : `Cannot transfer or allocate stock into inactive store "${store.name}".`
+      );
+    }
+
+    const linkedWarehouses = await prisma.warehouse.findMany({
+      where: { companyId, storeId: store.id, isActive: true },
+      orderBy: { name: "asc" },
+    });
+
+    if (linkedWarehouses.length === 0) {
+      throw new BadRequestError(
+        `Store "${store.name}" has no active linked inventory warehouse configured. Link an active warehouse to this store in Warehouse Management before transferring stock.`
+      );
+    }
+
+    if (linkedWarehouses.length === 1) {
+      const onlyWh = linkedWarehouses[0];
+      if (cleanWarehouseId && cleanWarehouseId !== onlyWh.id) {
+        throw new BadRequestError(
+          `Selected ${side} warehouse does not belong to store "${store.name}".`
+        );
+      }
+      return { locationType: "STORE", warehouse: onlyWh, store };
+    }
+
+    // Multiple active warehouses linked to this store -> explicit selection required
+    if (!cleanWarehouseId) {
+      throw new BadRequestError(
+        `Store "${store.name}" has multiple linked warehouses. Please explicitly select the ${side} warehouse for this store.`
+      );
+    }
+    const matched = linkedWarehouses.find((w) => w.id === cleanWarehouseId);
+    if (!matched) {
+      throw new BadRequestError(
+        `Selected ${side} warehouse is not an active warehouse linked to store "${store.name}".`
+      );
+    }
+    return { locationType: "STORE", warehouse: matched, store };
+  }
+
+  /**
    * 1. Create a DRAFT Stock Transfer (does NOT deduct physical inventory)
    */
   async createDraftTransfer(
     companyId: string,
     input: {
-      fromWarehouseId: string;
-      toWarehouseId: string;
+      fromLocationType?: TransferLocationType;
+      fromWarehouseId?: string;
+      fromStoreId?: string;
+      toLocationType?: TransferLocationType;
+      toWarehouseId?: string;
+      toStoreId?: string;
       shippingCharge?: number;
       expectedArrivalAt?: string | null;
       notes?: string | null;
-      items: Array<{ productId: string; quantity: number; unitCost?: number }>;
+      items: Array<{ productId: string; variantId?: string | null; quantity: number; unitCost?: number }>;
     },
-    userId?: string
+    userId?: string,
+    actor?: TransferActor
   ) {
-    if (input.fromWarehouseId === input.toWarehouseId) {
-      throw new BadRequestError("Source and destination warehouses cannot be the same.");
-    }
     if (!Array.isArray(input.items) || input.items.length === 0) {
       throw new BadRequestError("At least one article is required for a stock transfer.");
     }
@@ -54,12 +223,48 @@ export class StockLifecycleService {
       }
     }
 
-    const [fromWh, toWh] = await Promise.all([
-      prisma.warehouse.findFirst({ where: { id: input.fromWarehouseId, companyId } }),
-      prisma.warehouse.findFirst({ where: { id: input.toWarehouseId, companyId } }),
-    ]);
-    if (!fromWh) throw new NotFoundError("Source warehouse not found for your company.");
-    if (!toWh) throw new NotFoundError("Destination warehouse not found for your company.");
+    // Fast pre-check for identical warehouse-to-warehouse IDs before DB lookups
+    if (
+      (!input.fromLocationType || input.fromLocationType === "WAREHOUSE") &&
+      (!input.toLocationType || input.toLocationType === "WAREHOUSE") &&
+      input.fromWarehouseId &&
+      input.fromWarehouseId === input.toWarehouseId
+    ) {
+      throw new BadRequestError("Source and destination warehouses cannot be the same.");
+    }
+
+    const fromResolved = await this.resolveTransferLocation(companyId, "source", {
+      locationType: input.fromLocationType,
+      warehouseId: input.fromWarehouseId,
+      storeId: input.fromStoreId,
+    });
+    const toResolved = await this.resolveTransferLocation(companyId, "destination", {
+      locationType: input.toLocationType,
+      warehouseId: input.toWarehouseId,
+      storeId: input.toStoreId,
+    });
+
+    const fromWh = fromResolved.warehouse;
+    const toWh = toResolved.warehouse;
+
+    if (fromWh.id === toWh.id) {
+      throw new BadRequestError(
+        "Source and destination resolve to the same underlying inventory warehouse. Please choose two distinct inventory locations."
+      );
+    }
+
+    // Branch-level authorization check for non-admin roles
+    if (actor && !isMultiBranchRole(actor.role)) {
+      const assignedStoreId = actor.storeId ? String(actor.storeId).trim() : "";
+      if (!assignedStoreId) {
+        throw new ForbiddenError(UNASSIGNED_STORE_SETUP_MESSAGE);
+      }
+      if ((fromWh as any).storeId !== assignedStoreId) {
+        throw new ForbiddenError(
+          "You are not authorized to initiate a stock transfer from a location outside your assigned branch."
+        );
+      }
+    }
 
     const products = await prisma.product.findMany({
       where: { id: { in: input.items.map((i) => i.productId) }, companyId },
@@ -74,6 +279,7 @@ export class StockLifecycleService {
       const unitCost = it.unitCost !== undefined ? Number(it.unitCost) : Number(prod.costPrice || 0);
       return {
         productId: prod.id,
+        ...(it.variantId ? { variantId: it.variantId } : {}),
         quantity: Number(it.quantity),
         dispatchedQty: 0,
         receivedSellableQty: 0,
@@ -99,34 +305,52 @@ export class StockLifecycleService {
         items: { create: itemCreates },
       },
       include: {
-        fromWarehouse: true,
-        toWarehouse: true,
+        fromWarehouse: { include: { store: { select: { id: true, name: true, code: true } } } },
+        toWarehouse: { include: { store: { select: { id: true, name: true, code: true } } } },
         items: { include: { product: { include: { unit: true } } } },
       },
     });
 
-    if (userId && prisma.auditLog?.create) {
+    const locationMeta: TransferLocationMeta = {
+      fromLocationType: fromResolved.locationType,
+      fromStoreId: fromResolved.store?.id || null,
+      fromStoreName: fromResolved.store?.name || null,
+      toLocationType: toResolved.locationType,
+      toStoreId: toResolved.store?.id || null,
+      toStoreName: toResolved.store?.name || null,
+    };
+
+    if (prisma.auditLog?.create) {
       await prisma.auditLog
         .create({
           data: {
-            userId,
+            userId: userId || null,
             action: "STOCK_TRANSFER_DRAFT_CREATED",
             entityType: "STOCK_TRANSFER",
             entityId: created.id,
-            newValues: JSON.stringify({ transferNumber: created.transferNumber, status: "DRAFT" }),
+            newValues: JSON.stringify({
+              transferNumber: created.transferNumber,
+              status: "DRAFT",
+              ...locationMeta,
+            }),
           },
         })
         .catch(() => {});
     }
 
-    return this.formatTransfer(created);
+    return this.formatTransfer(created, locationMeta);
   }
 
   /**
    * 2. Dispatch a DRAFT transfer (atomically deducts source sellable stock once -> enters IN_TRANSIT).
    * Does NOT add stock to destination until Stock Receiving confirms physical arrival.
    */
-  async dispatchTransfer(companyId: string, transferId: string, userId?: string) {
+  async dispatchTransfer(
+    companyId: string,
+    transferId: string,
+    userId?: string,
+    actor?: TransferActor
+  ) {
     const result = await prisma.$transaction(async (tx) => {
       if (typeof (tx as any).$queryRaw === "function") {
         await (tx as any).$queryRaw`SELECT id FROM stock_transfers WHERE id = ${transferId} AND company_id = ${companyId} FOR UPDATE`;
@@ -135,12 +359,35 @@ export class StockLifecycleService {
       const transfer = await tx.stockTransfer.findFirst({
         where: { id: transferId, companyId },
         include: {
-          fromWarehouse: true,
-          toWarehouse: true,
+          fromWarehouse: { include: { store: { select: { id: true, name: true, isActive: true } } } },
+          toWarehouse: { include: { store: { select: { id: true, name: true, isActive: true } } } },
           items: { include: { product: { include: { unit: true } } } },
         },
       });
       if (!transfer) throw new NotFoundError("Stock transfer not found.");
+
+      if (actor && !isMultiBranchRole(actor.role)) {
+        const assignedStoreId = actor.storeId ? String(actor.storeId).trim() : "";
+        if (!assignedStoreId) {
+          throw new ForbiddenError(UNASSIGNED_STORE_SETUP_MESSAGE);
+        }
+        if ((transfer.fromWarehouse as any)?.storeId !== assignedStoreId) {
+          throw new ForbiddenError(
+            "You are not authorized to dispatch a stock transfer from a location outside your assigned branch."
+          );
+        }
+      }
+
+      if (
+        (transfer.fromWarehouse as any)?.isActive === false ||
+        (transfer.fromWarehouse as any)?.store?.isActive === false ||
+        (transfer.toWarehouse as any)?.isActive === false ||
+        (transfer.toWarehouse as any)?.store?.isActive === false
+      ) {
+        throw new ForbiddenError(
+          "Cannot dispatch transfer because source or destination store/warehouse is inactive."
+        );
+      }
 
       const currentStatus = String(transfer.status || "").toUpperCase();
       if (!["DRAFT", "APPROVED", "PENDING_APPROVAL"].includes(currentStatus)) {
@@ -245,17 +492,35 @@ export class StockLifecycleService {
   async createAndDispatchTransfer(
     companyId: string,
     input: {
-      fromWarehouseId: string;
-      toWarehouseId: string;
+      fromLocationType?: TransferLocationType;
+      fromWarehouseId?: string;
+      fromStoreId?: string;
+      toLocationType?: TransferLocationType;
+      toWarehouseId?: string;
+      toStoreId?: string;
       shippingCharge?: number;
       expectedArrivalAt?: string | null;
       notes?: string | null;
-      items: Array<{ productId: string; quantity: number; unitCost?: number }>;
+      items: Array<{ productId: string; variantId?: string | null; quantity: number; unitCost?: number }>;
     },
-    userId?: string
+    userId?: string,
+    actor?: TransferActor
   ) {
-    const draft = await this.createDraftTransfer(companyId, input, userId);
-    return await this.dispatchTransfer(companyId, draft.id, userId);
+    const draft = await this.createDraftTransfer(companyId, input, userId, actor);
+    const dispatched = await this.dispatchTransfer(companyId, draft.id, userId, actor);
+    return {
+      ...dispatched,
+      fromLocationType: draft.fromLocationType,
+      fromStoreId: draft.fromStoreId,
+      fromStoreName: draft.fromStoreName,
+      fromLocationName: draft.fromLocationName,
+      fromLocationLabel: draft.fromLocationLabel,
+      toLocationType: draft.toLocationType,
+      toStoreId: draft.toStoreId,
+      toStoreName: draft.toStoreName,
+      toLocationName: draft.toLocationName,
+      toLocationLabel: draft.toLocationLabel,
+    };
   }
 
   /**
@@ -279,7 +544,8 @@ export class StockLifecycleService {
         remarks?: string | null;
       }>;
     },
-    userId?: string
+    userId?: string,
+    actor?: TransferActor
   ) {
     if (!Array.isArray(input.items) || input.items.length === 0) {
       throw new BadRequestError("Provide at least one item to receive.");
@@ -293,12 +559,24 @@ export class StockLifecycleService {
       const transfer = await tx.stockTransfer.findFirst({
         where: { id: transferId, companyId },
         include: {
-          fromWarehouse: true,
-          toWarehouse: true,
+          fromWarehouse: { include: { store: { select: { id: true, name: true } } } },
+          toWarehouse: { include: { store: { select: { id: true, name: true } } } },
           items: { include: { product: { include: { unit: true } } } },
         },
       });
       if (!transfer) throw new NotFoundError("Stock transfer not found.");
+
+      if (actor && !isMultiBranchRole(actor.role)) {
+        const assignedStoreId = actor.storeId ? String(actor.storeId).trim() : "";
+        if (!assignedStoreId) {
+          throw new ForbiddenError(UNASSIGNED_STORE_SETUP_MESSAGE);
+        }
+        if ((transfer.toWarehouse as any)?.storeId !== assignedStoreId) {
+          throw new ForbiddenError(
+            "You are not authorized to receive stock for a destination outside your assigned branch."
+          );
+        }
+      }
 
       const allowedReceiveStatuses = ["DISPATCHED", "IN_TRANSIT", "PARTIALLY_RECEIVED", "RECEIVING_DISCREPANCY"];
       if (!allowedReceiveStatuses.includes(String(transfer.status || "").toUpperCase())) {
@@ -733,13 +1011,34 @@ export class StockLifecycleService {
       status?: string;
       fromWarehouseId?: string;
       toWarehouseId?: string;
+      fromStoreId?: string;
+      toStoreId?: string;
       search?: string;
       onlyInTransit?: boolean;
-    } = {}
+    } = {},
+    actor?: TransferActor
   ) {
     const where: any = { companyId };
+    const andClauses: any[] = [];
+
     if (filters.fromWarehouseId) where.fromWarehouseId = filters.fromWarehouseId;
     if (filters.toWarehouseId) where.toWarehouseId = filters.toWarehouseId;
+    if (filters.fromStoreId) andClauses.push({ fromWarehouse: { storeId: filters.fromStoreId } });
+    if (filters.toStoreId) andClauses.push({ toWarehouse: { storeId: filters.toStoreId } });
+
+    if (actor && !isMultiBranchRole(actor.role)) {
+      const assignedStoreId = actor.storeId ? String(actor.storeId).trim() : "";
+      if (!assignedStoreId) {
+        throw new ForbiddenError(UNASSIGNED_STORE_SETUP_MESSAGE);
+      }
+      andClauses.push({
+        OR: [
+          { fromWarehouse: { storeId: assignedStoreId } },
+          { toWarehouse: { storeId: assignedStoreId } },
+        ],
+      });
+    }
+
     if (filters.onlyInTransit) {
       where.status = { in: ["DISPATCHED", "IN_TRANSIT", "PARTIALLY_RECEIVED", "RECEIVING_DISCREPANCY"] };
     } else if (filters.status && filters.status !== "ALL") {
@@ -747,17 +1046,24 @@ export class StockLifecycleService {
     }
     if (filters.search && filters.search.trim()) {
       const q = filters.search.trim();
-      where.OR = [
-        { transferNumber: { contains: q } },
-        { items: { some: { product: { OR: [{ name: { contains: q } }, { articleCode: { contains: q } }, { sku: { contains: q } }] } } } },
-      ];
+      andClauses.push({
+        OR: [
+          { transferNumber: { contains: q } },
+          { fromWarehouse: { name: { contains: q } } },
+          { toWarehouse: { name: { contains: q } } },
+          { items: { some: { product: { OR: [{ name: { contains: q } }, { articleCode: { contains: q } }, { sku: { contains: q } }] } } } },
+        ],
+      });
+    }
+    if (andClauses.length > 0) {
+      where.AND = andClauses;
     }
 
     const transfers = await prisma.stockTransfer.findMany({
       where,
       include: {
-        fromWarehouse: true,
-        toWarehouse: true,
+        fromWarehouse: { include: { store: { select: { id: true, name: true, code: true } } } },
+        toWarehouse: { include: { store: { select: { id: true, name: true, code: true } } } },
         items: { include: { product: { include: { unit: true } } } },
         receipts: { include: { items: true }, orderBy: { createdAt: "desc" } },
       },
@@ -765,7 +1071,30 @@ export class StockLifecycleService {
       take: 100,
     });
 
-    const formatted = transfers.map((t) => this.formatTransfer(t));
+    const locationMetaMap = new Map<string, TransferLocationMeta>();
+    const transferIds = transfers.map((t) => t.id);
+    if (transferIds.length > 0 && prisma.auditLog?.findMany) {
+      try {
+        const logs = await prisma.auditLog.findMany({
+          where: {
+            entityType: "STOCK_TRANSFER",
+            entityId: { in: transferIds },
+            action: "STOCK_TRANSFER_DRAFT_CREATED",
+          },
+          select: { entityId: true, newValues: true },
+        });
+        for (const log of logs) {
+          if (log.entityId && !locationMetaMap.has(log.entityId)) {
+            const parsed = parseTransferLocationMeta(log.newValues);
+            if (parsed) locationMetaMap.set(log.entityId, parsed);
+          }
+        }
+      } catch {
+        // Non-fatal
+      }
+    }
+
+    const formatted = transfers.map((t) => this.formatTransfer(t, locationMetaMap.get(t.id)));
 
     // Compute dynamic In-Transit KPIs
     const activeTransit = formatted.filter((t) =>
@@ -790,7 +1119,16 @@ export class StockLifecycleService {
     };
   }
 
-  private formatTransfer(t: any) {
+  private formatTransfer(t: any, locationMeta?: TransferLocationMeta | null) {
+    const fromLocationType: TransferLocationType = locationMeta?.fromLocationType || "WAREHOUSE";
+    const toLocationType: TransferLocationType = locationMeta?.toLocationType || "WAREHOUSE";
+    const fromStoreId = locationMeta?.fromStoreId || t.fromWarehouse?.storeId || null;
+    const toStoreId = locationMeta?.toStoreId || t.toWarehouse?.storeId || null;
+    const fromStoreName = locationMeta?.fromStoreName || t.fromWarehouse?.store?.name || null;
+    const toStoreName = locationMeta?.toStoreName || t.toWarehouse?.store?.name || null;
+    const fromDisp = formatLocationDisplay(fromLocationType, t.fromWarehouse?.name || "", fromStoreName);
+    const toDisp = formatLocationDisplay(toLocationType, t.toWarehouse?.name || "", toStoreName);
+
     const isLegacyCompleted =
       t.status === "COMPLETED" &&
       (t.items || []).every((i: any) => Number(i.dispatchedQty || 0) === 0 && Number(i.receivedSellableQty || 0) === 0);
@@ -835,8 +1173,18 @@ export class StockLifecycleService {
       transferNumber: t.transferNumber,
       fromWarehouseId: t.fromWarehouseId,
       fromWarehouseName: t.fromWarehouse?.name || "",
+      fromLocationType,
+      fromStoreId,
+      fromStoreName,
+      fromLocationName: fromDisp.name,
+      fromLocationLabel: fromDisp.label,
       toWarehouseId: t.toWarehouseId,
       toWarehouseName: t.toWarehouse?.name || "",
+      toLocationType,
+      toStoreId,
+      toStoreName,
+      toLocationName: toDisp.name,
+      toLocationLabel: toDisp.label,
       status: t.status,
       shippingCharge: Number(t.shippingCharge || 0),
       notes: t.notes || "",

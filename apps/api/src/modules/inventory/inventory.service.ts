@@ -1,7 +1,11 @@
 import { prisma } from "@dreamspos/database";
 import { StockAdjustmentCreateInput, StockTransferCreateInput } from "@dreamspos/shared";
-import { AppError } from "../../utils/errors";
-import { deductAvailableSellableStockTx } from "../../utils/branchScope";
+import { AppError, ForbiddenError } from "../../utils/errors";
+import {
+  deductAvailableSellableStockTx,
+  isMultiBranchRole,
+  UNASSIGNED_STORE_SETUP_MESSAGE,
+} from "../../utils/branchScope";
 
 export class InventoryService {
   /**
@@ -522,7 +526,10 @@ export class InventoryService {
     return await prisma.$transaction(async tx => {
       const [fromWh, toWh] = await Promise.all([
         tx.warehouse.findFirst({ where: { id: input.fromWarehouseId, companyId } }),
-        tx.warehouse.findFirst({ where: { id: input.toWarehouseId, companyId } })
+        tx.warehouse.findFirst({
+          where: { id: input.toWarehouseId, companyId },
+          include: { store: { select: { id: true, name: true, isActive: true } } }
+        })
       ]);
 
       if (!fromWh) {
@@ -530,6 +537,12 @@ export class InventoryService {
       }
       if (!toWh) {
         throw new AppError(404, "Destination warehouse not found for your company.");
+      }
+      if ((toWh as any).isActive === false || (toWh as any).store?.isActive === false) {
+        throw new AppError(
+          403,
+          "Cannot transfer or allocate stock into an inactive store/branch or warehouse."
+        );
       }
 
       const transferNumber =
@@ -973,25 +986,59 @@ export class InventoryService {
    */
   async listTransfers(
     companyId: string,
-    options: { fromWarehouseId?: string; toWarehouseId?: string; search?: string; page?: number; limit?: number }
+    options: {
+      fromWarehouseId?: string;
+      toWarehouseId?: string;
+      fromStoreId?: string;
+      toStoreId?: string;
+      search?: string;
+      page?: number;
+      limit?: number;
+    },
+    actor?: { id?: string; role?: string; storeId?: string | null }
   ) {
     const page = Math.max(1, options.page || 1);
     const limit = Math.min(200, Math.max(1, options.limit || 50));
     const skip = (page - 1) * limit;
 
     const where: any = { companyId };
+    const andClauses: any[] = [];
+
     if (options.fromWarehouseId) where.fromWarehouseId = options.fromWarehouseId;
     if (options.toWarehouseId) where.toWarehouseId = options.toWarehouseId;
+    if (options.fromStoreId) andClauses.push({ fromWarehouse: { storeId: options.fromStoreId } });
+    if (options.toStoreId) andClauses.push({ toWarehouse: { storeId: options.toStoreId } });
+
+    if (actor && !isMultiBranchRole(actor.role)) {
+      const assignedStoreId = actor.storeId ? String(actor.storeId).trim() : "";
+      if (!assignedStoreId) {
+        throw new ForbiddenError(UNASSIGNED_STORE_SETUP_MESSAGE);
+      }
+      andClauses.push({
+        OR: [
+          { fromWarehouse: { storeId: assignedStoreId } },
+          { toWarehouse: { storeId: assignedStoreId } },
+        ],
+      });
+    }
+
     if (options.search && options.search.trim()) {
       const q = options.search.trim();
-      where.OR = [
-        { transferNumber: { contains: q } },
-        { notes: { contains: q } },
-        { fromWarehouse: { name: { contains: q } } },
-        { toWarehouse: { name: { contains: q } } },
-        { items: { some: { product: { name: { contains: q } } } } },
-        { items: { some: { product: { sku: { contains: q } } } } }
-      ];
+      andClauses.push({
+        OR: [
+          { transferNumber: { contains: q } },
+          { notes: { contains: q } },
+          { fromWarehouse: { name: { contains: q } } },
+          { toWarehouse: { name: { contains: q } } },
+          { items: { some: { product: { name: { contains: q } } } } },
+          { items: { some: { product: { sku: { contains: q } } } } },
+          { items: { some: { product: { articleCode: { contains: q } } } } }
+        ]
+      });
+    }
+
+    if (andClauses.length > 0) {
+      where.AND = andClauses;
     }
 
     const [transfers, total] = await Promise.all([
@@ -1000,8 +1047,8 @@ export class InventoryService {
         skip,
         take: limit,
         include: {
-          fromWarehouse: true,
-          toWarehouse: true,
+          fromWarehouse: { include: { store: { select: { id: true, name: true, code: true } } } },
+          toWarehouse: { include: { store: { select: { id: true, name: true, code: true } } } },
           items: {
             include: { product: true, variant: true }
           }
@@ -1012,6 +1059,17 @@ export class InventoryService {
     ]);
 
     const creatorMap = new Map<string, { id: string; name: string; avatar: string | null }>();
+    const locationMetaMap = new Map<
+      string,
+      {
+        fromLocationType: "WAREHOUSE" | "STORE";
+        fromStoreId: string | null;
+        fromStoreName: string | null;
+        toLocationType: "WAREHOUSE" | "STORE";
+        toStoreId: string | null;
+        toStoreName: string | null;
+      }
+    >();
     const transferIds = transfers.map(t => t.id);
     if (transferIds.length > 0 && prisma.auditLog?.findMany) {
       try {
@@ -1033,6 +1091,29 @@ export class InventoryService {
               avatar: log.user.avatar || null
             });
           }
+          if (log.entityId && !locationMetaMap.has(log.entityId) && log.newValues) {
+            try {
+              const parsed = JSON.parse(log.newValues);
+              if (parsed && (parsed.fromLocationType || parsed.toLocationType)) {
+                locationMetaMap.set(log.entityId, {
+                  fromLocationType:
+                    String(parsed.fromLocationType || "WAREHOUSE").toUpperCase() === "STORE"
+                      ? "STORE"
+                      : "WAREHOUSE",
+                  fromStoreId: parsed.fromStoreId || null,
+                  fromStoreName: parsed.fromStoreName || null,
+                  toLocationType:
+                    String(parsed.toLocationType || "WAREHOUSE").toUpperCase() === "STORE"
+                      ? "STORE"
+                      : "WAREHOUSE",
+                  toStoreId: parsed.toStoreId || null,
+                  toStoreName: parsed.toStoreName || null,
+                });
+              }
+            } catch {
+              // Ignore non-JSON audit values
+            }
+          }
         }
       } catch {
         // Non-fatal
@@ -1040,34 +1121,69 @@ export class InventoryService {
     }
 
     return {
-      items: transfers.map(t => ({
-        id: t.id,
-        transferNumber: t.transferNumber,
-        fromWarehouseId: t.fromWarehouseId,
-        fromWarehouseName: t.fromWarehouse.name,
-        toWarehouseId: t.toWarehouseId,
-        toWarehouseName: t.toWarehouse.name,
-        shippingCharge: Number(t.shippingCharge),
-        status: t.status,
-        itemCount: t.items.length,
-        totalQuantity: t.items.reduce((sum, i) => sum + Number(i.quantity), 0),
-        notes: t.notes,
-        createdBy: creatorMap.get(t.id) || null,
-        items: t.items.map(i => ({
-          id: i.id,
-          productId: i.productId,
-          productName: i.product.name,
-          productSku: i.product.sku,
-          variantId: i.variantId,
-          variantSku: i.variant?.sku || null,
-          size: i.variant?.size || null,
-          color: i.variant?.color || null,
-          quantity: Number(i.quantity),
-          unitCost: Number(i.unitCost),
-          subtotal: Number(i.subtotal)
-        })),
-        createdAt: t.createdAt.toISOString()
-      })),
+      items: transfers.map(t => {
+        const meta = locationMetaMap.get(t.id);
+        const fromLocationType = meta?.fromLocationType || "WAREHOUSE";
+        const toLocationType = meta?.toLocationType || "WAREHOUSE";
+        const fromStoreId = meta?.fromStoreId || (t.fromWarehouse as any)?.storeId || null;
+        const toStoreId = meta?.toStoreId || (t.toWarehouse as any)?.storeId || null;
+        const fromStoreName = meta?.fromStoreName || (t.fromWarehouse as any)?.store?.name || null;
+        const toStoreName = meta?.toStoreName || (t.toWarehouse as any)?.store?.name || null;
+        const fromLocationName =
+          fromLocationType === "STORE" ? fromStoreName || t.fromWarehouse.name : t.fromWarehouse.name;
+        const toLocationName =
+          toLocationType === "STORE" ? toStoreName || t.toWarehouse.name : t.toWarehouse.name;
+        const fromLocationLabel =
+          fromLocationType === "STORE"
+            ? `${fromLocationName} (Store)`
+            : `${fromLocationName} (Warehouse)`;
+        const toLocationLabel =
+          toLocationType === "STORE"
+            ? `${toLocationName} (Store)`
+            : `${toLocationName} (Warehouse)`;
+
+        return {
+          id: t.id,
+          transferNumber: t.transferNumber,
+          fromWarehouseId: t.fromWarehouseId,
+          fromWarehouseName: t.fromWarehouse.name,
+          fromLocationType,
+          fromStoreId,
+          fromStoreName,
+          fromLocationName,
+          fromLocationLabel,
+          toWarehouseId: t.toWarehouseId,
+          toWarehouseName: t.toWarehouse.name,
+          toLocationType,
+          toStoreId,
+          toStoreName,
+          toLocationName,
+          toLocationLabel,
+          shippingCharge: Number(t.shippingCharge),
+          status: t.status,
+          itemCount: t.items.length,
+          totalQuantity: t.items.reduce((sum, i) => sum + Number(i.quantity), 0),
+          notes: t.notes,
+          createdBy: creatorMap.get(t.id) || null,
+          items: t.items.map(i => ({
+            id: i.id,
+            productId: i.productId,
+            productName: i.product.name,
+            productSku: i.product.sku,
+            productArticleCode: i.product.articleCode || null,
+            variantId: i.variantId,
+            variantSku: i.variant?.sku || null,
+            size: i.variant?.size || null,
+            color: i.variant?.color || null,
+            quantity: Number(i.quantity),
+            unitCost: Number(i.unitCost),
+            subtotal: Number(i.subtotal)
+          })),
+          dispatchedAt: t.dispatchedAt ? t.dispatchedAt.toISOString() : null,
+          completedAt: t.completedAt ? t.completedAt.toISOString() : null,
+          createdAt: t.createdAt.toISOString()
+        };
+      }),
       meta: {
         total,
         page,
@@ -1079,8 +1195,48 @@ export class InventoryService {
 
   /**
    * Inventory Valuation Report
+   * Supports optional storeId and warehouseId filtering (applied BEFORE aggregation).
    */
-  async getValuation(companyId: string) {
+  async getValuation(
+    companyId: string,
+    options?: { storeId?: string; warehouseId?: string }
+  ) {
+    const cleanStoreId =
+      typeof options?.storeId === "string" && options.storeId.trim() && options.storeId.trim() !== "ALL"
+        ? options.storeId.trim()
+        : undefined;
+    const cleanWarehouseId =
+      typeof options?.warehouseId === "string" && options.warehouseId.trim() && options.warehouseId.trim() !== "ALL"
+        ? options.warehouseId.trim()
+        : undefined;
+    const isLocationFiltered = Boolean(cleanStoreId || cleanWarehouseId);
+
+    let allowedWarehouseIds: string[] | undefined;
+    if (isLocationFiltered) {
+      const matchedWarehouses = await prisma.warehouse.findMany({
+        where: {
+          companyId,
+          ...(cleanStoreId ? { storeId: cleanStoreId } : {}),
+          ...(cleanWarehouseId ? { id: cleanWarehouseId } : {}),
+        },
+        select: { id: true },
+      });
+      allowedWarehouseIds = matchedWarehouses.map((w) => w.id);
+      if (allowedWarehouseIds.length === 0) {
+        return {
+          summary: {
+            totalProducts: 0,
+            totalQuantity: 0,
+            totalCostValue: 0,
+            totalRetailValue: 0,
+            totalPotentialProfit: 0,
+            overallMargin: 0,
+          },
+          items: [],
+        };
+      }
+    }
+
     const [products, inTransitTransfers, damagedRows] = await Promise.all([
       prisma.product.findMany({
         where: { companyId, isActive: true },
@@ -1089,24 +1245,43 @@ export class InventoryService {
           unit: { select: { shortName: true } },
           variants: { where: { isActive: true } },
           stockBalances: {
+            ...(allowedWarehouseIds
+              ? { where: { warehouseId: { in: allowedWarehouseIds } } }
+              : {}),
             include: {
-              warehouse: { select: { id: true, name: true } }
-            }
-          }
-        }
+              warehouse: {
+                select: {
+                  id: true,
+                  name: true,
+                  storeId: true,
+                  store: { select: { id: true, name: true, isActive: true } },
+                },
+              },
+            },
+          },
+        },
       }),
       prisma.stockTransfer?.findMany
         ? prisma.stockTransfer.findMany({
             where: {
               companyId,
               status: { in: ["DISPATCHED", "IN_TRANSIT", "PARTIALLY_RECEIVED", "RECEIVING_DISCREPANCY"] },
+              ...(allowedWarehouseIds
+                ? { toWarehouseId: { in: allowedWarehouseIds } }
+                : {}),
             },
             include: { items: true },
           })
         : Promise.resolve([]),
       prisma.damagedStock?.findMany
         ? prisma.damagedStock.findMany({
-            where: { companyId, remainingQty: { gt: 0 } },
+            where: {
+              companyId,
+              remainingQty: { gt: 0 },
+              ...(allowedWarehouseIds
+                ? { warehouseId: { in: allowedWarehouseIds } }
+                : {}),
+            },
           })
         : Promise.resolve([]),
     ]);
@@ -1136,18 +1311,27 @@ export class InventoryService {
       }
     }
 
+    const scopedProducts = isLocationFiltered
+      ? products.filter(
+          (p) =>
+            p.stockBalances.length > 0 ||
+            (inTransitByProduct[p.id] || 0) > 0 ||
+            (damagedByProduct[p.id] || 0) > 0
+        )
+      : products;
+
     let totalQuantity = 0;
     let totalCostValue = 0;
     let totalRetailValue = 0;
 
-    const productBreakdown = products.map(p => {
+    const productBreakdown = scopedProducts.map(p => {
       const warehouseStock = p.stockBalances.reduce((acc, b) => acc + Number(b.quantity), 0);
       const reservedStock = p.stockBalances.reduce(
         (acc, b) => acc + Number((b as any).reservedQuantity || 0),
         0
       );
       const variantStock = p.variants.reduce((acc, v) => acc + Number(v.stockQty), 0);
-      const qty = Math.max(warehouseStock, variantStock);
+      const qty = isLocationFiltered ? warehouseStock : Math.max(warehouseStock, variantStock);
       const availableStock = Math.max(
         0,
         Math.round((qty - reservedStock + Number.EPSILON) * 10000) / 10000
@@ -1177,6 +1361,7 @@ export class InventoryService {
         name: p.name,
         articleCode: p.articleCode,
         sku: p.sku,
+        barcode: (p as any).barcode || "",
         image: p.image,
         category: p.category?.name || "—",
         unit: p.unit?.shortName || "Pcs",
@@ -1190,7 +1375,11 @@ export class InventoryService {
         consolidatedAccountedStock,
         warehouseStock,
         variantStock,
-        stockMismatch: p.variants.length > 0 && p.stockBalances.length > 0 && warehouseStock !== variantStock,
+        stockMismatch:
+          !isLocationFiltered &&
+          p.variants.length > 0 &&
+          p.stockBalances.length > 0 &&
+          warehouseStock !== variantStock,
         stockStatus,
         warehouses: p.stockBalances.map(b => {
           const bPhys = Number(b.quantity);
@@ -1198,6 +1387,8 @@ export class InventoryService {
           return {
             warehouseId: b.warehouseId,
             warehouseName: b.warehouse?.name || "Main Warehouse",
+            storeId: (b.warehouse as any)?.storeId || null,
+            storeName: (b.warehouse as any)?.store?.name || null,
             quantity: bPhys,
             reservedQuantity: bRes,
             availableQuantity: Math.max(0, Math.round((bPhys - bRes + Number.EPSILON) * 10000) / 10000),
@@ -1226,7 +1417,7 @@ export class InventoryService {
 
     return {
       summary: {
-        totalProducts: products.length,
+        totalProducts: scopedProducts.length,
         totalQuantity,
         totalCostValue,
         totalRetailValue,

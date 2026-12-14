@@ -11,6 +11,7 @@ import {
   exportCategoriesToExcel,
   exportCategoriesToPdf,
 } from "../../core/utils/productExport";
+import { canDeleteOperationalRecords } from "../../core/utils/rbac";
 
 const CategoryList = () => {
   const [dataSource, setDataSource] = useState([]);
@@ -269,17 +270,19 @@ const CategoryList = () => {
             >
               <i data-feather="edit" className="feather-edit"></i>
             </Link>
-            <button
-              type="button"
-              className="btn btn-link p-2 text-danger border-0"
-              title="Delete Category"
-              onClick={() => {
-                setDeleteError("");
-                setDeleteTarget(record);
-              }}
-            >
-              <i data-feather="trash-2" className="feather-trash-2"></i>
-            </button>
+            {canDeleteOperationalRecords() && (
+              <button
+                type="button"
+                className="btn btn-link p-2 text-danger border-0"
+                title="Delete Category"
+                onClick={() => {
+                  setDeleteError("");
+                  setDeleteTarget(record);
+                }}
+              >
+                <i data-feather="trash-2" className="feather-trash-2"></i>
+              </button>
+            )}
           </div>
         </div>
       ),

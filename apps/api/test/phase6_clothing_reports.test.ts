@@ -145,11 +145,11 @@ describe("Phase 6: Clothing Analytics, Reports, RBAC & Business Settings", () =>
       expect(hasPermission(UserRole.STORE_MANAGER, "inventory.adjust")).toBe(true);
       expect(hasPermission(UserRole.STORE_MANAGER, "settings.update")).toBe(false);
 
-      // 3. Cashier can scan barcodes, checkout, and print receipts, but CANNOT adjust inventory or view profit/loss
+      // 3. Cashier can scan barcodes, checkout, print receipts, and adjust stock via validated workflow, but CANNOT access finance ledger or delete products
       expect(hasPermission(UserRole.CASHIER, "pos.checkout")).toBe(true);
       expect(hasPermission(UserRole.CASHIER, "pos.barcode_scan")).toBe(true);
       expect(hasPermission(UserRole.CASHIER, "pos.receipt")).toBe(true);
-      expect(hasPermission(UserRole.CASHIER, "inventory.adjust")).toBe(false);
+      expect(hasPermission(UserRole.CASHIER, "inventory.adjust")).toBe(true);
       expect(hasPermission(UserRole.CASHIER, "finance.ledger")).toBe(false);
       expect(hasPermission(UserRole.CASHIER, "products.delete")).toBe(false);
 

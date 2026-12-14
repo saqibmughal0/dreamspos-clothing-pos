@@ -148,8 +148,8 @@ const InTransitStock = () => {
                     items.map((tr) => (
                       <tr key={tr.id}>
                         <td className="fw-semibold">{tr.transferNumber}</td>
-                        <td>{tr.fromWarehouseName}</td>
-                        <td>{tr.toWarehouseName}</td>
+                        <td>{tr.fromLocationLabel || tr.fromWarehouseName}</td>
+                        <td>{tr.toLocationLabel || tr.toWarehouseName}</td>
                         <td>{tr.dispatchedAt ? new Date(tr.dispatchedAt).toLocaleString() : "—"}</td>
                         <td className="text-end">{tr.totalArticles}</td>
                         <td className="text-end">{tr.dispatchedQty}</td>

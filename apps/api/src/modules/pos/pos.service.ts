@@ -264,6 +264,12 @@ export class PosService {
         );
       }
 
+      if ((activeSession.register?.store as any)?.isActive === false) {
+        throw new ForbiddenError(
+          "This store/branch is currently inactive and cannot initiate new POS sales."
+        );
+      }
+
       // Enforce authoritative branch from the active cash register session (never trust manipulated frontend storeId)
       const sessionStoreId = activeSession.register.storeId;
       if (

@@ -800,6 +800,7 @@ export function exportManageStockToPdf(rows, filters = {}) {
   const generatedAt = new Date().toLocaleString("en-PK");
   const filterParts = [];
   if (filters.search) filterParts.push(`Search: "${filters.search}"`);
+  if (filters.store && filters.store !== "ALL") filterParts.push(`Store: ${filters.store}`);
   if (filters.warehouse && filters.warehouse !== "ALL") filterParts.push(`Warehouse: ${filters.warehouse}`);
   if (filters.status && filters.status !== "ALL") filterParts.push(`Status: ${filters.status}`);
   const filterSummary = filterParts.length > 0 ? `Filters: ${filterParts.join(" | ")}` : "Filters: All Inventory";
@@ -809,7 +810,6 @@ export function exportManageStockToPdf(rows, filters = {}) {
     String(idx + 1),
     r.productName || "—",
     r.sku || r.articleCode || "—",
-    r.variantsSummary || "Standard",
     r.warehouseDisplay || "—",
     `${Number(r.quantity || 0)} ${r.unit || "Pcs"}`,
     r.stockStatus || "In Stock",
@@ -817,7 +817,7 @@ export function exportManageStockToPdf(rows, filters = {}) {
 
   autoTable(doc, {
     startY: 78,
-    head: [["#", "Product Name", "SKU / Article", "Variants (Color / Size)", "Warehouse", "Current Stock", "Status"]],
+    head: [["#", "Product Name", "SKU / Article", "Warehouse", "Current Stock", "Status"]],
     body: tableRows,
     theme: "grid",
     headStyles: {
@@ -836,13 +836,12 @@ export function exportManageStockToPdf(rows, filters = {}) {
       fillColor: [244, 247, 252],
     },
     columnStyles: {
-      0: { cellWidth: 28, halign: "center" },
-      1: { cellWidth: 165 },
-      2: { cellWidth: 100 },
-      3: { cellWidth: 180 },
-      4: { cellWidth: 120 },
-      5: { cellWidth: 82, halign: "right" },
-      6: { cellWidth: 82, halign: "center" },
+      0: { cellWidth: 32, halign: "center" },
+      1: { cellWidth: 235 },
+      2: { cellWidth: 135 },
+      3: { cellWidth: 175 },
+      4: { cellWidth: 95, halign: "right" },
+      5: { cellWidth: 90, halign: "center" },
     },
     didDrawPage: (data) => {
       doc.setFontSize(8);
@@ -864,7 +863,6 @@ export function exportManageStockToExcel(rows) {
   const data = rows.map((r) => ({
     "Product Name": escapeSpreadsheetCell(r.productName || ""),
     "SKU / Article Code": escapeSpreadsheetCell(r.sku || r.articleCode || ""),
-    "Variants": escapeSpreadsheetCell(r.variantsSummary || "Standard"),
     "Warehouse": escapeSpreadsheetCell(r.warehouseDisplay || ""),
     "Current Stock": Number(r.quantity || 0),
     "Unit": escapeSpreadsheetCell(r.unit || "Pcs"),
@@ -873,10 +871,9 @@ export function exportManageStockToExcel(rows) {
 
   const worksheet = XLSX.utils.json_to_sheet(data);
   worksheet["!cols"] = [
-    { wch: 28 },
-    { wch: 18 },
     { wch: 30 },
-    { wch: 22 },
+    { wch: 20 },
+    { wch: 24 },
     { wch: 14 },
     { wch: 10 },
     { wch: 14 },
@@ -1055,9 +1052,9 @@ export function exportStockTransfersToPdf(rows, filters = {}) {
   const tableRows = rows.map((r, idx) => [
     String(idx + 1),
     r.refNumber || r.transferNumber || "—",
-    r.date || "—",
-    r.fromWarehouse || "—",
-    r.toWarehouse || "—",
+    r.dateTimeDisplay || r.date || "—",
+    r.fromLocationLabel || r.fromWarehouse || "—",
+    r.toLocationLabel || r.toWarehouse || "—",
     String(Number(r.noOfProducts || 0)),
     String(Number(r.totalQuantity || 0)),
     r.status || "COMPLETED",
@@ -1069,9 +1066,9 @@ export function exportStockTransfersToPdf(rows, filters = {}) {
     head: [[
       "#",
       "Transfer Ref",
-      "Date",
-      "From Warehouse",
-      "To Warehouse",
+      "Date & Time",
+      "From Location",
+      "To Location",
       "Products",
       "Total Qty",
       "Status",
@@ -1124,9 +1121,9 @@ export function exportStockTransfersToPdf(rows, filters = {}) {
 export function exportStockTransfersToExcel(rows) {
   const data = rows.map((r) => ({
     "Transfer Reference": escapeSpreadsheetCell(r.refNumber || r.transferNumber || ""),
-    "Date": escapeSpreadsheetCell(r.date || ""),
-    "From Warehouse": escapeSpreadsheetCell(r.fromWarehouse || ""),
-    "To Warehouse": escapeSpreadsheetCell(r.toWarehouse || ""),
+    "Date & Time": escapeSpreadsheetCell(r.dateTimeDisplay || r.date || ""),
+    "From Location": escapeSpreadsheetCell(r.fromLocationLabel || r.fromWarehouse || ""),
+    "To Location": escapeSpreadsheetCell(r.toLocationLabel || r.toWarehouse || ""),
     "Number of Products": Number(r.noOfProducts || 0),
     "Total Quantity Transferred": Number(r.totalQuantity || 0),
     "Status": escapeSpreadsheetCell(r.status || "COMPLETED"),
@@ -1706,18 +1703,16 @@ export async function exportSingleInvoicePdf(sale, settings = {}, options = {}) 
     doc.text(String(val), pageWidth - margin - 8, rowY, { align: "right" });
   });
 
-  // Items Table
+  // Items Table (6 columns: Sr #, Article Code, Qty, Rate, Item Disc / Pcs, Amount)
   const itemRows = normalizedItems.map((it, idx) => {
     const variantParts = [it.color, it.size].filter(Boolean);
     const metaSuffix = variantParts.length ? `\n${variantParts.join(" / ")}` : "";
     return [
       String(idx + 1),
-      it.articleCode || "—",
-      `${it.name}${metaSuffix}`,
+      `${it.articleCode || "—"}${metaSuffix}`,
       String(it.quantity),
       fmtPkr(it.unitPrice),
       formatPerUnitDiscountDisplay(it.discountAmount, it.quantity, fmtPkr),
-      it.taxAmount > 0 ? fmtPkr(it.taxAmount) : "—",
       fmtPkr(it.totalPrice),
     ];
   });
@@ -1725,7 +1720,7 @@ export async function exportSingleInvoicePdf(sale, settings = {}, options = {}) 
   autoTable(doc, {
     startY: metaTopY + metaHeight + 12,
     margin: { left: margin, right: margin },
-    head: [["Sr #", "Article Code", "Item Name", "Qty", "Rate", "Item Disc / Pcs", "Tax", "Amount"]],
+    head: [["Sr #", "Article Code", "Qty", "Rate", "Item Disc / Pcs", "Amount"]],
     body: itemRows,
     theme: "grid",
     headStyles: {
@@ -1744,14 +1739,12 @@ export async function exportSingleInvoicePdf(sale, settings = {}, options = {}) 
       lineWidth: 0.4,
     },
     columnStyles: {
-      0: { cellWidth: 26, halign: "center" },
-      1: { cellWidth: 84, halign: "left" },
-      2: { cellWidth: "auto" },
-      3: { cellWidth: 30, halign: "center" },
-      4: { cellWidth: 62, halign: "right" },
-      5: { cellWidth: 82, halign: "right" },
-      6: { cellWidth: 46, halign: "right" },
-      7: { cellWidth: 68, halign: "right", fontStyle: "bold" },
+      0: { cellWidth: 34, halign: "center" },
+      1: { cellWidth: "auto", halign: "left" },
+      2: { cellWidth: 46, halign: "right" },
+      3: { cellWidth: 82, halign: "right" },
+      4: { cellWidth: 96, halign: "right" },
+      5: { cellWidth: 88, halign: "right", fontStyle: "bold" },
     },
   });
 
@@ -4344,16 +4337,25 @@ export function exportStoresToPdf(rows, filters = {}) {
     48
   );
 
+  const fmtStoreStock = (s) => {
+    if (s.stockDisplay) return String(s.stockDisplay);
+    const num = Number(s.totalStock ?? 0);
+    const safe = Number.isFinite(num) ? num : 0;
+    return `${new Intl.NumberFormat("en-US", { maximumFractionDigits: 4 }).format(safe)} Pcs`;
+  };
+  const fmtStoreStatus = (s) => s.status || (s.isActive === false ? "Inactive" : "Active");
+
   autoTable(doc, {
     startY: 78,
-    head: [["#", "Store Name", "Store Code", "Phone Number", "Address", "Status"]],
+    head: [["#", "Store Name", "Store Code", "Phone Number", "Address", "Stock", "Status"]],
     body: rows.map((s, idx) => [
       String(idx + 1),
       String(s.name || ""),
       String(s.code || "—"),
       String(s.phone || "—"),
       String(s.address || "—"),
-      String(s.status || (s.isActive ? "Active" : "Inactive")),
+      fmtStoreStock(s),
+      fmtStoreStatus(s),
     ]),
     headStyles: {
       fillColor: [30, 98, 236], // #1E62EC Royal Blue
@@ -4372,12 +4374,13 @@ export function exportStoresToPdf(rows, filters = {}) {
       fillColor: [244, 247, 252],
     },
     columnStyles: {
-      0: { cellWidth: 32, halign: "center" },
-      1: { cellWidth: 175 },
-      2: { cellWidth: 100 },
-      3: { cellWidth: 120 },
-      4: { cellWidth: 268 },
-      5: { cellWidth: 75, halign: "center" },
+      0: { cellWidth: 30, halign: "center" },
+      1: { cellWidth: 160 },
+      2: { cellWidth: 90 },
+      3: { cellWidth: 110 },
+      4: { cellWidth: 230 },
+      5: { cellWidth: 80, halign: "right" },
+      6: { cellWidth: 70, halign: "center" },
     },
     margin: { left: 36, right: 36 },
     didDrawPage: (data) => {
@@ -4393,12 +4396,19 @@ export function exportStoresToPdf(rows, filters = {}) {
 }
 
 export function exportStoresToExcel(rows) {
+  const fmtStoreStock = (s) => {
+    if (s.stockDisplay) return String(s.stockDisplay);
+    const num = Number(s.totalStock ?? 0);
+    const safe = Number.isFinite(num) ? num : 0;
+    return `${new Intl.NumberFormat("en-US", { maximumFractionDigits: 4 }).format(safe)} Pcs`;
+  };
   const data = rows.map((s) => ({
     "Store Name": escapeSpreadsheetCell(s.name || ""),
     "Code": escapeSpreadsheetCell(s.code || "—"),
     "Phone": escapeSpreadsheetCell(s.phone || "—"),
     "Address": escapeSpreadsheetCell(s.address || "—"),
-    "Status": escapeSpreadsheetCell(s.status || (s.isActive ? "Active" : "Inactive")),
+    "Stock": escapeSpreadsheetCell(fmtStoreStock(s)),
+    "Status": escapeSpreadsheetCell(s.status || (s.isActive === false ? "Inactive" : "Active")),
   }));
 
   const worksheet = XLSX.utils.json_to_sheet(data);
@@ -4407,6 +4417,7 @@ export function exportStoresToExcel(rows) {
     { wch: 16 },
     { wch: 18 },
     { wch: 36 },
+    { wch: 16 },
     { wch: 12 },
   ];
 
@@ -4454,15 +4465,25 @@ export function exportWarehousesToPdf(rows, filters = {}) {
     48
   );
 
+  const fmtWhStock = (w) => {
+    if (w.stockDisplay) return String(w.stockDisplay);
+    const num = Number(w.totalStock ?? 0);
+    const safe = Number.isFinite(num) ? num : 0;
+    return `${new Intl.NumberFormat("en-US", { maximumFractionDigits: 4 }).format(safe)} Pcs`;
+  };
+  const fmtWhStatus = (w) => w.status || (w.isActive === false ? "Inactive" : "Active");
+
   autoTable(doc, {
     startY: 78,
-    head: [["#", "Warehouse Name", "Warehouse Code", "Phone Number", "Address", "Created On"]],
+    head: [["#", "Warehouse Name", "Warehouse Code", "Phone Number", "Address", "Stock", "Status", "Created On"]],
     body: rows.map((w, idx) => [
       String(idx + 1),
       String(w.warehouse || w.name || ""),
       String(w.code || "—"),
       String(w.phone || "—"),
       String(w.address || "—"),
+      fmtWhStock(w),
+      fmtWhStatus(w),
       String(w.createdon || (w.createdAt ? new Date(w.createdAt).toLocaleDateString("en-PK") : "—")),
     ]),
     headStyles: {
@@ -4482,12 +4503,14 @@ export function exportWarehousesToPdf(rows, filters = {}) {
       fillColor: [244, 247, 252],
     },
     columnStyles: {
-      0: { cellWidth: 32, halign: "center" },
-      1: { cellWidth: 175 },
-      2: { cellWidth: 100 },
-      3: { cellWidth: 115 },
-      4: { cellWidth: 253 },
-      5: { cellWidth: 95, halign: "center" },
+      0: { cellWidth: 28, halign: "center" },
+      1: { cellWidth: 145 },
+      2: { cellWidth: 85 },
+      3: { cellWidth: 100 },
+      4: { cellWidth: 192 },
+      5: { cellWidth: 75, halign: "right" },
+      6: { cellWidth: 65, halign: "center" },
+      7: { cellWidth: 80, halign: "center" },
     },
     margin: { left: 36, right: 36 },
     didDrawPage: (data) => {
@@ -4503,11 +4526,19 @@ export function exportWarehousesToPdf(rows, filters = {}) {
 }
 
 export function exportWarehousesToExcel(rows) {
+  const fmtWhStock = (w) => {
+    if (w.stockDisplay) return String(w.stockDisplay);
+    const num = Number(w.totalStock ?? 0);
+    const safe = Number.isFinite(num) ? num : 0;
+    return `${new Intl.NumberFormat("en-US", { maximumFractionDigits: 4 }).format(safe)} Pcs`;
+  };
   const data = rows.map((w) => ({
     "Warehouse Name": escapeSpreadsheetCell(w.warehouse || w.name || ""),
     "Code": escapeSpreadsheetCell(w.code || "—"),
     "Phone": escapeSpreadsheetCell(w.phone || "—"),
     "Address": escapeSpreadsheetCell(w.address || "—"),
+    "Stock": escapeSpreadsheetCell(fmtWhStock(w)),
+    "Status": escapeSpreadsheetCell(w.status || (w.isActive === false ? "Inactive" : "Active")),
     "Created On": escapeSpreadsheetCell(
       w.createdon || (w.createdAt ? new Date(w.createdAt).toLocaleDateString("en-PK") : "—")
     ),
@@ -4519,6 +4550,8 @@ export function exportWarehousesToExcel(rows) {
     { wch: 16 },
     { wch: 18 },
     { wch: 36 },
+    { wch: 16 },
+    { wch: 12 },
     { wch: 16 },
   ];
 

@@ -5,11 +5,21 @@ import { UserRole } from "@dreamspos/shared";
 
 export const dashboardRouter = Router();
 
+const dashboardFinancialRoles = [
+  UserRole.SUPER_ADMIN,
+  UserRole.ADMIN,
+  UserRole.STORE_MANAGER,
+  UserRole.CASHIER,
+  UserRole.ACCOUNTANT,
+];
+
 dashboardRouter.use(authenticate);
-dashboardRouter.use(requireRoles([UserRole.SUPER_ADMIN, UserRole.ADMIN, UserRole.STORE_MANAGER]));
+dashboardRouter.use(
+  requireRoles([...dashboardFinancialRoles, UserRole.INVENTORY, UserRole.SUPERVISOR])
+);
 
 dashboardRouter.get("/summary", dashboardController.getSummary);
-dashboardRouter.get("/analytics", dashboardController.getClothingAnalytics);
-dashboardRouter.get("/transactions", dashboardController.getRecentTransactions);
+dashboardRouter.get("/analytics", requireRoles(dashboardFinancialRoles), dashboardController.getClothingAnalytics);
+dashboardRouter.get("/transactions", requireRoles(dashboardFinancialRoles), dashboardController.getRecentTransactions);
 dashboardRouter.get("/overview", dashboardController.getOverview);
-dashboardRouter.get("/cash-register", dashboardController.getCashRegister);
+dashboardRouter.get("/cash-register", requireRoles(dashboardFinancialRoles), dashboardController.getCashRegister);
