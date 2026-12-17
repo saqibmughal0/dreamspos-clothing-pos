@@ -390,7 +390,7 @@ describe("Product List Operations — Export, Import, Creator Attribution & Safe
   it("9. Editing a simplified non-variant product updates fields without overwriting or duplicating stock", async () => {
     const tx: any = {
       product: {
-        findFirst: vi.fn().mockResolvedValue({ id: prodId, companyId: companyA, sku: "LAWN-025" }),
+        findFirst: vi.fn().mockResolvedValue({ id: prodId, companyId: companyA, sku: "LAWN-025", costPrice: 1500, sellingPrice: 2500 }),
         update: vi.fn().mockResolvedValue({ id: prodId, name: "Lawn Suit Updated", sellingPrice: 2700 }),
       },
       productVariant: { create: vi.fn(), update: vi.fn() },

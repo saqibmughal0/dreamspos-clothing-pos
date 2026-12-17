@@ -2,13 +2,17 @@ import { describe, it, expect } from "vitest";
 import fs from "fs";
 import path from "path";
 import {
+  formatDateFilterLabel,
+  formatDateKeyDDMMYYYY,
   formatKarachiDateTime,
   formatTransferLocationLabel,
   getAvailableSellableStockAtWarehouse,
   getIndependentWarehouses,
+  getKarachiDateKey,
   getTransferableProducts,
   isInternalStoreLocation,
   matchesLocationFilter,
+  matchesTransferDateFilter,
   resolveEndpointWarehouse,
   resolveTransferTimestamp,
   validateTransferEndpoints,
@@ -30,16 +34,31 @@ describe("Stock Transfer Component & Lifecycle Regression", () => {
     expect(source).toContain("To Location Type");
     expect(source).toContain("Bulk Add Products");
     expect(source).toContain("handleCloseAddModal");
-    expect(source).toContain("<th>Product</th>");
+    expect(source).toContain("stock-transfer-modal-close-btn");
     expect(source).toContain("<th>Article Code</th>");
+    expect(source).toContain("Price (Rs)");
     expect(source).toContain("Action");
     expect(source).not.toContain("<th>Variant</th>");
     expect(source).not.toContain("Variant (Color / Size)");
     expect(source).not.toContain("At least <strong>two warehouses</strong> are required");
+    expect(source).not.toContain("Item Discount");
+    expect(source).not.toContain("Overall Discount");
+    expect(source).not.toContain("Grand Total");
     expect(source).toContain('title: "Products"');
     expect(source).not.toContain('title: "No Of Products"');
+    expect(source).toContain('title: "Quantity"');
+    expect(source).not.toContain('title: "Quantity Transferred"');
     expect(source).toContain('title: "Date & Time"');
-    expect(source).toContain("Date &amp; Time:");
+    expect(source).toContain('title="Print Transfer Slip"');
+    expect(source).toContain("ti-printer");
+    expect(source).toContain("stock-transfer-print-btn");
+    expect(source).toContain("#101E40");
+    expect(source).toContain("#FFFFFF");
+    expect(source).toContain("#E2E2E2");
+    expect(source).toContain("border-radius: 8px");
+    expect(source).toContain("StockTransferSlipModal");
+    expect(source).not.toContain('title="Receive In-Transit Stock"');
+    expect(source).not.toContain('title="View Transfer Details"');
   });
 
   it("exports From Location and To Location with location types in PDF and Excel", () => {
@@ -56,10 +75,14 @@ describe("Stock Transfer Component & Lifecycle Regression", () => {
     expect(pdfBlock).toContain("From Location");
     expect(pdfBlock).toContain("To Location");
     expect(pdfBlock).toContain("Date & Time");
+    expect(pdfBlock).toContain('"Quantity"');
+    expect(pdfBlock).not.toContain('"Total Qty"');
     expect(pdfBlock).toContain("r.fromLocationLabel");
     expect(excelBlock).toContain('"From Location"');
     expect(excelBlock).toContain('"To Location"');
     expect(excelBlock).toContain('"Date & Time"');
+    expect(excelBlock).toContain('"Quantity"');
+    expect(excelBlock).not.toContain('"Total Quantity Transferred"');
   });
 });
 
@@ -246,5 +269,124 @@ describe("Stock Transfer Location Resolution & Available Stock Helpers", () => {
     });
     expect(legacy.displayWithLabel).toBe("01/10/2026 — 02:15:30 PM (Created)");
     expect(legacy.label).toBe("Created");
+  });
+
+  it("filters stock transfers accurately in Asia/Karachi across all 7 date presets and formats DD/MM/YYYY labels", () => {
+    // Reference "now": 2026-12-16 15:00:00 PKT (10:00:00Z)
+    const refNow = new Date("2026-12-16T10:00:00.000Z");
+
+    // 2026-12-15T20:00:00Z -> 2026-12-16 01:00:00 AM PKT (TODAY in Asia/Karachi!)
+    const tTodayMidnightPkt = {
+      status: "IN_TRANSIT",
+      dispatchedAt: "2026-12-15T20:00:00.000Z",
+      date: "16/12/2026",
+    };
+    const tYesterday = {
+      status: "COMPLETED",
+      dispatchedAt: "2026-12-15T08:00:00.000Z",
+      date: "15/12/2026",
+    };
+    const tSixDaysAgo = {
+      status: "COMPLETED",
+      dispatchedAt: "2026-12-10T08:00:00.000Z",
+      date: "10/12/2026",
+    };
+    const tEightDaysAgo = {
+      status: "COMPLETED",
+      dispatchedAt: "2026-12-08T08:00:00.000Z",
+      date: "08/12/2026",
+    };
+    const tLastMonth = {
+      status: "COMPLETED",
+      dispatchedAt: "2026-11-28T08:00:00.000Z",
+      date: "28/11/2026",
+    };
+
+    expect(getKarachiDateKey("2026-12-15T20:00:00.000Z")).toBe("2026-12-16");
+    expect(formatDateKeyDDMMYYYY("2026-12-16")).toBe("16/12/2026");
+
+    // ALL
+    expect(matchesTransferDateFilter(tLastMonth, { preset: "ALL" }, refNow)).toBe(true);
+
+    // TODAY (Asia/Karachi midnight boundary)
+    expect(matchesTransferDateFilter(tTodayMidnightPkt, { preset: "TODAY" }, refNow)).toBe(true);
+    expect(matchesTransferDateFilter(tYesterday, { preset: "TODAY" }, refNow)).toBe(false);
+
+    // YESTERDAY
+    expect(matchesTransferDateFilter(tYesterday, { preset: "YESTERDAY" }, refNow)).toBe(true);
+    expect(matchesTransferDateFilter(tTodayMidnightPkt, { preset: "YESTERDAY" }, refNow)).toBe(false);
+
+    // LAST_7_DAYS (Dec 10 through Dec 16 inclusive)
+    expect(matchesTransferDateFilter(tTodayMidnightPkt, { preset: "LAST_7_DAYS" }, refNow)).toBe(true);
+    expect(matchesTransferDateFilter(tSixDaysAgo, { preset: "LAST_7_DAYS" }, refNow)).toBe(true);
+    expect(matchesTransferDateFilter(tEightDaysAgo, { preset: "LAST_7_DAYS" }, refNow)).toBe(false);
+
+    // THIS_MONTH (December 2026)
+    expect(matchesTransferDateFilter(tEightDaysAgo, { preset: "THIS_MONTH" }, refNow)).toBe(true);
+    expect(matchesTransferDateFilter(tLastMonth, { preset: "THIS_MONTH" }, refNow)).toBe(false);
+
+    // SPECIFIC_DATE
+    expect(
+      matchesTransferDateFilter(tSixDaysAgo, { preset: "SPECIFIC_DATE", specificDate: "2026-12-10" }, refNow)
+    ).toBe(true);
+    expect(
+      matchesTransferDateFilter(tYesterday, { preset: "SPECIFIC_DATE", specificDate: "2026-12-10" }, refNow)
+    ).toBe(false);
+
+    // CUSTOM_RANGE (including inverted start/end normalization)
+    expect(
+      matchesTransferDateFilter(
+        tSixDaysAgo,
+        { preset: "CUSTOM_RANGE", startDate: "2026-12-15", endDate: "2026-12-09" },
+        refNow
+      )
+    ).toBe(true);
+    expect(
+      matchesTransferDateFilter(
+        tEightDaysAgo,
+        { preset: "CUSTOM_RANGE", startDate: "2026-12-09", endDate: "2026-12-15" },
+        refNow
+      )
+    ).toBe(false);
+
+    // Label formatting in DD/MM/YYYY
+    expect(formatDateFilterLabel({ preset: "ALL" })).toBe("Select Date");
+    expect(formatDateFilterLabel({ preset: "TODAY" })).toBe("Today");
+    expect(formatDateFilterLabel({ preset: "SPECIFIC_DATE", specificDate: "2026-12-16" })).toBe("16/12/2026");
+    expect(
+      formatDateFilterLabel({ preset: "CUSTOM_RANGE", startDate: "2026-12-10", endDate: "2026-12-16" })
+    ).toBe("10/12/2026 - 16/12/2026");
+  });
+
+  it("renders search icon, Date Filter with all 7 presets, and exact single-row filter order in stockTransfer.jsx", () => {
+    const filePath = path.resolve(__dirname, "stockTransfer.jsx");
+    const source = fs.readFileSync(filePath, "utf-8");
+
+    expect(source).toContain("ti ti-search stock-transfer-search-icon");
+    expect(source).toContain("ti ti-calendar");
+    expect(source).toContain('aria-label="Select Date"');
+    expect(source).toContain("All Dates");
+    expect(source).toContain("Today");
+    expect(source).toContain("Yesterday");
+    expect(source).toContain("Last 7 Days");
+    expect(source).toContain("This Month");
+    expect(source).toContain("Select Specific Date");
+    expect(source).toContain("Custom Date Range");
+    expect(source).toContain("Clear date filter");
+    // Guard against stale dateFilter ReferenceError in Table props
+    expect(source).not.toMatch(/\$\{dateFilter\}/);
+    expect(source).toContain("${datePreset}|${specificDate}|${customStartDate}|${customEndDate}|${sortBy}");
+
+    // Verify exact filter toolbar order: Search Bar | Date Filter | From Location | To Location | Sort By
+    const searchIdx = source.indexOf("stock-transfer-search-wrap");
+    const dateIdx = source.indexOf("stock-transfer-date-wrap");
+    const fromIdx = source.indexOf('aria-label="Filter by From Location"');
+    const toIdx = source.indexOf('aria-label="Filter by To Location"');
+    const sortIdx = source.indexOf('aria-label="Sort stock transfers"');
+    expect(searchIdx).toBeGreaterThan(0);
+    expect(dateIdx).toBeGreaterThan(searchIdx);
+    expect(fromIdx).toBeGreaterThan(dateIdx);
+    expect(toIdx).toBeGreaterThan(fromIdx);
+    expect(sortIdx).toBeGreaterThan(toIdx);
   });
 });

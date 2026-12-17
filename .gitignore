@@ -42,6 +42,8 @@ backups/
 apps/api/uploads/
 uploads/
 
-# Template raw archives
+# Template raw archives & local deployment ZIPs
 template-extract/*.zip
 template-extract/*.rar
+pos-frontend-*.zip
+*.dump

@@ -1290,7 +1290,7 @@ export class UserService {
       {
         code: UserRole.CASHIER,
         name: "Cashier",
-        description: "Operational View & Create access across POS, Sales, Stock, Expenses, Customers, HRM, and approved Reports (Edit/Delete restricted).",
+        description: "Operational View & Create access across POS, Sales, Stock, Expenses, Customers, HRM, approved Reports, and own-store Invoice Settings (View/Edit only, no Delete).",
         assignableInAddUser: true,
         usersTotal: counts.CASHIER.total,
         usersActive: counts.CASHIER.active,
@@ -1335,6 +1335,7 @@ export class UserService {
       { module: "Assign Admin / Cashier Roles", SUPER_ADMIN: "Full Access", ADMIN: "No Access", CASHIER: "No Access" },
       { module: "Roles & Permissions", SUPER_ADMIN: "Full Access", ADMIN: "No Access", CASHIER: "No Access" },
       { module: "Delete Account Requests", SUPER_ADMIN: "Full Access", ADMIN: "No Access", CASHIER: "No Access" },
+      { module: "Invoice Settings", SUPER_ADMIN: "All Stores (View & Edit)", ADMIN: "All Stores (View & Edit)", CASHIER: "Assigned Store (View & Edit, No Delete)" },
       { module: "Security-Critical Settings", SUPER_ADMIN: "Full Access", ADMIN: "No Access", CASHIER: "No Access" },
       { module: "Logout", SUPER_ADMIN: "Allowed", ADMIN: "Allowed", CASHIER: "Allowed" },
     ];

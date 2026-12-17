@@ -3,6 +3,8 @@ import { PosCheckoutInput, UserRole, hasPermission } from "@dreamspos/shared";
 import { addMoney, subMoney, mulMoney, roundMoney } from "../../utils/decimal";
 import { AppError, ForbiddenError } from "../../utils/errors";
 import { postLedgerEntryTx, deriveInvoicePaymentStatus, isInvoiceOverdue } from "../customer-credit/customerCredit.service";
+import { storeInvoiceSettingsService } from "../settings/storeInvoiceSettings.service";
+import { assertLinesNotBelowCostPrice } from "../../utils/minSellingPrice";
 import {
   deductAvailableSellableStockTx,
   formatRegisterDisplay,
@@ -44,6 +46,7 @@ export interface ProductExchangeReturnItemInput {
   quantity: number;
   isRestocked?: boolean;
   condition?: string;
+  remarks?: string | null;
 }
 
 export interface ProductExchangeReplacementItemInput {
@@ -62,6 +65,8 @@ export interface ProductExchangeInput {
   orderDiscount?: number;
   orderTax?: number;
   payments?: Array<{ method: string; amount: number; referenceNumber?: string }>;
+  refundMethod?: string | null;
+  refundReferenceNumber?: string | null;
   useAdvanceAmount?: number;
   dueDate?: string | null;
   allowCreditOverride?: boolean;
@@ -135,6 +140,13 @@ export class SaleService {
 
       let subtotal = 0;
       let totalTax = 0;
+      const minPriceLines: Array<{
+        productName: string;
+        quantity: number;
+        unitPrice: number;
+        unitCostPrice: number | null;
+        lineDiscount: number;
+      }> = [];
       const lineItems: Array<{
         productId: string;
         variantId: string | null;
@@ -201,6 +213,18 @@ export class SaleService {
         subtotal = addMoney(subtotal, lineNet);
         totalTax = addMoney(totalTax, lineTax);
 
+        const resolvedUnitCost =
+          variant?.costPrice !== null && variant?.costPrice !== undefined
+            ? Number(variant.costPrice)
+            : Number(product.costPrice);
+        minPriceLines.push({
+          productName: product.name,
+          quantity: reqItem.quantity,
+          unitPrice,
+          unitCostPrice: resolvedUnitCost,
+          lineDiscount,
+        });
+
         lineItems.push({
           productId: product.id,
           variantId: variant?.id || null,
@@ -233,6 +257,9 @@ export class SaleService {
         }
         effectiveOrderDiscount = rawOrderDisc;
       }
+
+      // Global minimum selling price protection (ALL roles including Admin & Super Admin, tax excluded)
+      assertLinesNotBelowCostPrice(minPriceLines, effectiveOrderDiscount);
 
       const manualOrderTax = Math.max(0, roundMoney(Number((input as any).orderTax ?? 0)));
       const combinedTotalTax = roundMoney(addMoney(totalTax, manualOrderTax));
@@ -297,10 +324,20 @@ export class SaleService {
       const channelPrefix = String((input as any).channel || "ONLINE").toUpperCase() === "MANUAL" ? "INV" : "ONL";
       const invoiceNumber = `${channelPrefix}-${dateStr}-${Date.now().toString().slice(-4)}-${Math.floor(Math.random() * 90 + 10)}`;
 
+      const onlineInvoiceSnapshot = await storeInvoiceSettingsService.resolveSaleInvoiceSnapshot(
+        tx,
+        companyId,
+        storeId
+      );
+
       const sale = await tx.sale.create({
         data: {
           companyId,
           storeId,
+          storeAddressSnapshot: onlineInvoiceSnapshot.storeAddressSnapshot,
+          storePhoneSnapshot: onlineInvoiceSnapshot.storePhoneSnapshot,
+          storeWhatsappSnapshot: onlineInvoiceSnapshot.storeWhatsappSnapshot,
+          invoiceSettingsSnapshot: onlineInvoiceSnapshot.invoiceSettingsSnapshot,
           customerId: input.customerId || null,
           cashierId,
           invoiceNumber,
@@ -657,7 +694,13 @@ export class SaleService {
     });
   }
 
-  async processReturn(companyId: string, storeId: string, input: SalesReturnInput, cashierId?: string) {
+  async processReturn(
+    companyId: string,
+    storeId: string,
+    input: SalesReturnInput,
+    cashierId?: string,
+    userRole?: UserRole
+  ) {
     const refundMethod = String(input?.refundMethod || "").trim().toUpperCase();
     if (!ALLOWED_REFUND_METHODS.has(refundMethod)) {
       throw new AppError(
@@ -687,20 +730,22 @@ export class SaleService {
     }
 
     return await prisma.$transaction(async (tx) => {
-      // Cash refunds require an active open cash register shift for this company
-      if (refundMethod === "CASH" && cashierId) {
-        const activeSession = await tx.cashRegisterSession.findFirst({
+      // Load active open register session if cashier is logged in (mandatory for CASH refunds)
+      let activeSession: any = null;
+      if (cashierId && tx.cashRegisterSession?.findFirst) {
+        activeSession = await tx.cashRegisterSession.findFirst({
           where: {
             userId: cashierId,
             status: "OPEN",
             register: { store: { companyId } },
           },
+          include: { register: true },
         });
-        if (!activeSession) {
-          throw new ForbiddenError(
-            "An active cash register shift is required to process cash refunds. Please open the cash register first."
-          );
-        }
+      }
+      if (refundMethod === "CASH" && cashierId && !activeSession) {
+        throw new ForbiddenError(
+          "An active cash register shift is required to process cash refunds. Please open the cash register first."
+        );
       }
 
       const sale = await tx.sale.findFirst({
@@ -737,6 +782,27 @@ export class SaleService {
         );
       }
 
+      // Enforce strict branch/store isolation for non-multi-branch roles (e.g. CASHIER)
+      if (userRole && !isMultiBranchRole(userRole)) {
+        if (!storeId) {
+          throw new ForbiddenError(
+            "Forbidden: Your account is not assigned to an authorized store."
+          );
+        }
+        if (sale.storeId && sale.storeId !== storeId) {
+          throw new ForbiddenError(
+            "Forbidden: You cannot process returns for an invoice belonging to another store/branch."
+          );
+        }
+      }
+
+      if (refundMethod === "STORE_CREDIT" && !sale.customerId) {
+        throw new AppError(
+          400,
+          "Customer Credit refund is only available for registered customers. Select Cash or Bank Transfer for walk-in invoices."
+        );
+      }
+
       let resolvedStoreId = sale.storeId || storeId;
       if (!resolvedStoreId) {
         const defaultStore = await tx.store.findFirst({
@@ -751,7 +817,8 @@ export class SaleService {
 
       const warehouse = input.warehouseId
         ? await tx.warehouse.findFirst({ where: { id: input.warehouseId, companyId } })
-        : await tx.warehouse.findFirst({ where: { companyId }, orderBy: { createdAt: "asc" } });
+        : (await resolveWarehouseForStore(tx, companyId, resolvedStoreId)) ||
+          (await tx.warehouse.findFirst({ where: { companyId }, orderBy: { createdAt: "asc" } }));
 
       if (input.warehouseId && !warehouse) {
         throw new AppError(404, "Selected warehouse was not found for your company.");
@@ -822,7 +889,13 @@ export class SaleService {
 
         calculatedRefund = addMoney(calculatedRefund, itemRefund);
 
-        const isRestocked = reqItem.isRestocked !== undefined ? Boolean(reqItem.isRestocked) : true;
+        const rawCondition = String(reqItem.condition || "SELLABLE").trim().toUpperCase();
+        const isDamagedCondition = rawCondition === "DAMAGED" || rawCondition === "DEFECTIVE";
+        const isRestocked = isDamagedCondition
+          ? false
+          : reqItem.isRestocked !== undefined
+            ? Boolean(reqItem.isRestocked)
+            : true;
 
         preparedItems.push({
           saleItemId: saleItem.id,
@@ -831,8 +904,11 @@ export class SaleService {
           quantity: reqQty,
           refundAmount: itemRefund,
           isRestocked,
-          productName: saleItem.product?.name || "Product"
-        });
+          productName: saleItem.product?.name || "Product",
+          condition: rawCondition,
+          articleCode: saleItem.product?.articleCode || null,
+          sku: saleItem.variant?.sku || saleItem.product?.sku || null,
+        } as any);
       }
 
       const alreadyRefundedTotal = (sale.returns || []).reduce((sum: number, r: any) => {
@@ -867,13 +943,20 @@ export class SaleService {
         finalRefundAmount = requestedRefund;
       }
 
+      // Handle unpaid / partially paid invoices: adjust outstanding due balance FIRST before issuing monetary payout
+      const currentSaleDue = roundMoney(Number(sale.dueAmount || 0));
+      const dueReduction = sale.customerId
+        ? roundMoney(Math.min(currentSaleDue, finalRefundAmount))
+        : 0;
+      const eligiblePostDueRefund = roundMoney(Math.max(0, subMoney(finalRefundAmount, dueReduction)));
+
       // Guard monetary payouts against unpaid/partial invoices
-      if (sale.paidAmount !== undefined && sale.paidAmount !== null && Number(sale.dueAmount || 0) > 0 && refundMethod !== "STORE_CREDIT") {
+      if (sale.paidAmount !== undefined && sale.paidAmount !== null && currentSaleDue > 0 && refundMethod !== "STORE_CREDIT") {
         const remainingPaid = Math.max(0, roundMoney(subMoney(Number(sale.paidAmount), alreadyRefundedTotal)));
-        if (finalRefundAmount > addMoney(remainingPaid, 0.01)) {
+        if (eligiblePostDueRefund > addMoney(remainingPaid, 0.01)) {
           throw new AppError(
             400,
-            `Monetary refund (Rs ${finalRefundAmount.toFixed(2)}) exceeds remaining paid amount on this invoice (Rs ${remainingPaid.toFixed(2)}). Reduce refund amount or use Store Credit.`
+            `Monetary refund (Rs ${eligiblePostDueRefund.toFixed(2)}) exceeds remaining paid amount on this invoice (Rs ${remainingPaid.toFixed(2)}). Reduce refund amount or use Store Credit.`
           );
         }
       }
@@ -931,9 +1014,25 @@ export class SaleService {
         }
       });
 
-      // Apply inventory restocking ONLY for items marked isRestocked === true
+      // Apply inventory restocking ONLY for sellable items (isRestocked === true),
+      // and still record a stock movement audit entry for damaged/defective returns without adding to sellable stock
       for (const it of preparedItems) {
-        if (!it.isRestocked) continue;
+        if (!it.isRestocked) {
+          if (warehouse && tx.stockMovement?.create) {
+            await tx.stockMovement.create({
+              data: {
+                productId: it.productId,
+                warehouseId: warehouse.id,
+                type: "DAMAGE",
+                quantity: it.quantity,
+                referenceType: "SALES_RETURN_DAMAGED",
+                referenceId: salesReturn.id,
+                notes: `Damaged/Defective Sales Return ${returnNumber} for ${sale.invoiceNumber} (not restocked to sellable inventory)`
+              }
+            });
+          }
+          continue;
+        }
 
         if (it.variantId) {
           await tx.productVariant.update({
@@ -975,11 +1074,10 @@ export class SaleService {
       }
 
       // Integrate sales return with customer credit balance, invoice due, advance & lifetime ledger
-      if (sale.customerId && finalRefundAmount > 0) {
-        const currentSaleDue = roundMoney(Number(sale.dueAmount || 0));
-        const dueReduction = roundMoney(Math.min(currentSaleDue, finalRefundAmount));
-        const excessCredit = roundMoney(Math.max(0, subMoney(finalRefundAmount, dueReduction)));
+      const advanceCredit = sale.customerId && refundMethod === "STORE_CREDIT" ? eligiblePostDueRefund : 0;
+      const monetaryRefundOutflow = refundMethod === "STORE_CREDIT" ? 0 : eligiblePostDueRefund;
 
+      if (sale.customerId && finalRefundAmount > 0) {
         if (dueReduction > 0 && tx.sale?.update) {
           const newDue = roundMoney(Math.max(0, subMoney(currentSaleDue, dueReduction)));
           const newEffectivePaid = roundMoney(subMoney(Number(sale.totalAmount || 0), newDue));
@@ -992,7 +1090,6 @@ export class SaleService {
           });
         }
 
-        const advanceCredit = refundMethod === "STORE_CREDIT" ? excessCredit : 0;
         if (advanceCredit > 0 && tx.customer?.update) {
           await tx.customer.update({
             where: { id: sale.customerId },
@@ -1019,6 +1116,48 @@ export class SaleService {
         });
       }
 
+      // Update active cash register drawer cashOut ONLY when returning an invoice from a DIFFERENT shift
+      // (same-shift returns are already reconciled via getCashRefundsForSession, avoiding double-counting)
+      if (
+        refundMethod === "CASH" &&
+        monetaryRefundOutflow > 0 &&
+        activeSession &&
+        sale.registerSessionId !== activeSession.id &&
+        tx.cashRegisterSession?.update
+      ) {
+        await tx.cashRegisterSession.update({
+          where: { id: activeSession.id },
+          data: { cashOut: { increment: monetaryRefundOutflow } },
+        });
+      }
+
+      // Update Chart of Accounts Cash (1010) or Bank (1020) balance for monetary refund outflow
+      if (monetaryRefundOutflow > 0 && tx.account?.updateMany) {
+        const targetAcct = refundMethod === "CASH" ? "1010" : "1020";
+        await tx.account.updateMany({
+          where: { companyId, accountNumber: targetAcct },
+          data: { balance: { decrement: monetaryRefundOutflow } },
+        });
+      }
+
+      // Resolve store-specific Invoice Settings & cashier/register metadata for printable Return Receipt
+      const storeInvoiceSnap = await storeInvoiceSettingsService.resolveSaleInvoiceSnapshot(
+        tx,
+        companyId,
+        resolvedStoreId,
+        sale.store
+      );
+      let processedByName = (salesReturn as any).sale?.cashier?.name || "";
+      if (cashierId && tx.user?.findUnique) {
+        try {
+          const u = await tx.user.findUnique({ where: { id: cashierId }, select: { name: true, email: true } });
+          if (u?.name || u?.email) processedByName = u.name || u.email;
+        } catch {
+          // fallback to original sale cashier
+        }
+      }
+      const regDisplay = activeSession?.register ? formatRegisterDisplay(activeSession.register) : null;
+
       if (tx.auditLog?.create && cashierId) {
         await tx.auditLog.create({
           data: {
@@ -1030,7 +1169,12 @@ export class SaleService {
               returnNumber,
               saleId: sale.id,
               invoiceNumber: sale.invoiceNumber,
+              storeId: resolvedStoreId,
+              registerReference: regDisplay?.registerReference || null,
               refundAmount: finalRefundAmount,
+              dueReduction,
+              monetaryRefundOutflow,
+              advanceCredit,
               refundMethod,
               restockedCount: preparedItems.filter((i) => i.isRestocked).length,
               nonRestockedCount: preparedItems.filter((i) => !i.isRestocked).length
@@ -1043,9 +1187,36 @@ export class SaleService {
         ...salesReturn,
         returnId: salesReturn.id,
         returnNumber: salesReturn.returnNumber,
+        originalInvoiceNumber: sale.invoiceNumber,
+        storeId: resolvedStoreId,
+        storeName: storeInvoiceSnap.invoiceSettings.storeName || sale.store?.name || "",
+        storeAddress: storeInvoiceSnap.invoiceSettings.storeAddress || "",
+        storePhone: storeInvoiceSnap.invoiceSettings.phone || "",
+        storeWhatsapp: storeInvoiceSnap.invoiceSettings.whatsapp || "",
+        invoiceSettings: storeInvoiceSnap.invoiceSettings,
+        cashierName: processedByName,
+        registerReference: regDisplay?.registerReference || "",
+        customerName: sale.customer?.name || "Walk-in Customer",
+        customerPhone: sale.customer?.phone || "",
+        customerAddress: sale.customer?.address || "",
         refundAmount: Number(salesReturn.refundAmount),
+        dueReduction,
+        monetaryRefund: monetaryRefundOutflow,
+        advanceCredit,
         refundMethod: salesReturn.refundMethod,
+        reason: salesReturn.reason,
         itemsCount: salesReturn.items.length,
+        receiptItems: preparedItems.map((it: any) => ({
+          saleItemId: it.saleItemId,
+          productId: it.productId,
+          productName: it.productName,
+          articleCode: it.articleCode || null,
+          sku: it.sku || null,
+          quantity: it.quantity,
+          refundAmount: it.refundAmount,
+          condition: it.condition || (it.isRestocked ? "SELLABLE" : "DAMAGED"),
+          isRestocked: it.isRestocked,
+        })),
         createdAt: salesReturn.createdAt.toISOString()
       };
     });
@@ -1411,6 +1582,7 @@ export class SaleService {
         adjustmentAmount: number;
         isRestocked: boolean;
         condition: string;
+        remarks: string | null;
       }> = [];
 
       const seenReturnItemIds = new Set<string>();
@@ -1456,6 +1628,10 @@ export class SaleService {
           reqQty === origQty ? fullLineEligible : roundMoney((fullLineEligible / origQty) * reqQty);
 
         totalReturnValue = addMoney(totalReturnValue, adjustmentAmount);
+        const normalizedRemarks =
+          typeof reqRet.remarks === "string" && reqRet.remarks.trim().length > 0
+            ? reqRet.remarks.trim().slice(0, 500)
+            : null;
         preparedReturns.push({
           origItem,
           quantity: reqQty,
@@ -1463,6 +1639,7 @@ export class SaleService {
           adjustmentAmount,
           isRestocked: reqRet.isRestocked !== false,
           condition: reqRet.condition || (reqRet.isRestocked === false ? "DAMAGED" : "RESELLABLE"),
+          remarks: normalizedRemarks,
         });
       }
 
@@ -1578,6 +1755,18 @@ export class SaleService {
         effectiveNewOrderDiscount = roundedOrderDisc;
       }
 
+      // Global minimum selling price protection for replacement items (ALL roles, tax excluded)
+      assertLinesNotBelowCostPrice(
+        preparedReplacements.map((r) => ({
+          productName: r.product.name,
+          quantity: r.quantity,
+          unitPrice: r.unitPrice,
+          unitCostPrice: Number(r.product.costPrice),
+          lineDiscount: r.discountAmount,
+        })),
+        effectiveNewOrderDiscount
+      );
+
       const rawOrderTax = Number(input.orderTax || 0);
       if (!Number.isFinite(rawOrderTax) || rawOrderTax < 0) {
         throw new AppError(400, "Sales tax cannot be negative.");
@@ -1586,19 +1775,86 @@ export class SaleService {
       const newTotalTax = roundMoney(addMoney(newAutoItemTax, manualOrderTax));
       const newBillTotal = roundMoney(addMoney(Math.max(0, subMoney(newSubtotal, effectiveNewOrderDiscount)), newTotalTax));
 
-      // 6. Lower-value exchange policy protection (Scenario E)
-      if (newBillTotal < eligibleExchangeAdjustment) {
-        const excess = roundMoney(subMoney(eligibleExchangeAdjustment, newBillTotal));
-        throw new AppError(
-          400,
-          `Lower-value exchange is currently blocked pending refund/advance policy approval. New bill (Rs ${newBillTotal}) is lower than eligible previous bill adjustment (Rs ${eligibleExchangeAdjustment}) by Rs ${excess}.`
-        );
+      // 6. Flexible Exchange Adjustment (Scenarios A: Lower-Value Refund, B: Equal-Value, C: Higher-Value Payable)
+      const balanceDifference = roundMoney(subMoney(newBillTotal, eligibleExchangeAdjustment));
+      const remainingPayable = Math.max(0, balanceDifference);
+      const refundToCustomer = Math.max(0, roundMoney(subMoney(eligibleExchangeAdjustment, newBillTotal)));
+      const appliedAdjustmentToNewSale = roundMoney(Math.min(eligibleExchangeAdjustment, newBillTotal));
+
+      const SUPPORTED_REFUND_METHODS = ["CASH", "BANK_TRANSFER"] as const;
+      let resolvedRefundMethod: string | null = null;
+      const cleanRefundRef = typeof input.refundReferenceNumber === "string" && input.refundReferenceNumber.trim()
+        ? input.refundReferenceNumber.trim().slice(0, 120)
+        : null;
+
+      if (refundToCustomer > 0) {
+        const rawMethod = String(input.refundMethod || "").trim().toUpperCase();
+        if (!rawMethod) {
+          throw new AppError(400, "Refund payment method is required when refunding the customer.");
+        }
+        if (!(SUPPORTED_REFUND_METHODS as readonly string[]).includes(rawMethod)) {
+          throw new AppError(
+            400,
+            `Unsupported refund payment method "${rawMethod}". Supported refund methods are Cash and Bank Transfer.`
+          );
+        }
+        resolvedRefundMethod = rawMethod;
+
+        // Validate active cash register drawer balance for CASH refunds
+        if (resolvedRefundMethod === "CASH") {
+          const openingFloat = roundMoney(Number((activeSession as any).openingFloat || 0));
+          const cashIn = roundMoney(Number((activeSession as any).cashIn || 0));
+          const cashOut = roundMoney(Number((activeSession as any).cashOut || 0));
+          let sessionCashSales = 0;
+          if (tx.sale?.findMany) {
+            const sessionSales = await tx.sale.findMany({
+              where: {
+                companyId,
+                registerSessionId: activeSession.id,
+                status: { notIn: ["VOIDED", "CANCELLED"] },
+              },
+              select: {
+                totalAmount: true,
+                payments: { select: { method: true, amount: true } },
+              },
+            });
+            for (const s of sessionSales || []) {
+              let sCash = 0;
+              let sTotalTender = 0;
+              for (const p of s.payments || []) {
+                const amt = roundMoney(Number(p.amount || 0));
+                sTotalTender = addMoney(sTotalTender, amt);
+                if (String(p.method || "").toUpperCase() === "CASH") {
+                  sCash = addMoney(sCash, amt);
+                }
+              }
+              const sChange = Math.max(0, roundMoney(subMoney(sTotalTender, roundMoney(Number(s.totalAmount || 0)))));
+              sessionCashSales = addMoney(sessionCashSales, Math.max(0, roundMoney(subMoney(sCash, sChange))));
+            }
+          }
+          const hasDrawerNumbers =
+            (activeSession as any).openingFloat !== undefined ||
+            (activeSession as any).cashIn !== undefined ||
+            (activeSession as any).cashOut !== undefined;
+          if (hasDrawerNumbers) {
+            const availableDrawerCash = roundMoney(
+              subMoney(addMoney(addMoney(openingFloat, sessionCashSales), cashIn), cashOut)
+            );
+            if (availableDrawerCash < refundToCustomer) {
+              throw new AppError(
+                400,
+                `Insufficient cash in active register drawer for cash refund. Available: Rs ${availableDrawerCash.toFixed(2)}, Required refund: Rs ${refundToCustomer.toFixed(2)}.`
+              );
+            }
+          }
+        }
       }
 
-      const remainingPayable = roundMoney(subMoney(newBillTotal, eligibleExchangeAdjustment));
-
-      // 7. Validate settlement for remainingPayable (Scenarios A, B, C, D)
-      const paymentsList = Array.isArray(input.payments) ? input.payments.filter((p) => Number(p.amount) > 0) : [];
+      // 7. Validate settlement for remainingPayable (Scenarios B & C)
+      const paymentsList =
+        remainingPayable > 0 && Array.isArray(input.payments)
+          ? input.payments.filter((p) => Number(p.amount) > 0)
+          : [];
       const totalNewTendered = paymentsList.reduce((sum, p) => addMoney(sum, roundMoney(Number(p.amount))), 0);
 
       const requestedAdvance = roundMoney(Math.max(0, Number(input.useAdvanceAmount || 0)));
@@ -1754,6 +2010,7 @@ export class SaleService {
               quantity: r.quantity,
               refundAmount: r.adjustmentAmount,
               isRestocked: r.isRestocked,
+              ...(r.remarks ? { remarks: r.remarks } : {}),
             })),
           },
         },
@@ -1773,7 +2030,7 @@ export class SaleService {
 
       // 10. Persist Replacement Sale (NO artificial CASH payment for previous bill adjustment!)
       const totalSettledOnNewSale = roundMoney(
-        addMoney(eligibleExchangeAdjustment, addMoney(appliedNewCashPaid, advanceUsed))
+        addMoney(appliedAdjustmentToNewSale, addMoney(appliedNewCashPaid, advanceUsed))
       );
       const newPaymentStatus =
         newDueAmount === 0 ? "PAID" : totalSettledOnNewSale > 0 ? "PARTIAL" : "DUE";
@@ -1790,15 +2047,33 @@ export class SaleService {
       const exchangeNotes = [
         `Exchange for Original Invoice: ${origSale.invoiceNumber}`,
         `Previous Bill Adjustment: Rs ${eligibleExchangeAdjustment}`,
+        refundToCustomer > 0
+          ? `Refund to Customer: Rs ${refundToCustomer.toFixed(2)} (${resolvedRefundMethod}${cleanRefundRef ? ` Ref: ${cleanRefundRef}` : ""})`
+          : null,
         input.notes?.trim(),
       ]
         .filter(Boolean)
         .join(" | ");
 
+      const exchangeActiveStore: any = (activeSession.register as any)?.store || null;
+      const exchangeInvoiceSnapshot = await storeInvoiceSettingsService.resolveSaleInvoiceSnapshot(
+        tx,
+        companyId,
+        resolvedStoreId,
+        exchangeActiveStore
+      );
+      const exchangeStoreAddressSnapshot = exchangeInvoiceSnapshot.storeAddressSnapshot;
+      const exchangeStorePhoneSnapshot = exchangeInvoiceSnapshot.storePhoneSnapshot;
+      const exchangeStoreWhatsappSnapshot = exchangeInvoiceSnapshot.storeWhatsappSnapshot;
+
       const newSale = await tx.sale.create({
         data: {
           companyId,
           storeId: resolvedStoreId,
+          storeAddressSnapshot: exchangeStoreAddressSnapshot,
+          storePhoneSnapshot: exchangeStorePhoneSnapshot,
+          storeWhatsappSnapshot: exchangeStoreWhatsappSnapshot,
+          invoiceSettingsSnapshot: exchangeInvoiceSnapshot.invoiceSettingsSnapshot,
           registerSessionId: activeSession.id,
           customerId: origSale.customerId || null,
           cashierId,
@@ -1843,6 +2118,23 @@ export class SaleService {
           cashier: { select: { id: true, name: true, email: true } },
         },
       });
+
+      // 10b. Outgoing Customer Refund settlement (Lower-Value Exchange)
+      if (refundToCustomer > 0 && resolvedRefundMethod) {
+        if (resolvedRefundMethod === "CASH" && tx.cashRegisterSession?.update) {
+          await tx.cashRegisterSession.update({
+            where: { id: activeSession.id },
+            data: { cashOut: { increment: refundToCustomer } },
+          });
+        }
+        if (tx.account?.updateMany) {
+          const targetAccountNumber = resolvedRefundMethod === "CASH" ? "1010" : "1020";
+          await tx.account.updateMany({
+            where: { companyId, accountNumber: targetAccountNumber },
+            data: { balance: { decrement: refundToCustomer } },
+          });
+        }
+      }
 
       // 11. Customer Lifetime Ledger posting for registered customers
       if (origSale.customerId) {
@@ -1925,6 +2217,24 @@ export class SaleService {
             effectiveDate: new Date(nowTime.getTime() + 3000),
           });
         }
+        if (refundToCustomer > 0 && resolvedRefundMethod) {
+          await postLedgerEntryTx(tx, {
+            companyId,
+            storeId: resolvedStoreId,
+            customerId: origSale.customerId,
+            createdById: cashierId,
+            entryType: "EXCHANGE_REFUND",
+            sourceType: "SALES_RETURN",
+            sourceId: salesReturn.id,
+            referenceNumber: exchangeInvoiceNumber,
+            idempotencyKey: `EX-REF-${newSale.id}`,
+            paymentMethod: resolvedRefundMethod,
+            description: `Cash/Bank Refund to Customer for Lower-Value Exchange ${exchangeInvoiceNumber} (${resolvedRefundMethod})`,
+            debit: refundToCustomer,
+            credit: 0,
+            effectiveDate: new Date(nowTime.getTime() + 4000),
+          });
+        }
       }
 
       // 12. Audit Log
@@ -1947,6 +2257,9 @@ export class SaleService {
               eligibleExchangeAdjustment,
               newBillTotal,
               remainingPayable,
+              refundToCustomer,
+              refundMethod: resolvedRefundMethod,
+              refundReferenceNumber: cleanRefundRef,
               appliedNewCashPaid,
               advanceUsed,
               newDueAmount,
@@ -1961,7 +2274,15 @@ export class SaleService {
         isExchange: true,
         saleId: newSale.id,
         storeId: resolvedStoreId,
-        storeName: (activeSession.register as any)?.store?.name || "",
+        storeName: exchangeActiveStore?.name || "",
+        storeAddress: exchangeStoreAddressSnapshot || "",
+        storePhone: exchangeStorePhoneSnapshot || "",
+        storeWhatsapp: exchangeStoreWhatsappSnapshot || "",
+        storeAddressSnapshot: exchangeStoreAddressSnapshot,
+        storePhoneSnapshot: exchangeStorePhoneSnapshot,
+        storeWhatsappSnapshot: exchangeStoreWhatsappSnapshot,
+        invoiceSettingsSnapshot: exchangeInvoiceSnapshot.invoiceSettingsSnapshot,
+        invoiceSettings: exchangeInvoiceSnapshot.invoiceSettings,
         registerId: activeSession.registerId,
         registerName: exRegDisplay.registerName,
         registerNumber: exRegDisplay.registerNumber,
@@ -1985,6 +2306,7 @@ export class SaleService {
           netUnitRate: r.netUnitRate,
           adjustmentAmount: r.adjustmentAmount,
           isRestocked: r.isRestocked,
+          remarks: r.remarks,
         })),
         items: newSale.items.map((it) => ({
           name: it.product.name,
@@ -2010,6 +2332,9 @@ export class SaleService {
         creditReductionOnOrigSale,
         totalReturnValue,
         remainingPayable,
+        refundToCustomer,
+        refundMethod: resolvedRefundMethod,
+        refundReferenceNumber: cleanRefundRef,
         paidAmount: appliedNewCashPaid,
         advanceUsed,
         dueAmount: newDueAmount,

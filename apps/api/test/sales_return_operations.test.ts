@@ -143,6 +143,7 @@ describe("Sales Return Module Operations — Return, Reverse & List", () => {
       ],
       returns: [],
       company: { id: companyA },
+      customerId: "cust-1",
       customer: { id: "cust-1", name: "Test Customer" },
       store: { id: storeA, name: "Main Store" },
     };

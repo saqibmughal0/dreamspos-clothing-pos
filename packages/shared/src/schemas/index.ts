@@ -129,7 +129,8 @@ export const StockTransferItemSchema = z.object({
   productId: z.string().uuid(),
   variantId: z.string().uuid().optional().nullable(),
   quantity: z.number().positive("Quantity must be greater than 0"),
-  unitCost: z.number().nonnegative().default(0)
+  unitCost: z.number().nonnegative().default(0),
+  unitPrice: z.number().nonnegative().optional().nullable()
 });
 
 export const StockTransferCreateSchema = z.object({

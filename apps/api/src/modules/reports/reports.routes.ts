@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { reportsController } from "./reports.controller";
 import { reportsExtendedRouter } from "./reports.extended.routes";
+import { reportsMuazzamRouter } from "./reports.muazzam.routes";
 import { authenticate, requireRoles } from "../../middleware/auth";
 import { UserRole } from "@dreamspos/shared";
 
@@ -30,6 +31,7 @@ reportsRouter.use(authenticate);
 reportsRouter.use(requireRoles(reportInventoryAllowedRoles));
 
 reportsRouter.use("/", reportsExtendedRouter);
+reportsRouter.use("/", reportsMuazzamRouter);
 
 reportsRouter.get("/sales", requireRoles(reportCashierAllowedRoles), reportsController.getSalesReport);
 reportsRouter.get("/returns", requireRoles(reportAdminRoles), reportsController.getReturnsReport);

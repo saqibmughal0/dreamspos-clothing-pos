@@ -13,6 +13,7 @@ import {
   resolveWarehouseForStore,
 } from "../../utils/branchScope";
 import { BadRequestError, ForbiddenError } from "../../utils/errors";
+import { assertLinesNotBelowCostPrice } from "../../utils/minSellingPrice";
 
 export const quotationRouter = Router();
 
@@ -232,6 +233,54 @@ async function validateCompanyEntities(
   return {};
 }
 
+async function enforceQuotationMinSellingPrice(
+  companyId: string,
+  items: Array<{
+    productId: string;
+    variantId?: string | null;
+    quantity: number;
+    unitPrice: number;
+    discountAmount?: number;
+  }>,
+  overallDiscount: number,
+  dbClient: any = prisma
+): Promise<void> {
+  if (!dbClient?.product?.findMany || !items.length) return;
+  const uniqueProductIds = Array.from(new Set(items.map((i) => i.productId)));
+  const products = await dbClient.product.findMany({
+    where: { companyId, id: { in: uniqueProductIds } },
+    select: {
+      id: true,
+      name: true,
+      costPrice: true,
+      variants: { select: { id: true, costPrice: true } },
+    },
+  });
+  const prodMap = new Map<string, any>(products.map((p: any) => [p.id, p]));
+  assertLinesNotBelowCostPrice(
+    items.map((it) => {
+      const prod = prodMap.get(it.productId);
+      const variant = it.variantId
+        ? (prod?.variants || []).find((v: any) => v.id === it.variantId)
+        : null;
+      const unitCost =
+        variant?.costPrice !== null && variant?.costPrice !== undefined
+          ? Number(variant.costPrice)
+          : prod?.costPrice !== null && prod?.costPrice !== undefined
+            ? Number(prod.costPrice)
+            : null;
+      return {
+        productName: prod?.name || it.productId,
+        quantity: Number(it.quantity),
+        unitPrice: Number(it.unitPrice),
+        unitCostPrice: unitCost,
+        lineDiscount: Number(it.discountAmount || 0),
+      };
+    }),
+    overallDiscount
+  );
+}
+
 // LIST quotations (company-scoped, searchable by quotation #, customer, product name, article code, SKU)
 quotationRouter.get("/", async (req: Request, res: Response, next: NextFunction) => {
   try {
@@ -398,6 +447,12 @@ quotationRouter.post(
         taxAmount: payload.taxAmount,
       });
 
+      await enforceQuotationMinSellingPrice(
+        companyId,
+        financials.lineItems,
+        financials.discountAmount
+      );
+
       let created: any = null;
       const MAX_ATTEMPTS = 5;
       for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
@@ -505,6 +560,12 @@ quotationRouter.put(
         taxAmount: payload.taxAmount,
       });
 
+      await enforceQuotationMinSellingPrice(
+        companyId,
+        financials.lineItems,
+        financials.discountAmount
+      );
+
       const updated = await prisma.$transaction(async (tx) => {
         await tx.quotationItem.deleteMany({
           where: { quotationId: existing.id },
@@ -555,6 +616,20 @@ quotationRouter.post(
         if (quotation.status === "CONVERTED" && quotation.convertedSaleId) {
           throw new Error("Quotation is already converted to a sale");
         }
+
+        // Global minimum selling price protection before converting quotation to sale
+        await enforceQuotationMinSellingPrice(
+          companyId,
+          quotation.items.map((i) => ({
+            productId: i.productId,
+            variantId: i.variantId,
+            quantity: Number(i.quantity),
+            unitPrice: Number(i.unitPrice),
+            discountAmount: Number(i.discountAmount || 0),
+          })),
+          Number(quotation.discountAmount || 0),
+          tx
+        );
 
         const warehouse = tx.warehouse
           ? await resolveWarehouseForStore(tx, companyId, quotation.storeId)

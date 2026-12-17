@@ -276,6 +276,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
           color: i.color || undefined,
           quantity: i.quantity,
           unitPrice: i.price,
+          unitDiscount: i.unitDiscount,
           discountAmount: i.discount,
           taxAmount: i.taxAmount,
         })),

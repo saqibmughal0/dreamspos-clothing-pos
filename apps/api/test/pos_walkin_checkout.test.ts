@@ -171,7 +171,7 @@ describe("Walk-in Customer Checkout, Validation & Payment Regression Tests", () 
           }),
         },
         product: {
-          findFirst: vi.fn().mockResolvedValue({ id: productA, name: "Product-1" }),
+          findFirst: vi.fn().mockResolvedValue({ id: productA, name: "Product-1", sellingPrice: 6000, costPrice: 4000 }),
         },
         warehouse: {
           findFirst: vi.fn().mockResolvedValue({ id: "wh-1" }),
@@ -228,7 +228,7 @@ describe("Walk-in Customer Checkout, Validation & Payment Regression Tests", () 
           findFirst: vi.fn().mockResolvedValue(null),
         },
         product: {
-          findFirst: vi.fn().mockResolvedValue({ id: productA, name: "Product-1" }),
+          findFirst: vi.fn().mockResolvedValue({ id: productA, name: "Product-1", sellingPrice: 6000, costPrice: 4000 }),
         },
         warehouse: {
           findFirst: vi.fn().mockResolvedValue({ id: "wh-1" }),

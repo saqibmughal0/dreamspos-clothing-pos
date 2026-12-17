@@ -140,6 +140,13 @@ export const SidebarData = [
         submenu: false,
       },
       {
+        label: "Missing Stock",
+        link: "/missing-stock",
+        icon: 'package-off',
+        showSubRoute: false,
+        submenu: false,
+      },
+      {
         label: "Stock Movement History",
         link: "/stock-movement-history",
         icon: 'history',
@@ -449,6 +456,7 @@ export const SidebarData = [
     submenuItems: [
       {
         label: "Sales Report",
+        link: "/sales-report",
         icon: 'chart-bar',
         showSubRoute: false,
         submenu: true,
@@ -465,6 +473,7 @@ export const SidebarData = [
       },
       {
         label: "Inventory Report",
+        link: "/inventory-report",
         icon: 'triangle-inverted',
         showSubRoute: false,
         submenu: true,
@@ -482,6 +491,7 @@ export const SidebarData = [
       },
       {
         label: "Supplier Report",
+        link: "/supplier-report",
         icon: 'user-star',
         showSubRoute: false,
         submenu: true,
@@ -492,7 +502,7 @@ export const SidebarData = [
       },
       {
         label: "Customer Report",
-
+        link: "/customer-report",
         icon: 'report',
         showSubRoute: false,
         submenu: true,
@@ -503,6 +513,7 @@ export const SidebarData = [
       },
       {
         label: "Product Report",
+        link: "/product-report",
         icon: 'report-analytics',
         showSubRoute: false,
         submenu: true,
@@ -540,6 +551,24 @@ export const SidebarData = [
         label: "Annual Report",
         link: "/annual-report",
         icon: 'report-search',
+        showSubRoute: false,
+      },
+      {
+        label: "Payment Report",
+        link: "/payment-report",
+        icon: 'credit-card',
+        showSubRoute: false,
+      },
+      {
+        label: "Discount Report",
+        link: "/discount-report",
+        icon: 'discount-2',
+        showSubRoute: false,
+      },
+      {
+        label: "Stock Audit Report",
+        link: "/stock-audit-report",
+        icon: 'clipboard-check',
         showSubRoute: false,
       },
     ],
@@ -583,6 +612,12 @@ export const SidebarData = [
         showSubRoute: false,
       },
       {
+        label: "Invoice Settings",
+        link: "/invoice-settings",
+        icon: 'file-invoice',
+        showSubRoute: false,
+      },
+      {
         label: "General Settings",
         submenu: true,
         showSubRoute: false,
@@ -620,14 +655,9 @@ export const SidebarData = [
         icon: 'device-mobile',
         submenuItems: [
           {
-            label: "Invoice",
-            link: "/invoice-settings",
+            label: "Invoice Template",
+            link: "/invoice-template",
             showSubRoute: false,
-            submenu: true,
-            submenuItems: [
-              { label: "Invoice Settings", link: "/invoice-settings" },
-              { label: "Invoice Template", link: "/invoice-template" },
-            ],
           },
           { label: "Printer", link: "/printer-settings", showSubRoute: false },
           { label: "POS", link: "/pos-settings", showSubRoute: false },

@@ -671,31 +671,22 @@ export const SidebarData1 = [
       },
 
       {
+        tittle: 'Invoice Settings',
+        route: "/invoice-settings",
+        hasSubRoute: false,
+        showSubRoute: false,
+      },
+      {
         tittle: 'App Settings',
         hasSubRoute: true,
         showSubRoute: false,
         activeRoute: 'users',
         subRoutes: [
           {
-            tittle: 'Invoice',
-            hasSubRoute: true,
-            showSubRoute: true,
-            subRoutes: [
-              {
-                tittle: 'Invoice Settings',
-                route: "/invoice-settings",
-                hasSubRoute: true,
-                showSubRoute: true,
-                subRoutes: [],
-              },
-              {
-                tittle: 'Invoice Template',
-                route: "/invoice-template",
-                hasSubRoute: true,
-                showSubRoute: true,
-                subRoutes: [],
-              },
-            ],
+            tittle: 'Invoice Template',
+            route: "/invoice-template",
+            hasSubRoute: false,
+            showSubRoute: false,
           },
           {
             tittle: 'Printer',

@@ -1,445 +1,385 @@
-import React, { useState, useEffect, useCallback, useRef, useMemo } from "react";
-import ImageWithBasePath from "../../core/img/imagewithbasebath";
-import { Link } from "react-router-dom";
-import Select from "react-select";
-import { DatePicker } from "antd";
-import Table from "../../core/pagination/datatable";
-import { all_routes } from "../../Router/all_routes";
-import RefreshIcon from "../../core/common/tooltip-content/refresh";
-import CollapesIcon from "../../core/common/tooltip-content/collapes";
+import React, { useState, useEffect, useCallback } from "react";
 import CommonFooter from "../../core/common/footer/commonFooter";
 import { apiClient } from "../../core/apiClient";
+import { getCurrentUser, getEffectiveRole } from "../../core/utils/rbac";
+import ReportFilterBar from "./components/ReportFilterBar";
+import ReportSummaryCards from "./components/ReportSummaryCards";
+import {
+  formatPkr,
+  formatQty,
+  getPakistanPeriodDateRange,
+  validateCustomDateRange,
+  exportReportToExcel,
+  exportReportToPdf,
+  printStructuredReport,
+} from "../../core/utils/muazzamReportExport";
 
-const { RangePicker } = DatePicker;
-
-const ALL_CATEGORIES_OPT = { value: "", label: "All Categories" };
-const ALL_PRODUCTS_OPT = { value: "", label: "All Products" };
-const ALL_UNITS_OPT = { value: "", label: "All Units" };
-
-function extractApiError(err) {
-  const resp = err?.response?.data;
-  if (resp?.errors?.length) {
-    return resp.errors.map((e) => e.message).join("  |  ");
-  }
-  return resp?.message || err?.message || "Failed to load inventory report.";
-}
+const MULTI_BRANCH_ROLES = new Set(["SUPER_ADMIN", "ADMIN", "ACCOUNTANT", "SUPERVISOR", "INVENTORY"]);
 
 const InventoryReport = () => {
-  const route = all_routes;
+  const user = getCurrentUser();
+  const role = getEffectiveRole(user);
+  const canSelectAllStores = MULTI_BRANCH_ROLES.has(role);
 
-  const [data, setData] = useState([]);
-  const [summary, setSummary] = useState({
-    totalProducts: 0,
-    activeProducts: 0,
-    archivedProducts: 0,
-    totalUnitsInStock: 0,
-  });
-
-  const [categoryOptions, setCategoryOptions] = useState([ALL_CATEGORIES_OPT]);
-  const [rawProducts, setRawProducts] = useState([]);
-  const [unitOptions, setUnitOptions] = useState([ALL_UNITS_OPT]);
-
-  // Filter state
-  const [dateRange, setDateRange] = useState(null);
-  const [selectedCategory, setSelectedCategory] = useState(ALL_CATEGORIES_OPT);
-  const [selectedProduct, setSelectedProduct] = useState(ALL_PRODUCTS_OPT);
-  const [selectedUnit, setSelectedUnit] = useState(ALL_UNITS_OPT);
-
-  const [appliedLabel, setAppliedLabel] = useState("All Dates | All Categories | All Products | All Units");
-  const [dateSemanticsNote, setDateSemanticsNote] = useState("");
+  const initialRange = getPakistanPeriodDateRange("MONTHLY");
+  const [period, setPeriod] = useState("MONTHLY");
+  const [storeId, setStoreId] = useState(canSelectAllStores ? "" : user?.storeId || "");
+  const [fromDate, setFromDate] = useState(initialRange.fromDate);
+  const [toDate, setToDate] = useState(initialRange.toDate);
+  const [productId, setProductId] = useState("");
+  const [articleCode, setArticleCode] = useState("");
 
   const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
+  const [report, setReport] = useState(null);
 
-  const isFetchingRef = useRef(false);
-  const requestSeqRef = useRef(0);
+  const fetchReport = useCallback(async (overrides = {}) => {
+    setLoading(true);
+    setError("");
+    try {
+      const p = overrides.period ?? period;
+      const st = overrides.storeId ?? storeId;
+      const fd = overrides.fromDate ?? fromDate;
+      const td = overrides.toDate ?? toDate;
+      const pid = overrides.productId ?? productId;
+      const art = overrides.articleCode ?? articleCode;
 
-  const productOptions = useMemo(() => {
-    const catId = selectedCategory?.value || "";
-    const filtered = catId ? rawProducts.filter((p) => p.categoryId === catId) : rawProducts;
-    const mapped = filtered.map((p) => ({
-      value: p.id,
-      label: `${p.name} (${p.sku}${p.articleCode ? ` / ${p.articleCode}` : ""})${
-        p.isActive === false ? " [Archived]" : ""
-      }`,
-    }));
-    return [ALL_PRODUCTS_OPT, ...mapped];
-  }, [rawProducts, selectedCategory]);
-
-  const buildParams = useCallback((rangeVal, catOpt, prodOpt, unitOpt) => {
-    const params = {};
-    if (rangeVal && rangeVal[0] && rangeVal[1]) {
-      params.startDate = rangeVal[0].format("YYYY-MM-DD");
-      params.endDate = rangeVal[1].format("YYYY-MM-DD");
-    }
-    if (catOpt?.value) params.categoryId = catOpt.value;
-    if (prodOpt?.value) params.productId = prodOpt.value;
-    if (unitOpt?.value) params.unitId = unitOpt.value;
-    return params;
-  }, []);
-
-  const fetchInventoryReport = useCallback(
-    async ({
-      rangeVal = dateRange,
-      catOpt = selectedCategory,
-      prodOpt = selectedProduct,
-      unitOpt = selectedUnit,
-      isRefresh = false,
-    } = {}) => {
-      if (isFetchingRef.current && !isRefresh) return;
-      if (rangeVal && rangeVal[0] && rangeVal[1] && rangeVal[0].isAfter(rangeVal[1], "day")) {
-        setError("Start date cannot be after end date.");
+      const dateErr = validateCustomDateRange(p, fd, td);
+      if (dateErr) {
+        setError(dateErr);
+        setLoading(false);
         return;
       }
 
-      isFetchingRef.current = true;
-      const reqId = ++requestSeqRef.current;
+      const params = { period: p };
+      if (st) params.storeId = st;
+      if (p === "CUSTOM" && fd) params.startDate = fd;
+      if (p === "CUSTOM" && td) params.endDate = td;
+      if (pid) params.productId = pid;
+      if (art.trim()) params.articleCode = art.trim();
 
-      if (isRefresh) setRefreshing(true);
-      else setLoading(true);
-      setError("");
-
-      try {
-        const params = buildParams(rangeVal, catOpt, prodOpt, unitOpt);
-        const res = await apiClient.get("/reports/inventory", { params });
-        if (reqId !== requestSeqRef.current) return;
-
-        const payload = res.data?.data;
-        if (payload) {
-          const sum = payload.summary || {};
-          setSummary({
-            totalProducts: Number(sum.totalProducts ?? 0),
-            activeProducts: Number(sum.activeProducts ?? 0),
-            archivedProducts: Number(sum.archivedProducts ?? 0),
-            totalUnitsInStock: Number(sum.totalUnitsInStock ?? 0),
-          });
-
-          const rows = (payload.items || []).map((item, idx) => ({
-            id: item.id || idx,
-            key: item.id || idx,
-            img: item.image || "/assets/img/products/no-product-image.svg",
-            productName: item.productName,
-            isActive: item.isActive !== false,
-            sku: item.sku || "—",
-            category: item.category || "—",
-            brand: item.brand || "—",
-            unit: item.unit || "—",
-            rawInstockQty: Number(item.instockQty ?? 0),
-            instockQty: `${Number(item.instockQty ?? 0)}${
-              item.unit && item.unit !== "—" ? ` ${item.unit}` : ""
-            }`,
-          }));
-          setData(rows);
-
-          if (payload.filterOptions) {
-            const cats = (payload.filterOptions.categories || []).map((c) => ({
-              value: c.id,
-              label: c.name,
-            }));
-            setCategoryOptions([ALL_CATEGORIES_OPT, ...cats]);
-
-            setRawProducts(payload.filterOptions.products || []);
-
-            const units = (payload.filterOptions.units || []).map((u) => ({
-              value: u.id,
-              label:
-                u.shortName && u.shortName.toLowerCase() !== u.name.toLowerCase()
-                  ? `${u.name} (${u.shortName})`
-                  : u.name,
-            }));
-            setUnitOptions([ALL_UNITS_OPT, ...units]);
-            setDateSemanticsNote(payload.filterOptions.dateSemanticsNote || "");
-          } else {
-            setDateSemanticsNote("");
-          }
-
-          const dateLabel =
-            rangeVal && rangeVal[0] && rangeVal[1]
-              ? `${rangeVal[0].format("DD/MM/YYYY")} - ${rangeVal[1].format("DD/MM/YYYY")}`
-              : "All Dates";
-          setAppliedLabel(
-            `${dateLabel} | ${catOpt?.label || "All Categories"} | ${
-              prodOpt?.label || "All Products"
-            } | ${unitOpt?.label || "All Units"}`
-          );
-        } else {
-          setData([]);
-        }
-      } catch (err) {
-        if (reqId !== requestSeqRef.current) return;
-        setError(extractApiError(err));
-        setData([]);
-        setDateSemanticsNote("");
-      } finally {
-        if (reqId === requestSeqRef.current) {
-          setLoading(false);
-          setRefreshing(false);
-          isFetchingRef.current = false;
-        }
-      }
-    },
-    [buildParams, dateRange, selectedCategory, selectedProduct, selectedUnit]
-  );
+      const res = await apiClient.get("/reports/inventory-branch", { params });
+      setReport(res.data?.data || null);
+    } catch (err) {
+      setReport(null);
+      setError(err?.response?.data?.message || err?.message || "Failed to load branch inventory report.");
+    } finally {
+      setLoading(false);
+    }
+  }, [period, storeId, fromDate, toDate, productId, articleCode]);
 
   useEffect(() => {
-    fetchInventoryReport({
-      rangeVal: null,
-      catOpt: ALL_CATEGORIES_OPT,
-      prodOpt: ALL_PRODUCTS_OPT,
-      unitOpt: ALL_UNITS_OPT,
-    });
+    fetchReport();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const handleCategoryChange = (opt) => {
-    const nextCat = opt || ALL_CATEGORIES_OPT;
-    setSelectedCategory(nextCat);
-    if (nextCat.value && selectedProduct?.value) {
-      const prod = rawProducts.find((p) => p.id === selectedProduct.value);
-      if (prod && prod.categoryId !== nextCat.value) {
-        setSelectedProduct(ALL_PRODUCTS_OPT);
-      }
-    }
-  };
-
-  const handleGenerateReport = (e) => {
-    e.preventDefault();
-    fetchInventoryReport({
-      rangeVal: dateRange,
-      catOpt: selectedCategory,
-      prodOpt: selectedProduct,
-      unitOpt: selectedUnit,
+  const handleReset = () => {
+    const defaultStore = canSelectAllStores ? "" : user?.storeId || "";
+    const defRange = getPakistanPeriodDateRange("MONTHLY");
+    setPeriod("MONTHLY");
+    setStoreId(defaultStore);
+    setFromDate(defRange.fromDate);
+    setToDate(defRange.toDate);
+    setProductId("");
+    setArticleCode("");
+    fetchReport({
+      period: "MONTHLY",
+      storeId: defaultStore,
+      fromDate: defRange.fromDate,
+      toDate: defRange.toDate,
+      productId: "",
+      articleCode: "",
     });
   };
 
-  const handleRefresh = () => {
-    fetchInventoryReport({
-      rangeVal: dateRange,
-      catOpt: selectedCategory,
-      prodOpt: selectedProduct,
-      unitOpt: selectedUnit,
-      isRefresh: true,
-    });
-  };
+  const rows = report?.rows || [];
+  const branchComparison = report?.branchComparison || [];
+  const consolidated = report?.consolidatedTotals || {};
+  const showCost = report?.showCost !== false;
+  const filterOptions = report?.filterOptions || {};
 
-  const columns = [
-    {
-      title: "Product Name",
-      dataIndex: "productName",
-      render: (text, record) => (
-        <span className="productimgname">
-          <Link to="#" className="product-img stock-img" onClick={(e) => e.preventDefault()}>
-            <ImageWithBasePath alt={text || "Product"} src={record.img} />
-          </Link>
-          <Link to="#" onClick={(e) => e.preventDefault()}>
-            {text}
-            {!record.isActive && <span className="badge bg-secondary ms-2 badge-xs">Archived</span>}
-          </Link>
-        </span>
-      ),
-      sorter: (a, b) => (a.productName || "").localeCompare(b.productName || ""),
-    },
-    {
-      title: "SKU",
-      dataIndex: "sku",
-      sorter: (a, b) => (a.sku || "").localeCompare(b.sku || ""),
-    },
-    {
-      title: "Category",
-      dataIndex: "category",
-      sorter: (a, b) => (a.category || "").localeCompare(b.category || ""),
-    },
-    {
-      title: "Brand",
-      dataIndex: "brand",
-      sorter: (a, b) => (a.brand || "").localeCompare(b.brand || ""),
-    },
-    {
-      title: "Unit",
-      dataIndex: "unit",
-      sorter: (a, b) => (a.unit || "").localeCompare(b.unit || ""),
-    },
-    {
-      title: "Instock Qty (Current)",
-      dataIndex: "instockQty",
-      sorter: (a, b) => (a.rawInstockQty ?? 0) - (b.rawInstockQty ?? 0),
-    },
+  const summaryCards = [
+    { label: "Total Closing Stock (Pcs)", value: formatQty(consolidated.closingStock, { showDashOnNull: false }), color: "#0E1B42" },
+    { label: "Available Sellable Stock (Pcs)", value: formatQty(consolidated.availableSellableStock, { showDashOnNull: false }), color: "#10B981" },
+    ...(showCost
+      ? [{ label: "Total Stock Cost Value", value: formatPkr(consolidated.totalStockCostValue), color: "#3B82F6" }]
+      : []),
+    { label: "Total Stock Retail Value", value: formatPkr(consolidated.totalStockRetailValue), color: "#FE9F43" },
   ];
 
-  const portalProps = {
-    menuPortalTarget: typeof document !== "undefined" ? document.body : null,
-    styles: { menuPortal: (base) => ({ ...base, zIndex: 9999 }) },
+  const exportColumns = [
+    { key: "articleCode", header: "Article Code", wch: 14 },
+    { key: "sku", header: "SKU", wch: 13 },
+    { key: "productName", header: "Product Name", wch: 20 },
+    { key: "category", header: "Category", wch: 14 },
+    { key: "storeName", header: "Store", wch: 15 },
+    { key: "openingStock", header: "Opening", wch: 9, align: "right", value: (r) => (r.openingStock === null ? "N/A" : formatQty(r.openingStock)), excelValue: (r) => (r.openingStock === null ? "N/A" : Number(r.openingStock)) },
+    { key: "purchasedStock", header: "Purchased", wch: 9, align: "right", value: (r) => formatQty(r.purchasedStock), excelValue: (r) => Number(r.purchasedStock || 0) },
+    { key: "soldStock", header: "Sold", wch: 8, align: "right", value: (r) => formatQty(r.soldStock), excelValue: (r) => Number(r.soldStock || 0) },
+    { key: "salesReturns", header: "Sales Ret", wch: 9, align: "right", value: (r) => formatQty(r.salesReturns), excelValue: (r) => Number(r.salesReturns || 0) },
+    { key: "purchaseReturns", header: "Purch Ret", wch: 9, align: "right", value: (r) => formatQty(r.purchaseReturns), excelValue: (r) => Number(r.purchaseReturns || 0) },
+    { key: "transferIn", header: "Trans In", wch: 8, align: "right", value: (r) => formatQty(r.transferIn), excelValue: (r) => Number(r.transferIn || 0) },
+    { key: "transferOut", header: "Trans Out", wch: 9, align: "right", value: (r) => formatQty(r.transferOut), excelValue: (r) => Number(r.transferOut || 0) },
+    { key: "adjustmentIn", header: "Adj In", wch: 8, align: "right", value: (r) => formatQty(r.adjustmentIn), excelValue: (r) => Number(r.adjustmentIn || 0) },
+    { key: "adjustmentOut", header: "Adj Out", wch: 8, align: "right", value: (r) => formatQty(r.adjustmentOut), excelValue: (r) => Number(r.adjustmentOut || 0) },
+    { key: "damagedStock", header: "Damaged", wch: 9, align: "right", value: (r) => formatQty(r.damagedStock), excelValue: (r) => Number(r.damagedStock || 0) },
+    { key: "missingStock", header: "Missing", wch: 9, align: "right", value: (r) => formatQty(r.missingStock), excelValue: (r) => Number(r.missingStock || 0) },
+    { key: "closingStock", header: "Closing", wch: 9, align: "right", value: (r) => (r.closingStock === null ? "N/A" : formatQty(r.closingStock)), excelValue: (r) => (r.closingStock === null ? "N/A" : Number(r.closingStock)) },
+    { key: "availableSellableStock", header: "Available", wch: 9, align: "right", value: (r) => formatQty(r.availableSellableStock), excelValue: (r) => Number(r.availableSellableStock || 0) },
+    ...(showCost
+      ? [{ key: "costPrice", header: "Cost Price", wch: 12, align: "right", value: (r) => formatPkr(r.costPrice), excelValue: (r) => Number(r.costPrice || 0) }]
+      : []),
+    { key: "sellingPrice", header: "Selling Price", wch: 12, align: "right", value: (r) => formatPkr(r.sellingPrice), excelValue: (r) => Number(r.sellingPrice || 0) },
+    ...(showCost
+      ? [{ key: "totalStockCostValue", header: "Cost Value", wch: 14, align: "right", value: (r) => formatPkr(r.totalStockCostValue), excelValue: (r) => Number(r.totalStockCostValue || 0) }]
+      : []),
+    { key: "totalStockRetailValue", header: "Retail Value", wch: 14, align: "right", value: (r) => formatPkr(r.totalStockRetailValue), excelValue: (r) => Number(r.totalStockRetailValue || 0) },
+  ];
+
+  const footerRow = {
+    articleCode: "GRAND TOTAL",
+    closingStock: formatQty(consolidated.closingStock, { showDashOnNull: false }),
+    availableSellableStock: formatQty(consolidated.availableSellableStock, { showDashOnNull: false }),
+    ...(showCost ? { totalStockCostValue: formatPkr(consolidated.totalStockCostValue) } : {}),
+    totalStockRetailValue: formatPkr(consolidated.totalStockRetailValue),
   };
 
+  const filterSummary = [
+    `Period: ${report?.period || period}${report?.startDate ? ` (${report.startDate} to ${report.endDate})` : ""}`,
+    `Store: ${report?.reportBranding?.scopeLabel || "All Stores"}`,
+    articleCode ? `Article: ${articleCode}` : null,
+  ]
+    .filter(Boolean)
+    .join(" | ");
+
   return (
-    <>
-      <div className="page-wrapper">
-        <div className="content">
-          <div className="table-tab">
-            <ul className="nav nav-pills">
-              <li className="nav-item">
-                <Link className="nav-link active" to={route.inventoryreport}>
-                  Inventory Report
-                </Link>
-              </li>
-              <li className="nav-item">
-                <Link className="nav-link" to={route.stockhistory}>
-                  Stock History
-                </Link>
-              </li>
-              <li className="nav-item">
-                <Link className="nav-link" to={route.soldstock}>
-                  Sold Stock
-                </Link>
-              </li>
-            </ul>
-          </div>
+    <div className="page-wrapper">
+      <div className="content">
+        <div className="page-header mb-3">
+          <h4 className="fw-bold mb-1">Branch-Wise Inventory Report</h4>
+          <p className="text-muted mb-0 small">
+            Store-specific stock movement ledger (store-linked warehouses only; central warehouse stock is never mixed into branch balances)
+          </p>
+        </div>
 
-          <div className="page-header">
-            <div className="add-item d-flex">
-              <div className="page-title">
-                <h4>Inventory</h4>
-                <h6>View Reports of Inventory</h6>
+        <ReportFilterBar
+          stores={filterOptions.stores || []}
+          canSelectAllStores={canSelectAllStores}
+          storeId={storeId}
+          onStoreChange={setStoreId}
+          period={period}
+          onPeriodChange={(p) => {
+            setPeriod(p);
+            if (p !== "CUSTOM") {
+              const range = getPakistanPeriodDateRange(p);
+              setFromDate(range.fromDate);
+              setToDate(range.toDate);
+              fetchReport({ period: p, fromDate: range.fromDate, toDate: range.toDate });
+            }
+          }}
+          fromDate={fromDate}
+          onFromDateChange={setFromDate}
+          toDate={toDate}
+          onToDateChange={setToDate}
+          onApply={() => fetchReport()}
+          onReset={handleReset}
+          onRefresh={() => fetchReport()}
+          loading={loading}
+          exportDisabled={!report}
+          onExportExcel={() =>
+            exportReportToExcel({
+              fileName: "Branch_Inventory_Report",
+              sheetName: "Branch Inventory",
+              reportTitle: "Branch-Wise Inventory Report",
+              branding: report?.reportBranding,
+              filterSummary,
+              columns: exportColumns,
+              rows,
+              footerRow: {
+                articleCode: "GRAND TOTAL",
+                closingStock: Number(consolidated.closingStock || 0),
+                availableSellableStock: Number(consolidated.availableSellableStock || 0),
+                ...(showCost ? { totalStockCostValue: Number(consolidated.totalStockCostValue || 0) } : {}),
+                totalStockRetailValue: Number(consolidated.totalStockRetailValue || 0),
+              },
+            })
+          }
+          onExportPdf={() =>
+            exportReportToPdf({
+              fileName: "Branch_Inventory_Report",
+              reportTitle: "Branch-Wise Inventory Report",
+              branding: report?.reportBranding,
+              filterSummary,
+              summaryCards,
+              columns: exportColumns,
+              rows,
+              footerRow,
+            })
+          }
+          onPrint={() =>
+            printStructuredReport({
+              reportTitle: "Branch-Wise Inventory Report",
+              branding: report?.reportBranding,
+              filterSummary,
+              summaryCards,
+              columns: exportColumns,
+              rows,
+              footerRow,
+            })
+          }
+          extraFilters={
+            <>
+              <div className="col-xl-2 col-lg-3 col-md-4 col-sm-6">
+                <label className="form-label small fw-semibold mb-1 text-muted">Article Code</label>
+                <input
+                  type="text"
+                  className="form-control form-control-sm"
+                  placeholder="Search article code"
+                  value={articleCode}
+                  onChange={(e) => setArticleCode(e.target.value)}
+                />
               </div>
-            </div>
-            <ul className="table-top-head">
-              <RefreshIcon onClick={handleRefresh} loading={refreshing} />
-              <CollapesIcon />
-            </ul>
-          </div>
-
-          <div className="card border-0">
-            <div className="card-body pb-1">
-              <form onSubmit={handleGenerateReport}>
-                <div className="row align-items-end">
-                  <div className="col-lg-10">
-                    <div className="row">
-                      <div className="col-md-3">
-                        <div className="mb-3">
-                          <label className="form-label">Choose Date&nbsp;</label>
-                          <RangePicker
-                            className="w-100"
-                            style={{
-                              height: 42,
-                              borderRadius: 5,
-                              borderColor: "#E9EDF6",
-                              display: "flex",
-                              alignItems: "center",
-                            }}
-                            format="DD/MM/YYYY"
-                            value={dateRange}
-                            onChange={(vals) => setDateRange(vals)}
-                            allowClear
-                            placeholder={["From Date", "To Date"]}
-                          />
-                        </div>
-                      </div>
-                      <div className="col-md-3">
-                        <div className="mb-3">
-                          <label className="form-label">Category</label>
-                          <Select
-                            classNamePrefix="react-select"
-                            options={categoryOptions}
-                            value={selectedCategory}
-                            onChange={handleCategoryChange}
-                            isSearchable
-                            isClearable={Boolean(selectedCategory?.value)}
-                            placeholder="All Categories"
-                            {...portalProps}
-                          />
-                        </div>
-                      </div>
-                      <div className="col-md-3">
-                        <div className="mb-3">
-                          <label className="form-label">Products</label>
-                          <Select
-                            classNamePrefix="react-select"
-                            options={productOptions}
-                            value={selectedProduct}
-                            onChange={(opt) => setSelectedProduct(opt || ALL_PRODUCTS_OPT)}
-                            isSearchable
-                            isClearable={Boolean(selectedProduct?.value)}
-                            placeholder="All Products"
-                            {...portalProps}
-                          />
-                        </div>
-                      </div>
-                      <div className="col-md-3">
-                        <div className="mb-3">
-                          <label className="form-label">Units</label>
-                          <Select
-                            classNamePrefix="react-select"
-                            options={unitOptions}
-                            value={selectedUnit}
-                            onChange={(opt) => setSelectedUnit(opt || ALL_UNITS_OPT)}
-                            isSearchable
-                            isClearable={Boolean(selectedUnit?.value)}
-                            placeholder="All Units"
-                            {...portalProps}
-                          />
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                  <div className="col-lg-2">
-                    <div className="mb-3">
-                      <button className="btn btn-primary w-100" type="submit" disabled={loading}>
-                        {loading ? (
-                          <>
-                            <span className="spinner-border spinner-border-sm me-1" /> Loading…
-                          </>
-                        ) : (
-                          "Generate Report"
-                        )}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              </form>
-            </div>
-          </div>
-
-          {dateSemanticsNote && (
-            <div className="alert alert-info py-2 mb-3" role="alert">
-              {dateSemanticsNote}
-            </div>
-          )}
-
-          {/* /product list */}
-          <div className="card table-list-card hide-search">
-            <div className="card-header d-flex align-items-center justify-content-between flex-wrap row-gap-2">
-              <div>
-                <h4>Inventory Report</h4>
-                <small className="text-muted">
-                  {appliedLabel} ({summary.totalProducts} products, {summary.totalUnitsInStock} total current stock)
-                </small>
+              <div className="col-xl-2 col-lg-3 col-md-4 col-sm-6">
+                <label className="form-label small fw-semibold mb-1 text-muted">Product</label>
+                <select className="form-select form-select-sm" value={productId} onChange={(e) => setProductId(e.target.value)}>
+                  <option value="">All Products</option>
+                  {(filterOptions.products || []).map((p) => (
+                    <option key={p.id} value={p.id}>{p.articleCode || p.sku} — {p.name}</option>
+                  ))}
+                </select>
               </div>
+            </>
+          }
+        />
+
+        {error && <div className="alert alert-danger py-2">{error}</div>}
+
+        {/* Consolidated KPI Cards */}
+        <ReportSummaryCards cards={summaryCards} loading={loading} />
+
+        {/* Branch-Wise Comparison (when All Stores selected) */}
+        {branchComparison.length > 0 && (
+          <div className="card border shadow-sm mb-3">
+            <div className="card-header py-2 bg-light">
+              <h6 className="mb-0 fw-bold">Branch-Wise Stock Comparison</h6>
             </div>
-            <div className="card-body">
+            <div className="card-body p-0">
               <div className="table-responsive">
-                {loading && (
-                  <div className="text-center py-5">
-                    <div className="spinner-border text-primary" />
-                  </div>
-                )}
-                {!loading && error && <div className="alert alert-danger">{error}</div>}
-                {!loading && !error && data.length === 0 && (
-                  <div className="text-center py-5 text-muted">
-                    No inventory records found for the selected filters.
-                  </div>
-                )}
-                <div className={loading || error || data.length === 0 ? "d-none" : ""}>
-                  <Table columns={columns} dataSource={data} />
-                </div>
+                <table className="table table-sm table-hover mb-0">
+                  <thead>
+                    <tr>
+                      <th>Store / Branch</th>
+                      <th className="text-end">Closing Stock (Pcs)</th>
+                      <th className="text-end">Available Sellable (Pcs)</th>
+                      {showCost && <th className="text-end">Total Cost Value</th>}
+                      <th className="text-end">Total Retail Value</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {branchComparison.map((b) => (
+                      <tr key={b.storeId}>
+                        <td className="fw-semibold">{b.storeName}</td>
+                        <td className="text-end">{formatQty(b.totalClosingStock, { showDashOnNull: false })}</td>
+                        <td className="text-end text-success fw-semibold">{formatQty(b.totalAvailableStock, { showDashOnNull: false })}</td>
+                        {showCost && <td className="text-end">{formatPkr(b.totalCostValue)}</td>}
+                        <td className="text-end fw-semibold">{formatPkr(b.totalRetailValue)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
             </div>
           </div>
-          {/* /product list */}
+        )}
+
+        {/* 22-Column Branch Inventory Ledger Table */}
+        <div className="card border shadow-sm">
+          <div className="card-header py-2">
+            <h6 className="mb-0 fw-bold">Branch Inventory Movement & Valuation ({rows.length} rows)</h6>
+          </div>
+          <div className="card-body p-0">
+            <div className="table-responsive">
+              <table className="table table-sm table-striped table-hover align-middle mb-0" style={{ fontSize: "0.8rem" }}>
+                <thead className="table-light">
+                  <tr>
+                    <th>Article Code</th>
+                    <th>SKU</th>
+                    <th>Product Name</th>
+                    <th>Category</th>
+                    <th>Store</th>
+                    <th className="text-end">Opening</th>
+                    <th className="text-end">Purchased</th>
+                    <th className="text-end">Sold</th>
+                    <th className="text-end">Sales Ret</th>
+                    <th className="text-end">Purch Ret</th>
+                    <th className="text-end">Trans In</th>
+                    <th className="text-end">Trans Out</th>
+                    <th className="text-end">Adj In</th>
+                    <th className="text-end">Adj Out</th>
+                    <th className="text-end">Damaged</th>
+                    <th className="text-end">Missing</th>
+                    <th className="text-end">Closing</th>
+                    <th className="text-end">Available</th>
+                    {showCost && <th className="text-end">Cost Price</th>}
+                    <th className="text-end">Selling Price</th>
+                    {showCost && <th className="text-end">Cost Value</th>}
+                    <th className="text-end">Retail Value</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {loading ? (
+                    <tr><td colSpan={showCost ? 22 : 20} className="text-center py-4 text-muted">Loading branch inventory report...</td></tr>
+                  ) : rows.length === 0 ? (
+                    <tr><td colSpan={showCost ? 22 : 20} className="text-center py-4 text-muted">No branch inventory records found for the selected filters.</td></tr>
+                  ) : (
+                    rows.map((r) => (
+                      <tr key={r.id}>
+                        <td><span className="badge bg-light text-dark border">{r.articleCode}</span></td>
+                        <td>{r.sku}</td>
+                        <td className="fw-semibold">{r.productName}</td>
+                        <td>{r.category}</td>
+                        <td>{r.storeName}</td>
+                        <td className="text-end">{r.openingStock === null ? <span className="text-muted">N/A</span> : formatQty(r.openingStock)}</td>
+                        <td className="text-end">{formatQty(r.purchasedStock)}</td>
+                        <td className="text-end">{formatQty(r.soldStock)}</td>
+                        <td className="text-end">{formatQty(r.salesReturns)}</td>
+                        <td className="text-end">{formatQty(r.purchaseReturns)}</td>
+                        <td className="text-end">{formatQty(r.transferIn)}</td>
+                        <td className="text-end">{formatQty(r.transferOut)}</td>
+                        <td className="text-end">{formatQty(r.adjustmentIn)}</td>
+                        <td className="text-end">{formatQty(r.adjustmentOut)}</td>
+                        <td className="text-end text-danger">{formatQty(r.damagedStock)}</td>
+                        <td className="text-end text-danger">{formatQty(r.missingStock)}</td>
+                        <td className="text-end fw-bold">{r.closingStock === null ? <span className="text-muted">N/A</span> : formatQty(r.closingStock)}</td>
+                        <td className="text-end fw-bold text-success">{formatQty(r.availableSellableStock)}</td>
+                        {showCost && <td className="text-end">{formatPkr(r.costPrice)}</td>}
+                        <td className="text-end">{formatPkr(r.sellingPrice)}</td>
+                        {showCost && <td className="text-end fw-semibold">{formatPkr(r.totalStockCostValue)}</td>}
+                        <td className="text-end fw-semibold">{formatPkr(r.totalStockRetailValue)}</td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+                {rows.length > 0 && (
+                  <tfoot className="table-light fw-bold">
+                    <tr>
+                      <td colSpan={16}>CONSOLIDATED TOTALS</td>
+                      <td className="text-end">{formatQty(consolidated.closingStock, { showDashOnNull: false })}</td>
+                      <td className="text-end text-success">{formatQty(consolidated.availableSellableStock, { showDashOnNull: false })}</td>
+                      {showCost && <td />}
+                      <td />
+                      {showCost && <td className="text-end">{formatPkr(consolidated.totalStockCostValue)}</td>}
+                      <td className="text-end">{formatPkr(consolidated.totalStockRetailValue)}</td>
+                    </tr>
+                  </tfoot>
+                )}
+              </table>
+            </div>
+          </div>
         </div>
       </div>
       <CommonFooter />
-    </>
+    </div>
   );
 };
 

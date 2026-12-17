@@ -1,17 +1,26 @@
 import { Request, Response, NextFunction } from "express";
 import { productService } from "./product.service";
 import { storageService } from "../storage/storage.service";
-import { isMultiBranchRole } from "../../utils/branchScope";
+import { isMultiBranchRole, resolveAuthorizedStoreScope } from "../../utils/branchScope";
 
 export class ProductController {
   async list(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const companyId = req.user?.companyId || "default-company-id";
-      const { page, limit, search, categoryId, brandId, season, gender, storeId, warehouseId } = req.query;
+      const { page, limit, search, categoryId, brandId, season, gender, storeId, warehouseId, inStockOnly } = req.query;
       const multiBranch = isMultiBranchRole(req.user?.role);
-      const effectiveStoreId = multiBranch
-        ? (typeof storeId === "string" && storeId.trim() ? storeId.trim() : undefined)
-        : (req.user?.storeId || undefined);
+      const requestedStoreId = typeof storeId === "string" && storeId.trim() ? storeId.trim() : undefined;
+      const effectiveStoreId = req.user?.role
+        ? resolveAuthorizedStoreScope(
+            req.user.role,
+            req.user.storeId,
+            requestedStoreId,
+            "Forbidden: You cannot access inventory for another store/branch."
+          )
+        : requestedStoreId;
+
+      const onlyInStock =
+        inStockOnly === "true" || inStockOnly === "1" || inStockOnly === "yes";
 
       const result = await productService.list(companyId, {
         page: page ? parseInt(page as string, 10) : 1,
@@ -23,6 +32,8 @@ export class ProductController {
         gender: gender as string,
         storeId: effectiveStoreId,
         warehouseId: multiBranch && typeof warehouseId === "string" && warehouseId.trim() ? warehouseId.trim() : undefined,
+        inStockOnly: onlyInStock,
+        viewerRole: req.user?.role,
       });
 
       res.status(200).json({ success: true, data: result });
@@ -46,7 +57,7 @@ export class ProductController {
       const companyId = req.user?.companyId || "default-company-id";
       const id = req.params.id as string;
 
-      const product = await productService.getById(companyId, id);
+      const product = await productService.getById(companyId, id, req.user?.role);
       if (!product) {
         res.status(404).json({ success: false, message: "Product not found" });
         return;
@@ -62,8 +73,25 @@ export class ProductController {
     try {
       const companyId = req.user?.companyId || "default-company-id";
       const code = req.params.code as string;
+      const requestedStoreId =
+        typeof req.query.storeId === "string" && req.query.storeId.trim()
+          ? req.query.storeId.trim()
+          : undefined;
+      const effectiveStoreId = req.user?.role
+        ? resolveAuthorizedStoreScope(
+            req.user.role,
+            req.user.storeId,
+            requestedStoreId,
+            "Forbidden: You cannot scan or access inventory for another store/branch."
+          )
+        : requestedStoreId;
 
-      const product = await productService.findByBarcode(companyId, code);
+      const product = await productService.findByBarcode(
+        companyId,
+        code,
+        req.user?.role,
+        effectiveStoreId
+      );
       if (!product) {
         res.status(404).json({ success: false, message: "Product not found" });
         return;

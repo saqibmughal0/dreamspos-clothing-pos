@@ -27,6 +27,7 @@ export function mapStoreRow(s) {
     name: s.name,
     code: s.code || "—",
     phone: s.phone || "—",
+    whatsapp: s.whatsapp || "—",
     address: s.address || "—",
     totalStock,
     stockDisplay: formatStoreStock(totalStock),
@@ -49,6 +50,7 @@ function filterStores(items, searchTerm) {
       (s.name || "").toLowerCase().includes(q) ||
       (s.code || "").toLowerCase().includes(q) ||
       (s.phone || "").toLowerCase().includes(q) ||
+      (s.whatsapp || "").toLowerCase().includes(q) ||
       (s.address || "").toLowerCase().includes(q)
   );
 }
@@ -61,7 +63,7 @@ const StoreList = () => {
   const [notice, setNotice] = useState({ type: "", msg: "" });
   const [error, setError] = useState(null);
   const [searchTerm, setSearchTerm] = useState("");
-  const [form, setForm] = useState({ id: null, name: "", code: "", phone: "", address: "", isActive: true });
+  const [form, setForm] = useState({ id: null, name: "", code: "", phone: "", whatsapp: "", address: "", isActive: true });
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState(null);
   const isFetchingRef = useRef(false);
@@ -156,8 +158,9 @@ const StoreList = () => {
       const payload = {
         name: form.name,
         code: form.code || undefined,
-        phone: form.phone || undefined,
-        address: form.address || undefined,
+        phone: form.phone || "",
+        whatsapp: form.whatsapp || "",
+        address: form.address || "",
         isActive: form.isActive,
       };
       if (isEdit && form.id) {
@@ -165,7 +168,7 @@ const StoreList = () => {
       } else {
         await apiClient.post("/catalog/stores", payload);
       }
-      setForm({ id: null, name: "", code: "", phone: "", address: "", isActive: true });
+      setForm({ id: null, name: "", code: "", phone: "", whatsapp: "", address: "", isActive: true });
       document.querySelector(isEdit ? "#edit-store .btn-close" : "#add-store .btn-close")?.click();
       fetchStores({ refresh: true, keepNotice: true });
     } catch (err) {
@@ -244,8 +247,9 @@ const StoreList = () => {
                 setForm({
                   id: record.id,
                   name: record.name,
-                  code: record.code || "",
+                  code: record.code === "—" ? "" : (record.code || ""),
                   phone: record.phone === "—" ? "" : record.phone,
+                  whatsapp: record.whatsapp === "—" ? "" : (record.whatsapp || ""),
                   address: record.address === "—" ? "" : record.address,
                   isActive: record.isActive !== false,
                 });
@@ -287,7 +291,7 @@ const StoreList = () => {
               data-bs-target="#add-store"
               onClick={() => {
                 setFormError(null);
-                setForm({ id: null, name: "", code: "", phone: "", address: "", isActive: true });
+                setForm({ id: null, name: "", code: "", phone: "", whatsapp: "", address: "", isActive: true });
               }}
             >
               <PlusCircle className="me-2" /> Add Store
@@ -365,7 +369,11 @@ const StoreList = () => {
                 </div>
                 <div className="mb-3">
                   <label className="form-label">Phone</label>
-                  <input type="text" className="form-control" value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} />
+                  <input type="text" className="form-control" value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} placeholder="e.g. 042-35712345" />
+                </div>
+                <div className="mb-3">
+                  <label className="form-label">WhatsApp Number</label>
+                  <input type="text" className="form-control" value={form.whatsapp} onChange={(e) => setForm({ ...form, whatsapp: e.target.value })} placeholder="e.g. 03214040470 (optional)" />
                 </div>
                 <div className="mb-3">
                   <label className="form-label">Address</label>
@@ -413,7 +421,11 @@ const StoreList = () => {
                 </div>
                 <div className="mb-3">
                   <label className="form-label">Phone</label>
-                  <input type="text" className="form-control" value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} />
+                  <input type="text" className="form-control" value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} placeholder="e.g. 042-35712345" />
+                </div>
+                <div className="mb-3">
+                  <label className="form-label">WhatsApp Number</label>
+                  <input type="text" className="form-control" value={form.whatsapp} onChange={(e) => setForm({ ...form, whatsapp: e.target.value })} placeholder="e.g. 03214040470 (optional)" />
                 </div>
                 <div className="mb-3">
                   <label className="form-label">Address</label>

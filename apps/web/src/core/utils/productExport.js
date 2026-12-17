@@ -10,6 +10,7 @@ import {
   normalizeReceiptItems,
   normalizeReceiptTotals,
   resolveReceiptBranding,
+  resolveReceiptPresentationConfig,
   safeTrim,
 } from "./receiptHelpers";
 
@@ -1070,7 +1071,7 @@ export function exportStockTransfersToPdf(rows, filters = {}) {
       "From Location",
       "To Location",
       "Products",
-      "Total Qty",
+      "Quantity",
       "Status",
       "Created By",
     ]],
@@ -1125,7 +1126,7 @@ export function exportStockTransfersToExcel(rows) {
     "From Location": escapeSpreadsheetCell(r.fromLocationLabel || r.fromWarehouse || ""),
     "To Location": escapeSpreadsheetCell(r.toLocationLabel || r.toWarehouse || ""),
     "Number of Products": Number(r.noOfProducts || 0),
-    "Total Quantity Transferred": Number(r.totalQuantity || 0),
+    "Quantity": Number(r.totalQuantity || 0),
     "Status": escapeSpreadsheetCell(r.status || "COMPLETED"),
     "Created By": escapeSpreadsheetCell(r.createdByName || "—"),
     "Notes": escapeSpreadsheetCell(r.notes || ""),
@@ -1149,6 +1150,137 @@ export function exportStockTransfersToExcel(rows) {
 
   const dateTag = new Date().toISOString().slice(0, 10);
   XLSX.writeFile(workbook, `MR-BILAL-Stock-Transfers-${dateTag}.xlsx`);
+}
+
+/**
+ * Exports filtered Missing Stock records into an M. BILAL branded landscape PDF.
+ */
+export function exportMissingStockToPdf(rows, filters = {}) {
+  const doc = new jsPDF({ orientation: "landscape", unit: "pt", format: "a4" });
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+
+  doc.setFillColor(14, 27, 66);
+  doc.rect(0, 0, pageWidth, 64, "F");
+
+  doc.setTextColor(255, 255, 255);
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(17);
+  doc.text("M. BILAL COLLECTIONS — MISSING STOCK REPORT", 36, 30);
+
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(9.5);
+  const filterParts = [
+    filters.range ? `Date: ${filters.range}` : "Date: All Dates",
+    filters.fromLocation && filters.fromLocation !== "ALL" ? `From: ${filters.fromLocation}` : null,
+    filters.toLocation && filters.toLocation !== "ALL" ? `To: ${filters.toLocation}` : null,
+    filters.status && filters.status !== "ALL" ? `Status: ${filters.status}` : null,
+    filters.search ? `Search: "${filters.search}"` : null,
+  ].filter(Boolean);
+  doc.text(filterParts.join("  |  "), 36, 48);
+
+  const tableRows = (rows || []).map((r) => [
+    r.transferNumber || "—",
+    r.dateTimeDisplay || r.date || "—",
+    r.fromLocationLabel || "—",
+    r.toLocationLabel || "—",
+    r.articleCode || "—",
+    String(Number(r.transferredQty || 0)),
+    String(Number(r.receivedQty || 0)),
+    String(Number(r.missingQty || 0)),
+    String(Number(r.resolvedQty || 0)),
+    String(Number(r.pendingMissingQty || 0)),
+    r.reportedByName || "—",
+    String(r.status || "UNRESOLVED").replace(/_/g, " "),
+  ]);
+
+  autoTable(doc, {
+    startY: 78,
+    head: [[
+      "Transfer Ref",
+      "Date & Time",
+      "From Location",
+      "To Location",
+      "Article Code",
+      "Transferred",
+      "Received",
+      "Missing",
+      "Resolved",
+      "Pending Missing",
+      "Reported By",
+      "Status",
+    ]],
+    body: tableRows,
+    theme: "grid",
+    headStyles: {
+      fillColor: [16, 30, 64],
+      textColor: [255, 255, 255],
+      fontStyle: "bold",
+      fontSize: 8.2,
+    },
+    bodyStyles: {
+      textColor: [9, 13, 26],
+      fontSize: 7.8,
+      cellPadding: 4,
+      overflow: "linebreak",
+    },
+    alternateRowStyles: {
+      fillColor: [244, 247, 252],
+    },
+    didDrawPage: (data) => {
+      doc.setFontSize(8);
+      doc.setTextColor(90, 100, 120);
+      doc.text("M. BILAL POS — Missing Stock Report", 36, pageHeight - 20);
+      doc.text(`Page ${data.pageNumber}`, pageWidth - 70, pageHeight - 20);
+    },
+  });
+
+  const dateTag = new Date().toISOString().slice(0, 10);
+  doc.save(`MR-BILAL-Missing-Stock-${dateTag}.pdf`);
+}
+
+/**
+ * Exports filtered Missing Stock records into a valid .xlsx workbook.
+ */
+export function exportMissingStockToExcel(rows) {
+  const data = (rows || []).map((r) => ({
+    "Transfer Ref": escapeSpreadsheetCell(r.transferNumber || ""),
+    "Date & Time": escapeSpreadsheetCell(r.dateTimeDisplay || r.date || ""),
+    "From Location": escapeSpreadsheetCell(r.fromLocationLabel || ""),
+    "To Location": escapeSpreadsheetCell(r.toLocationLabel || ""),
+    "Article Code": escapeSpreadsheetCell(r.articleCode || ""),
+    "Transferred Qty": Number(r.transferredQty || 0),
+    "Received Qty": Number(r.receivedQty || 0),
+    "Missing Qty": Number(r.missingQty || 0),
+    "Resolved Qty": Number(r.resolvedQty || 0),
+    "Pending Missing Qty": Number(r.pendingMissingQty || 0),
+    "Reported By": escapeSpreadsheetCell(r.reportedByName || "—"),
+    "Status": escapeSpreadsheetCell(String(r.status || "UNRESOLVED").replace(/_/g, " ")),
+    "Remarks": escapeSpreadsheetCell(r.remarks || ""),
+  }));
+
+  const worksheet = XLSX.utils.json_to_sheet(data);
+  worksheet["!cols"] = [
+    { wch: 18 },
+    { wch: 24 },
+    { wch: 22 },
+    { wch: 22 },
+    { wch: 16 },
+    { wch: 14 },
+    { wch: 14 },
+    { wch: 14 },
+    { wch: 14 },
+    { wch: 16 },
+    { wch: 20 },
+    { wch: 18 },
+    { wch: 28 },
+  ];
+
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, worksheet, "Missing Stock");
+
+  const dateTag = new Date().toISOString().slice(0, 10);
+  XLSX.writeFile(workbook, `MR-BILAL-Missing-Stock-${dateTag}.xlsx`);
 }
 
 /**
@@ -1599,29 +1731,30 @@ export async function exportSingleInvoicePdf(sale, settings = {}, options = {}) 
   doc.setFontSize(9);
   doc.setTextColor(51, 51, 51);
 
-  if (receiptBranding.address) {
+  const presentation = resolveReceiptPresentationConfig(sale, settings);
+  if (presentation.address) {
     headerY += 14;
-    doc.text(receiptBranding.address, pageWidth / 2, headerY, { align: "center" });
+    doc.text(presentation.address, pageWidth / 2, headerY, { align: "center" });
   }
 
   const contactParts = [];
-  if (receiptBranding.whatsapp) contactParts.push(`WhatsApp: ${receiptBranding.whatsapp}`);
-  if (receiptBranding.email) contactParts.push(receiptBranding.email);
+  if (presentation.contactValue) contactParts.push(`${presentation.contactLabel}: ${presentation.contactValue}`);
+  if (presentation.email) contactParts.push(presentation.email);
   if (contactParts.length > 0) {
     headerY += 13;
     doc.text(contactParts.join("  |  "), pageWidth / 2, headerY, { align: "center" });
   }
 
-  if (receiptBranding.website) {
+  if (presentation.website) {
     headerY += 13;
-    doc.text(receiptBranding.website, pageWidth / 2, headerY, { align: "center" });
+    doc.text(presentation.website, pageWidth / 2, headerY, { align: "center" });
   }
 
-  if (receiptBranding.headerMessage) {
+  if (presentation.headerMessage) {
     headerY += 12;
     doc.setFont("helvetica", "italic");
     doc.setFontSize(8.5);
-    doc.text(receiptBranding.headerMessage, pageWidth / 2, headerY, { align: "center" });
+    doc.text(presentation.headerMessage, pageWidth / 2, headerY, { align: "center" });
     doc.setFont("helvetica", "normal");
     doc.setFontSize(9);
   }
@@ -1703,24 +1836,32 @@ export async function exportSingleInvoicePdf(sale, settings = {}, options = {}) 
     doc.text(String(val), pageWidth - margin - 8, rowY, { align: "right" });
   });
 
-  // Items Table (6 columns: Sr #, Article Code, Qty, Rate, Item Disc / Pcs, Amount)
+  // Items Table: 6 columns when at least one item has discount > 0; 5 columns otherwise
+  const hasItemDiscount = normalizedItems.some((it) => Number(it.discountAmount || 0) > 0);
   const itemRows = normalizedItems.map((it, idx) => {
     const variantParts = [it.color, it.size].filter(Boolean);
     const metaSuffix = variantParts.length ? `\n${variantParts.join(" / ")}` : "";
-    return [
+    const row = [
       String(idx + 1),
       `${it.articleCode || "—"}${metaSuffix}`,
       String(it.quantity),
       fmtPkr(it.unitPrice),
-      formatPerUnitDiscountDisplay(it.discountAmount, it.quantity, fmtPkr),
-      fmtPkr(it.totalPrice),
     ];
+    if (hasItemDiscount) {
+      row.push(formatPerUnitDiscountDisplay(it.discountAmount, it.quantity, fmtPkr));
+    }
+    row.push(fmtPkr(it.totalPrice));
+    return row;
   });
 
   autoTable(doc, {
     startY: metaTopY + metaHeight + 12,
     margin: { left: margin, right: margin },
-    head: [["Sr #", "Article Code", "Qty", "Rate", "Item Disc / Pcs", "Amount"]],
+    head: [
+      hasItemDiscount
+        ? ["Sr #", "Article Code", "Qty", "Rate", "Item Disc / Pcs", "Amount"]
+        : ["Sr #", "Article Code", "Qty", "Rate", "Amount"],
+    ],
     body: itemRows,
     theme: "grid",
     headStyles: {
@@ -1738,14 +1879,22 @@ export async function exportSingleInvoicePdf(sale, settings = {}, options = {}) 
       lineColor: [34, 34, 34],
       lineWidth: 0.4,
     },
-    columnStyles: {
-      0: { cellWidth: 34, halign: "center" },
-      1: { cellWidth: "auto", halign: "left" },
-      2: { cellWidth: 46, halign: "right" },
-      3: { cellWidth: 82, halign: "right" },
-      4: { cellWidth: 96, halign: "right" },
-      5: { cellWidth: 88, halign: "right", fontStyle: "bold" },
-    },
+    columnStyles: hasItemDiscount
+      ? {
+          0: { cellWidth: 34, halign: "center" },
+          1: { cellWidth: "auto", halign: "left" },
+          2: { cellWidth: 46, halign: "right" },
+          3: { cellWidth: 82, halign: "right" },
+          4: { cellWidth: 96, halign: "right" },
+          5: { cellWidth: 88, halign: "right", fontStyle: "bold" },
+        }
+      : {
+          0: { cellWidth: 38, halign: "center" },
+          1: { cellWidth: "auto", halign: "left" },
+          2: { cellWidth: 58, halign: "right" },
+          3: { cellWidth: 98, halign: "right" },
+          4: { cellWidth: 108, halign: "right", fontStyle: "bold" },
+        },
   });
 
   let bottomY = (doc.lastAutoTable?.finalY || metaTopY + metaHeight + 60) + 14;
@@ -1781,6 +1930,20 @@ export async function exportSingleInvoicePdf(sale, settings = {}, options = {}) 
         : `Customer Discount (${savedCustomerDiscountPct}%)`
       : "Overall Discount";
 
+  const isExchangePdf = Boolean(
+    sale?.isExchange || (Array.isArray(sale?.returnedItems) && sale.returnedItems.length > 0)
+  );
+  const prevBillAdjPdf = isExchangePdf ? Number(sale?.previousBillAdjustment || 0) : 0;
+  const refundToCustPdf = isExchangePdf
+    ? Number(sale?.refundToCustomer ?? Math.max(0, prevBillAdjPdf - totals.netBill))
+    : 0;
+  const refundMethodPdf =
+    String(sale?.refundMethod || "").toUpperCase() === "CASH"
+      ? "Cash"
+      : String(sale?.refundMethod || "").toUpperCase() === "BANK_TRANSFER"
+        ? "Bank Transfer"
+        : "";
+
   const totalRows = [
     ["Gross Amount", fmtPkr(totals.grossAmount)],
     ...(totals.itemDiscountTotal > 0
@@ -1793,6 +1956,12 @@ export async function exportSingleInvoicePdf(sale, settings = {}, options = {}) 
     ...(totals.taxAmount > 0 ? [["Sales Tax", fmtPkr(totals.taxAmount)]] : []),
     ...(totals.shippingFee > 0 ? [["Shipping", fmtPkr(totals.shippingFee)]] : []),
     ["Net Bill", fmtPkr(totals.netBill)],
+    ...(isExchangePdf && prevBillAdjPdf > 0
+      ? [["Previous Bill Adjustment", `-${fmtPkr(prevBillAdjPdf)}`]]
+      : []),
+    ...(isExchangePdf && refundToCustPdf > 0
+      ? [[`Refund to Customer${refundMethodPdf ? ` (${refundMethodPdf})` : ""}`, fmtPkr(refundToCustPdf)]]
+      : []),
   ];
 
   const leftBoxH = 26 + paymentRows.length * 14 + 8;
@@ -2028,10 +2197,9 @@ export async function exportSingleQuotationPdf(quotation, settings = {}, options
     doc.text(String(val), pageWidth - margin - 8, rowY, { align: "right" });
   });
 
-  // Article-wise Item Table
+  // Article-wise Item Table (6 columns: Sr #, Article Code, Qty, Rate, Item Disc / Pcs, Amount)
   const itemRows = items.map((it, idx) => {
     const articleCode = safeTrim(it.articleCode) || safeTrim(it.sku) || "—";
-    const name = safeTrim(it.productName) || safeTrim(it.name) || "Article";
     const qty = Number(it.quantity || 0);
     const rate = Number(it.unitPrice || 0);
     const disc = Number(it.discountAmount || 0);
@@ -2039,7 +2207,6 @@ export async function exportSingleQuotationPdf(quotation, settings = {}, options
     return [
       String(idx + 1),
       articleCode,
-      name,
       String(qty),
       fmtPkr(rate),
       formatPerUnitDiscountDisplay(disc, qty, fmtPkr),
@@ -2053,7 +2220,6 @@ export async function exportSingleQuotationPdf(quotation, settings = {}, options
     head: [[
       "Sr #",
       "Article Code",
-      "Item Name",
       "Qty",
       { content: "Rate", styles: { halign: "center" } },
       "Item Disc / Pcs",
@@ -2077,13 +2243,12 @@ export async function exportSingleQuotationPdf(quotation, settings = {}, options
       lineWidth: 0.4,
     },
     columnStyles: {
-      0: { cellWidth: 28, halign: "center" },
-      1: { cellWidth: 74, fontStyle: "bold" },
-      2: { cellWidth: "auto" },
-      3: { cellWidth: 38, halign: "center" },
-      4: { cellWidth: 74, halign: "right" },
-      5: { cellWidth: 76, halign: "right" },
-      6: { cellWidth: 80, halign: "right", fontStyle: "bold" },
+      0: { cellWidth: 34, halign: "center" },
+      1: { cellWidth: "auto", fontStyle: "bold" },
+      2: { cellWidth: 46, halign: "center" },
+      3: { cellWidth: 82, halign: "right" },
+      4: { cellWidth: 92, halign: "right" },
+      5: { cellWidth: 88, halign: "right", fontStyle: "bold" },
     },
   });
 

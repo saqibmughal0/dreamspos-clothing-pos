@@ -14,7 +14,7 @@ describe("POS Checkout — Per-Piece Item Discount, Overall Discount (Rs) & Manu
     vi.restoreAllMocks();
   });
 
-  function mockCheckoutTx(overrides: { customer?: any } = {}) {
+  function mockCheckoutTx(overrides: { customer?: any; sellingPrice?: number; costPrice?: number } = {}) {
     const saleCreateSpy = vi.fn().mockImplementation(async ({ data }: any) => ({
       id: "sale-test-1",
       ...data,
@@ -43,7 +43,12 @@ describe("POS Checkout — Per-Piece Item Discount, Overall Discount (Rs) & Manu
         findFirst: vi.fn().mockResolvedValue({ id: "wh-1" }),
       },
       product: {
-        findFirst: vi.fn().mockResolvedValue({ id: productId, name: "Silk Kurta" }),
+        findFirst: vi.fn().mockResolvedValue({
+          id: productId,
+          name: "Silk Kurta",
+          sellingPrice: overrides.sellingPrice ?? 1500,
+          costPrice: overrides.costPrice ?? 800,
+        }),
       },
       stockBalance: {
         updateMany: vi.fn().mockResolvedValue({ count: 1 }),
@@ -142,7 +147,7 @@ describe("POS Checkout — Per-Piece Item Discount, Overall Discount (Rs) & Manu
   });
 
   it("3. Rejects negative or excessive manual overall discount and negative manual sales tax with 400", async () => {
-    mockCheckoutTx();
+    mockCheckoutTx({ sellingPrice: 1000, costPrice: 500 });
     await expect(
       posService.checkout(
         companyId,

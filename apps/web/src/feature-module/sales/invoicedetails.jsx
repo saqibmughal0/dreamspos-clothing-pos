@@ -11,7 +11,7 @@ import {
   getCustomerDetails,
   normalizeReceiptItems,
   normalizeReceiptTotals,
-  resolveReceiptBranding,
+  resolveReceiptPresentationConfig,
   safeTrim,
 } from "../../core/utils/receiptHelpers";
 import { formatPerUnitDiscountDisplay } from "../../core/utils/quotationHelpers";
@@ -88,15 +88,16 @@ const Invoicedetails = () => {
       minimumFractionDigits: Number(val || 0) % 1 === 0 ? 0 : 2,
       maximumFractionDigits: 2,
     });
-  const receiptBranding = resolveReceiptBranding(settings);
-  const displayTitle = receiptBranding.heading;
-  const businessAddress = receiptBranding.address;
-  const businessWhatsapp = receiptBranding.whatsapp;
-  const businessEmail = receiptBranding.email;
-  const businessWebsite = receiptBranding.website;
-  const headerMessage = receiptBranding.headerMessage;
-  const businessTaxNumber = receiptBranding.taxNumber;
-  const logoSrc = settings?.logo ? resolveMediaUrl(settings.logo) : "/assets/img/logo.png";
+  const presentation = resolveReceiptPresentationConfig(sale, settings);
+  const displayTitle = presentation.heading;
+  const businessAddress = presentation.address;
+  const contactLabel = presentation.contactLabel;
+  const contactValue = presentation.contactValue;
+  const businessEmail = presentation.email;
+  const businessWebsite = presentation.website;
+  const headerMessage = presentation.headerMessage;
+  const businessTaxNumber = presentation.taxNumber;
+  const logoSrc = presentation.logo ? resolveMediaUrl(presentation.logo) : "/assets/img/logo.png";
 
   const createdDate = sale?.createdAt ? new Date(sale.createdAt) : null;
   const formattedInvoiceDate = createdDate
@@ -329,10 +330,10 @@ const Invoicedetails = () => {
                       {businessAddress && (
                         <div style={{ fontSize: "12px", marginTop: "2px" }}>{businessAddress}</div>
                       )}
-                      {(businessWhatsapp || businessEmail) && (
+                      {(contactValue || businessEmail) && (
                         <div style={{ fontSize: "12px", marginTop: "2px" }}>
-                          {businessWhatsapp && <span>WhatsApp: {businessWhatsapp}</span>}
-                          {businessWhatsapp && businessEmail && <span> &nbsp;|&nbsp; </span>}
+                          {contactValue && <span>{contactLabel}: {contactValue}</span>}
+                          {contactValue && businessEmail && <span> &nbsp;|&nbsp; </span>}
                           {businessEmail && <span>{businessEmail}</span>}
                         </div>
                       )}
@@ -421,6 +422,9 @@ const Invoicedetails = () => {
                   </div>
 
                   {/* ITEM TABLE */}
+                  {(() => {
+                    const hasItemDiscount = Array.isArray(sale?.items) && sale.items.some((it) => Number(it.discountAmount || 0) > 0);
+                    return (
                   <div className="table-responsive">
                     <table
                       style={{
@@ -447,9 +451,11 @@ const Invoicedetails = () => {
                           <th style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "right", width: "84px", whiteSpace: "nowrap" }}>
                             Rate
                           </th>
-                          <th style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "right", width: "118px", whiteSpace: "nowrap" }}>
-                            Item Disc / Pcs
-                          </th>
+                          {hasItemDiscount && (
+                            <th style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "right", width: "118px", whiteSpace: "nowrap" }}>
+                              Item Disc / Pcs
+                            </th>
+                          )}
                           <th style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "right", width: "68px", whiteSpace: "nowrap" }}>
                             Tax
                           </th>
@@ -461,7 +467,7 @@ const Invoicedetails = () => {
                       <tbody>
                         {items.length === 0 ? (
                           <tr>
-                            <td colSpan={8} style={{ border: "1px solid #333", padding: "12px", textAlign: "center", color: "#666" }}>
+                            <td colSpan={hasItemDiscount ? 8 : 7} style={{ border: "1px solid #333", padding: "12px", textAlign: "center", color: "#666" }}>
                               No line items available for this invoice.
                             </td>
                           </tr>
@@ -505,9 +511,11 @@ const Invoicedetails = () => {
                                 <td style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "right", verticalAlign: "top" }}>
                                   {fmt(rate)}
                                 </td>
-                                <td style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "right", verticalAlign: "top", whiteSpace: "nowrap" }}>
-                                  {formatPerUnitDiscountDisplay(lineDisc, qty, fmt)}
-                                </td>
+                                {hasItemDiscount && (
+                                  <td style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "right", verticalAlign: "top", whiteSpace: "nowrap" }}>
+                                    {formatPerUnitDiscountDisplay(lineDisc, qty, fmt)}
+                                  </td>
+                                )}
                                 <td style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "right", verticalAlign: "top" }}>
                                   {fmt(lineTax)}
                                 </td>
@@ -521,6 +529,8 @@ const Invoicedetails = () => {
                       </tbody>
                     </table>
                   </div>
+                    );
+                  })()}
 
                   {/* TOTALS & PAYMENT SUMMARY SECTION */}
                   <div

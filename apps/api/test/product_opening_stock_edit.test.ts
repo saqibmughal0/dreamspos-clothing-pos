@@ -164,7 +164,7 @@ describe("Edit Product — Authoritative Opening Stock Retrieval & Difference-Ba
 
     const tx: any = {
       product: {
-        findFirst: vi.fn().mockResolvedValue({ id: prodId, companyId: companyA, sku: "SUIT-100" }),
+        findFirst: vi.fn().mockResolvedValue({ id: prodId, companyId: companyA, sku: "SUIT-100", costPrice: 1500, sellingPrice: 2500 }),
         update: vi.fn().mockResolvedValue({ id: prodId, name: "Embroidered Lawn Suit" }),
       },
       productVariant: { count: vi.fn().mockResolvedValue(0) },
@@ -220,7 +220,7 @@ describe("Edit Product — Authoritative Opening Stock Retrieval & Difference-Ba
 
     const tx: any = {
       product: {
-        findFirst: vi.fn().mockResolvedValue({ id: prodId, companyId: companyA, sku: "SUIT-100" }),
+        findFirst: vi.fn().mockResolvedValue({ id: prodId, companyId: companyA, sku: "SUIT-100", costPrice: 1500, sellingPrice: 2500 }),
         update: vi.fn().mockResolvedValue({ id: prodId, name: "Embroidered Lawn Suit" }),
       },
       productVariant: { count: vi.fn().mockResolvedValue(0) },
@@ -269,7 +269,7 @@ describe("Edit Product — Authoritative Opening Stock Retrieval & Difference-Ba
 
     const tx: any = {
       product: {
-        findFirst: vi.fn().mockResolvedValue({ id: prodId, companyId: companyA, sku: "SUIT-100" }),
+        findFirst: vi.fn().mockResolvedValue({ id: prodId, companyId: companyA, sku: "SUIT-100", costPrice: 1500, sellingPrice: 2500 }),
         update: vi.fn().mockResolvedValue({ id: prodId, sellingPrice: 2800 }),
       },
       productVariant: { count: vi.fn().mockResolvedValue(0) },
@@ -303,7 +303,7 @@ describe("Edit Product — Authoritative Opening Stock Retrieval & Difference-Ba
 
     const tx: any = {
       product: {
-        findFirst: vi.fn().mockResolvedValue({ id: prodId, companyId: companyA, sku: "SUIT-100" }),
+        findFirst: vi.fn().mockResolvedValue({ id: prodId, companyId: companyA, sku: "SUIT-100", costPrice: 1500, sellingPrice: 2500 }),
         update: vi.fn().mockResolvedValue({ id: prodId }),
       },
       productVariant: { count: vi.fn().mockResolvedValue(0) },
@@ -338,7 +338,7 @@ describe("Edit Product — Authoritative Opening Stock Retrieval & Difference-Ba
 
     const tx: any = {
       product: {
-        findFirst: vi.fn().mockResolvedValue({ id: prodId, companyId: companyA, sku: "SUIT-100" }),
+        findFirst: vi.fn().mockResolvedValue({ id: prodId, companyId: companyA, sku: "SUIT-100", costPrice: 1500, sellingPrice: 2500 }),
         update: vi.fn().mockResolvedValue({ id: prodId }),
       },
       productVariant: { count: vi.fn().mockResolvedValue(0) },
@@ -372,7 +372,7 @@ describe("Edit Product — Authoritative Opening Stock Retrieval & Difference-Ba
     for (const invalidVal of [-1, 12.5, "", null, "abc"]) {
       const tx: any = {
         product: {
-          findFirst: vi.fn().mockResolvedValue({ id: prodId, companyId: companyA, sku: "SUIT-100" }),
+          findFirst: vi.fn().mockResolvedValue({ id: prodId, companyId: companyA, sku: "SUIT-100", costPrice: 1500, sellingPrice: 2500 }),
           update: vi.fn().mockResolvedValue({ id: prodId }),
         },
       };

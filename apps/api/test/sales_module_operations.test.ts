@@ -109,6 +109,7 @@ describe("Sales Module Operations — Channel Separation, Online Checkout & Safe
           findFirst: vi.fn().mockResolvedValue({
             id: prodId,
             name: "Product-1",
+            costPrice: 100,
             sellingPrice: 6000,
             taxRate: 10,
             variants: [{ id: varId, color: "Black", size: "M", priceDiff: 0, stockQty: 5 }],
@@ -159,6 +160,7 @@ describe("Sales Module Operations — Channel Separation, Online Checkout & Safe
           findFirst: vi.fn().mockResolvedValue({
             id: prodId,
             name: "Product-1",
+            costPrice: 100,
             sellingPrice: 6000,
             taxRate: 0,
             variants: [{ id: varId, color: "Black", size: "M", priceDiff: 0, stockQty: 0 }],
@@ -301,6 +303,7 @@ describe("Sales Module Operations — Channel Separation, Online Checkout & Safe
           findFirst: vi.fn().mockResolvedValue({
             id: prodId,
             name: "Cotton",
+            costPrice: 100,
             sellingPrice: 500,
             taxRate: 0,
             taxType: "EXCLUSIVE",
@@ -378,6 +381,7 @@ describe("Sales Module Operations — Channel Separation, Online Checkout & Safe
           findFirst: vi.fn().mockResolvedValue({
             id: prodId,
             name: "Cotton",
+            costPrice: 100,
             sellingPrice: 500,
             taxRate: 0,
             taxType: "EXCLUSIVE",
@@ -422,6 +426,7 @@ describe("Sales Module Operations — Channel Separation, Online Checkout & Safe
           findFirst: vi.fn().mockResolvedValue({
             id: prodId,
             name: "Cotton",
+            costPrice: 100,
             sellingPrice: 500,
             taxRate: 0,
             taxType: "EXCLUSIVE",
@@ -475,6 +480,7 @@ describe("Sales Module Operations — Channel Separation, Online Checkout & Safe
           findFirst: vi.fn().mockResolvedValue({
             id: prodId,
             name: "Cotton",
+            costPrice: 100,
             sellingPrice: 500,
             taxRate: 0,
             taxType: "EXCLUSIVE",

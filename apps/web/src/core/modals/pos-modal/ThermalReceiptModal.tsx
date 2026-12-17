@@ -8,7 +8,7 @@ import {
   getCustomerDetails,
   normalizeReceiptItems,
   normalizeReceiptTotals,
-  resolveReceiptBranding,
+  resolveReceiptPresentationConfig,
   safeTrim,
 } from "../../utils/receiptHelpers";
 import { formatPerUnitDiscountDisplay } from "../../utils/quotationHelpers";
@@ -92,25 +92,26 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
       maximumFractionDigits: 2,
     });
 
-  const showCashier = businessSettings?.receipt?.showCashier ?? true;
-  const showCustomer = businessSettings?.receipt?.showCustomer ?? true;
+  const presentation = resolveReceiptPresentationConfig(data, businessSettings);
+  const showCashier = presentation.showCashierName;
+  const showCustomer = presentation.showCustomerName;
 
   const displayInvoice = safeTrim(data.invoiceNumber);
   const formattedDate = formatReceiptDate(data.createdAt, data.date, data.time);
 
-  // Header branding: use M. Bilal Collection branding and never show legacy Dreams Apparel / New York demo details
-  const receiptBranding = resolveReceiptBranding(businessSettings);
-  const displayTitle = receiptBranding.heading;
+  // Header branding: store-specific invoice presentation (snapshot -> store settings -> safe defaults)
+  const displayTitle = presentation.heading;
 
-  const logoSrc = businessSettings?.logo
-    ? resolveMediaUrl(businessSettings.logo)
+  const logoSrc = presentation.logo
+    ? resolveMediaUrl(presentation.logo)
     : "/assets/img/logo.png";
 
-  const businessAddress = receiptBranding.address;
-  const businessWhatsapp = receiptBranding.whatsapp;
-  const businessEmail = receiptBranding.email;
-  const businessWebsite = receiptBranding.website;
-  const headerMessage = receiptBranding.headerMessage;
+  const businessAddress = presentation.address;
+  const contactLabel = presentation.contactLabel;
+  const contactValue = presentation.contactValue;
+  const businessEmail = presentation.email;
+  const businessWebsite = presentation.website;
+  const headerMessage = presentation.headerMessage;
 
   const customerDetails = getCustomerDetails(data);
   const customerName = customerDetails.name;
@@ -120,6 +121,7 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
   const cashierName = getCashierName(data);
 
   const totalQty = items.reduce((sum: number, it: any) => sum + Number(it.quantity || 0), 0);
+  const hasItemDiscount = items.some((it: any) => Number(it.discountAmount || 0) > 0);
   const {
     grossAmount,
     itemDiscountTotal,
@@ -143,6 +145,16 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
   const remainingPayable = isExchange
     ? Number(data?.remainingPayable ?? Math.max(0, netBill - previousBillAdjustment))
     : netBill;
+  const refundToCustomer = isExchange
+    ? Number(data?.refundToCustomer ?? Math.max(0, previousBillAdjustment - netBill))
+    : 0;
+  const refundMethodRaw = isExchange ? safeTrim(data?.refundMethod).toUpperCase() : "";
+  const refundMethodLabel =
+    refundMethodRaw === "CASH"
+      ? "Cash"
+      : refundMethodRaw === "BANK_TRANSFER"
+        ? "Bank Transfer"
+        : refundMethodRaw || "";
   const displayPaidAmount = isExchange ? Number(data?.paidAmount ?? paidAmount) : paidAmount;
   const displayDueAmount = isExchange ? Number(data?.dueAmount ?? dueAmount) : dueAmount;
   const displayChangeDue = isExchange ? Number(data?.changeDue ?? changeDue) : changeDue;
@@ -155,12 +167,8 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
     })
     .reduce((sum: number, pm: any) => sum + Number(pm.amount || 0), 0);
 
-  const policyText = (
-    businessSettings?.policies?.terms ||
-    businessSettings?.invoice?.footerTerms ||
-    ""
-  ).trim();
-  const footerMessage = (businessSettings?.receipt?.footerMessage || "").trim();
+  const policyText = presentation.policyTerms;
+  const footerMessage = presentation.footerMessage;
 
   const handlePrint = () => {
     window.print();
@@ -304,10 +312,10 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
                   {businessAddress && (
                     <div style={{ fontSize: "12px", marginTop: "2px" }}>{businessAddress}</div>
                   )}
-                  {(businessWhatsapp || businessEmail) && (
+                  {(contactValue || businessEmail) && (
                     <div style={{ fontSize: "12px", marginTop: "2px" }}>
-                      {businessWhatsapp && <span>WhatsApp: {businessWhatsapp}</span>}
-                      {businessWhatsapp && businessEmail && <span> &nbsp;|&nbsp; </span>}
+                      {contactValue && <span>{contactLabel}: {contactValue}</span>}
+                      {contactValue && businessEmail && <span> &nbsp;|&nbsp; </span>}
                       {businessEmail && <span>{businessEmail}</span>}
                     </div>
                   )}
@@ -488,7 +496,7 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
                 </div>
               )}
 
-              {/* ITEM TABLE: A4 6-column layout (Sr #, Article Code, Qty, Rate, Item Disc / Pcs, Amount) vs compact 80mm/58mm thermal layout */}
+              {/* ITEM TABLE: A4 6-column layout when item discount exists, 5-column layout when no item discount exists; compact 80mm/58mm thermal layout */}
               {isExchange && (
                 <div
                   style={{
@@ -514,25 +522,25 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
                 <thead>
                   <tr style={{ backgroundColor: "#f2f2f2", borderTop: "1.5px solid #111", borderBottom: "1.5px solid #111" }}>
                     {!isThermal && (
-                      <th style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "center", width: "44px", whiteSpace: "nowrap" }}>
+                      <th style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "center", width: hasItemDiscount ? "44px" : "48px", whiteSpace: "nowrap" }}>
                         Sr #
                       </th>
                     )}
                     <th style={{ border: "1px solid #333", padding: printFormat === "58mm" ? "4px 4px" : "5px 6px", textAlign: "left", whiteSpace: isThermal ? "normal" : "nowrap" }}>
                       Article Code
                     </th>
-                    <th style={{ border: "1px solid #333", padding: printFormat === "58mm" ? "4px 4px" : "5px 6px", textAlign: "right", width: printFormat === "58mm" ? "28px" : isThermal ? "36px" : "56px", whiteSpace: "nowrap" }}>
+                    <th style={{ border: "1px solid #333", padding: printFormat === "58mm" ? "4px 4px" : "5px 6px", textAlign: "right", width: printFormat === "58mm" ? "28px" : isThermal ? "36px" : hasItemDiscount ? "56px" : "68px", whiteSpace: "nowrap" }}>
                       Qty
                     </th>
-                    <th style={{ border: "1px solid #333", padding: printFormat === "58mm" ? "4px 4px" : "5px 6px", textAlign: "right", width: printFormat === "58mm" ? "50px" : isThermal ? "62px" : "96px", whiteSpace: "nowrap" }}>
+                    <th style={{ border: "1px solid #333", padding: printFormat === "58mm" ? "4px 4px" : "5px 6px", textAlign: "right", width: printFormat === "58mm" ? "50px" : isThermal ? "62px" : hasItemDiscount ? "96px" : "112px", whiteSpace: "nowrap" }}>
                       Rate
                     </th>
-                    {!isThermal && (
+                    {!isThermal && hasItemDiscount && (
                       <th style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "right", width: "126px", whiteSpace: "nowrap" }}>
                         Item Disc / Pcs
                       </th>
                     )}
-                    <th style={{ border: "1px solid #333", padding: printFormat === "58mm" ? "4px 4px" : "5px 6px", textAlign: "right", width: printFormat === "58mm" ? "54px" : isThermal ? "68px" : "108px", whiteSpace: "nowrap" }}>
+                    <th style={{ border: "1px solid #333", padding: printFormat === "58mm" ? "4px 4px" : "5px 6px", textAlign: "right", width: printFormat === "58mm" ? "54px" : isThermal ? "68px" : hasItemDiscount ? "108px" : "124px", whiteSpace: "nowrap" }}>
                       Amount
                     </th>
                   </tr>
@@ -574,7 +582,7 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
                         <td style={{ border: "1px solid #333", padding: cellPad, textAlign: "right", verticalAlign: "top", whiteSpace: "nowrap" }}>
                           {fmt(rate)}
                         </td>
-                        {!isThermal && (
+                        {!isThermal && hasItemDiscount && (
                           <td style={{ border: "1px solid #333", padding: "5px 6px", textAlign: "right", verticalAlign: "top", whiteSpace: "nowrap" }}>
                             {lineDisc > 0 ? perUnitDiscLabel : fmt(0)}
                           </td>
@@ -756,6 +764,16 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
                             {fmt(remainingPayable)}
                           </td>
                         </tr>
+                        {refundToCustomer > 0 && (
+                          <tr style={{ backgroundColor: "#ecfdf5" }}>
+                            <td style={{ border: "1.5px solid #15803d", padding: "6px 8px", fontWeight: 800, color: "#15803d", fontSize: isThermal ? "12.5px" : "13.5px" }}>
+                              Refund to Customer{refundMethodLabel ? ` (${refundMethodLabel})` : ""}
+                            </td>
+                            <td style={{ border: "1.5px solid #15803d", padding: "6px 8px", textAlign: "right", fontWeight: 800, color: "#15803d", fontSize: isThermal ? "12.5px" : "13.5px" }}>
+                              {fmt(refundToCustomer)}
+                            </td>
+                          </tr>
+                        )}
                       </>
                     ) : (
                       <tr style={{ backgroundColor: "#f2f2f2" }}>

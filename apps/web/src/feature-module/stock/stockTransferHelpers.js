@@ -331,3 +331,143 @@ export function resolveTransferTimestamp(transfer) {
     displayWithLabel: label ? `${fmt.combined} (${label})` : fmt.combined,
   };
 }
+
+/**
+ * Returns YYYY-MM-DD in Asia/Karachi (UTC+5) for any Date, ISO string, or epoch ms.
+ */
+export function getKarachiDateKey(value) {
+  if (value === null || value === undefined || value === "") return "";
+  const dt = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(dt.getTime())) return "";
+
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Karachi",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(dt);
+
+  const year = parts.find((p) => p.type === "year")?.value || "";
+  const month = parts.find((p) => p.type === "month")?.value || "";
+  const day = parts.find((p) => p.type === "day")?.value || "";
+  if (!year || !month || !day) return "";
+  return `${year}-${month}-${day}`;
+}
+
+/**
+ * Shifts a YYYY-MM-DD calendar date key by deltaDays without timezone drift.
+ */
+export function shiftKarachiDateKey(dateKey, deltaDays) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateKey || "").trim());
+  if (!m) return "";
+  const utcMs = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + Number(deltaDays || 0));
+  const shifted = new Date(utcMs);
+  const y = String(shifted.getUTCFullYear()).padStart(4, "0");
+  const mo = String(shifted.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(shifted.getUTCDate()).padStart(2, "0");
+  return `${y}-${mo}-${d}`;
+}
+
+/**
+ * Formats YYYY-MM-DD as DD/MM/YYYY for UI display and exports.
+ */
+export function formatDateKeyDDMMYYYY(dateKey) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateKey || "").trim());
+  if (!m) return "";
+  return `${m[3]}/${m[2]}/${m[1]}`;
+}
+
+/**
+ * Extracts the authoritative Asia/Karachi YYYY-MM-DD date key from a transfer row.
+ */
+export function getTransferKarachiDateKey(transfer) {
+  const displayDate = String(transfer?.date || "").trim();
+  const ddmmyyyy = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(displayDate);
+  if (ddmmyyyy) {
+    return `${ddmmyyyy[3]}-${ddmmyyyy[2]}-${ddmmyyyy[1]}`;
+  }
+  if (transfer?.sortMs) {
+    return getKarachiDateKey(transfer.sortMs);
+  }
+  const status = String(transfer?.status || "").toUpperCase();
+  const authoritativeIso =
+    status === "DRAFT" ? transfer?.createdAt : transfer?.dispatchedAt || transfer?.createdAt;
+  return getKarachiDateKey(authoritativeIso);
+}
+
+/**
+ * Evaluates whether a stock transfer matches the selected Asia/Karachi date filter.
+ * Supported presets: ALL, TODAY, YESTERDAY, LAST_7_DAYS, THIS_MONTH, SPECIFIC_DATE, CUSTOM_RANGE.
+ */
+export function matchesTransferDateFilter(transfer, filterConfig, referenceNow = new Date()) {
+  const preset = String(filterConfig?.preset || "ALL").toUpperCase();
+  if (preset === "ALL") return true;
+
+  const transferKey = getTransferKarachiDateKey(transfer);
+  if (!transferKey) return false;
+
+  const todayKey = getKarachiDateKey(referenceNow);
+  if (!todayKey) return true;
+
+  if (preset === "TODAY") {
+    return transferKey === todayKey;
+  }
+  if (preset === "YESTERDAY") {
+    return transferKey === shiftKarachiDateKey(todayKey, -1);
+  }
+  if (preset === "LAST_7_DAYS") {
+    const startKey = shiftKarachiDateKey(todayKey, -6);
+    return transferKey >= startKey && transferKey <= todayKey;
+  }
+  if (preset === "LAST_30_DAYS") {
+    const startKey = shiftKarachiDateKey(todayKey, -29);
+    return transferKey >= startKey && transferKey <= todayKey;
+  }
+  if (preset === "THIS_MONTH") {
+    return transferKey.slice(0, 7) === todayKey.slice(0, 7);
+  }
+  if (preset === "SPECIFIC_DATE") {
+    const target = String(filterConfig?.specificDate || "").trim();
+    if (!target) return true;
+    return transferKey === target;
+  }
+  if (preset === "CUSTOM_RANGE") {
+    let start = String(filterConfig?.startDate || "").trim();
+    let end = String(filterConfig?.endDate || "").trim();
+    if (!start && !end) return true;
+    if (start && end && start > end) {
+      const tmp = start;
+      start = end;
+      end = tmp;
+    }
+    if (start && transferKey < start) return false;
+    if (end && transferKey > end) return false;
+    return true;
+  }
+  return true;
+}
+
+/**
+ * Returns a concise DD/MM/YYYY label for the Date Filter trigger and export header.
+ */
+export function formatDateFilterLabel(filterConfig) {
+  const preset = String(filterConfig?.preset || "ALL").toUpperCase();
+  if (preset === "TODAY") return "Today";
+  if (preset === "YESTERDAY") return "Yesterday";
+  if (preset === "LAST_7_DAYS") return "Last 7 Days";
+  if (preset === "LAST_30_DAYS") return "Last 30 Days";
+  if (preset === "THIS_MONTH") return "This Month";
+  if (preset === "SPECIFIC_DATE") {
+    const formatted = formatDateKeyDDMMYYYY(filterConfig?.specificDate);
+    return formatted || "Select Date";
+  }
+  if (preset === "CUSTOM_RANGE") {
+    const startFmt = formatDateKeyDDMMYYYY(filterConfig?.startDate);
+    const endFmt = formatDateKeyDDMMYYYY(filterConfig?.endDate);
+    if (startFmt && endFmt) return `${startFmt} - ${endFmt}`;
+    if (startFmt) return `From ${startFmt}`;
+    if (endFmt) return `Until ${endFmt}`;
+    return "Custom Date Range";
+  }
+  return "Select Date";
+}

@@ -1031,7 +1031,7 @@ catalogRouter.delete("/registers/:id", requireRoles([UserRole.ADMIN, UserRole.SU
 catalogRouter.post("/stores", requireRoles([UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.STORE_MANAGER, UserRole.ACCOUNTANT]), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const companyId = req.user!.companyId;
-    const { name, code, address, phone, isActive } = req.body;
+    const { name, code, address, phone, whatsapp, isActive } = req.body;
     if (!name || !String(name).trim()) {
       res.status(400).json({ success: false, message: "Store name is required" });
       return;
@@ -1039,6 +1039,9 @@ catalogRouter.post("/stores", requireRoles([UserRole.ADMIN, UserRole.SUPER_ADMIN
 
     const cleanName = String(name).trim();
     const cleanCode = code ? String(code).trim().toUpperCase() : "STR-" + Date.now().toString().slice(-4);
+    const cleanAddress = typeof address === "string" && address.trim() ? address.trim() : null;
+    const cleanPhone = typeof phone === "string" && phone.trim() ? phone.trim() : null;
+    const cleanWhatsapp = typeof whatsapp === "string" && whatsapp.trim() ? whatsapp.trim() : null;
     const activeFlag = isActive !== false;
 
     const { created, inventoryLocation } = await prisma.$transaction(async (tx) => {
@@ -1047,8 +1050,9 @@ catalogRouter.post("/stores", requireRoles([UserRole.ADMIN, UserRole.SUPER_ADMIN
           companyId,
           name: cleanName,
           code: cleanCode,
-          address: address || null,
-          phone: phone || null,
+          address: cleanAddress,
+          phone: cleanPhone,
+          whatsapp: cleanWhatsapp,
           isActive: activeFlag,
         },
       });
@@ -1176,7 +1180,7 @@ catalogRouter.put("/stores/:id", requireRoles([UserRole.ADMIN, UserRole.SUPER_AD
       res.status(404).json({ success: false, message: "Store not found" });
       return;
     }
-    const { name, code, address, phone, isActive } = req.body;
+    const { name, code, address, phone, whatsapp, isActive } = req.body;
     // Block deactivating a store while an active cash register shift is open
     if (existing.isActive !== false && isActive === false && prisma.cashRegisterSession?.count) {
       const openShifts = await prisma.cashRegisterSession.count({
@@ -1195,8 +1199,9 @@ catalogRouter.put("/stores/:id", requireRoles([UserRole.ADMIN, UserRole.SUPER_AD
       data: {
         ...(name !== undefined ? { name: String(name).trim() } : {}),
         ...(code !== undefined ? { code: String(code).trim().toUpperCase() } : {}),
-        ...(address !== undefined ? { address } : {}),
-        ...(phone !== undefined ? { phone } : {}),
+        ...(address !== undefined ? { address: typeof address === "string" && address.trim() ? address.trim() : null } : {}),
+        ...(phone !== undefined ? { phone: typeof phone === "string" && phone.trim() ? phone.trim() : null } : {}),
+        ...(whatsapp !== undefined ? { whatsapp: typeof whatsapp === "string" && whatsapp.trim() ? whatsapp.trim() : null } : {}),
         ...(isActive !== undefined ? { isActive: Boolean(isActive) } : {})
       }
     });

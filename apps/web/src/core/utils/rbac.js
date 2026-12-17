@@ -67,6 +67,7 @@ export const CASHIER_ALLOWED_PATHS = new Set([
   "/stock-count",
   "/in-transit-stock",
   "/damaged-stock",
+  "/missing-stock",
   "/stock-movement-history",
   // Sales
   "/sales-list",
@@ -113,6 +114,8 @@ export const CASHIER_ALLOWED_PATHS = new Set([
   "/product-expiry-report",
   "/product-quantity-report",
   "/expense-report",
+  // Settings (Store-Wise Invoice Settings ONLY — NO other Settings modules)
+  "/invoice-settings",
 ]);
 
 /**
@@ -194,6 +197,9 @@ export const ACCOUNTANT_ALLOWED_PATHS = new Set([
   "/tax-report",
   "/profit-loss-report",
   "/annual-report",
+  "/payment-report",
+  "/discount-report",
+  "/stock-audit-report",
 ]);
 
 /**
@@ -225,11 +231,13 @@ export const INVENTORY_ALLOWED_PATHS = new Set([
   "/stock-count",
   "/in-transit-stock",
   "/damaged-stock",
+  "/missing-stock",
   "/stock-movement-history",
-  // Reports (Inventory Report section ONLY)
+  // Reports (Inventory Report & Stock Audit Report ONLY)
   "/inventory-report",
   "/stock-history",
   "/sold-stock",
+  "/stock-audit-report",
 ]);
 
 export const SUPERVISOR_ALLOWED_PATHS = new Set([
@@ -256,6 +264,9 @@ export const SUPERVISOR_ALLOWED_PATHS = new Set([
   "/tax-report",
   "/profit-loss-report",
   "/annual-report",
+  "/payment-report",
+  "/discount-report",
+  "/stock-audit-report",
   // Own Profile
   "/profile",
 ]);
@@ -360,7 +371,7 @@ export function filterSidebarDataForRole(sidebarData, role) {
     const sections = [];
     for (const section of list) {
       const lbl = String(section?.label || "").trim().toLowerCase();
-      if (lbl === "settings") continue;
+      if (lbl === "settings" && cleanRole !== "CASHIER") continue;
       const filteredItems = filterMenuItemsForRole(section?.submenuItems, cleanRole);
       if (filteredItems.length > 0) {
         sections.push({ ...section, submenuItems: filteredItems });

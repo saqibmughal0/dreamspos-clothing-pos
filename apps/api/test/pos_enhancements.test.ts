@@ -277,7 +277,7 @@ describe("POS Module Targeted Improvements — Register Ref, Latest Receipt, Cou
           findFirst: vi.fn().mockResolvedValue({ id: "wh-1" }),
         },
         product: {
-          findFirst: vi.fn().mockResolvedValue({ id: productA, name: "Kurta" }),
+          findFirst: vi.fn().mockResolvedValue({ id: productA, name: "Kurta", sellingPrice: 1000, costPrice: 600 }),
         },
         stockBalance: {
           updateMany: vi.fn().mockResolvedValue({ count: 1 }),

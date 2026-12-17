@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useMemo, useCallback } from 'react';
+import React, { useEffect, useState, useMemo, useCallback, useRef } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import Select from "react-select";
 import { all_routes } from '../../Router/all_routes';
@@ -10,8 +10,18 @@ import { CheckoutModal } from '../../core/modals/pos-modal/CheckoutModal';
 import { ThermalReceiptModal } from '../../core/modals/pos-modal/ThermalReceiptModal';
 import { CashRegisterModal } from '../../core/modals/pos-modal/CashRegisterModal';
 import { ClothingExchangeModal } from '../../core/modals/pos-modal/ClothingExchangeModal';
+import { PosSalesReturnModal } from '../../core/modals/pos-modal/PosSalesReturnModal';
+import { SalesReturnReceiptModal } from '../../core/modals/pos-modal/SalesReturnReceiptModal';
 import { formatCurrency } from '../../core/utils/businessSettings';
 import { NO_PRODUCT_IMAGE, resolveMediaUrl } from '../../core/utils/mediaUrl';
+import { formatPakistanPosDate } from '../../core/utils/pakistanClock';
+import { getCurrentUser, isCashierUser } from '../../core/utils/rbac';
+import {
+  validatePosCartProtection,
+  validatePosItemDiscount,
+  validatePosQuantityInput,
+  validateManualOverallDiscountInput,
+} from '../../core/posDiscountProtection';
 
 const WALK_IN_CUSTOMER = { value: null, label: "Walk-in Customer" };
 
@@ -30,6 +40,27 @@ const Pos = () => {
   const [registerContext, setRegisterContext] = useState(null);
   const [registerNotice, setRegisterNotice] = useState('');
   const [loadingLastReceipt, setLoadingLastReceipt] = useState(false);
+  const [currentPktDate, setCurrentPktDate] = useState(() => formatPakistanPosDate(new Date()));
+  const [qtyDrafts, setQtyDrafts] = useState({});
+  const [discountDrafts, setDiscountDrafts] = useState({});
+  const [orderDiscountDraft, setOrderDiscountDraft] = useState(null);
+
+  const currentUser = useMemo(() => getCurrentUser(), []);
+  const isCashier = isCashierUser(currentUser);
+
+  useEffect(() => {
+    const syncDate = () => setCurrentPktDate(formatPakistanPosDate(new Date()));
+    syncDate();
+    const timerId = window.setInterval(syncDate, 30000);
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') syncDate();
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.clearInterval(timerId);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, []);
 
   // Coupons state
   const [availableCoupons, setAvailableCoupons] = useState([]);
@@ -56,6 +87,8 @@ const Pos = () => {
   const [showReceiptModal, setShowReceiptModal] = useState(false);
   const [showRegisterModal, setShowRegisterModal] = useState(false);
   const [showExchangeModal, setShowExchangeModal] = useState(false);
+  const [showReturnModal, setShowReturnModal] = useState(false);
+  const [lastCompletedReturn, setLastCompletedReturn] = useState(null);
   const [showHeldOrdersModal, setShowHeldOrdersModal] = useState(false);
 
   const Location = useLocation();
@@ -73,6 +106,7 @@ const Pos = () => {
     lastCompletedSale,
     activeRegisterSession,
     addItem,
+    syncCartWithCatalog,
     removeItem,
     updateQuantity,
     updateUnitDiscount,
@@ -111,13 +145,68 @@ const Pos = () => {
   const isManualOrderDiscountLocked = Boolean(appliedCoupon) || activeCustomerDiscountPct > 0;
   const hasManualBillAdjustment = (!isManualOrderDiscountLocked && Number(orderDiscount || 0) > 0) || Number(orderTax || 0) > 0;
 
-  const isRegisterOpen = Boolean(activeRegisterSession);
+  const cartValidation = useMemo(
+    () =>
+      validatePosCartProtection({
+        cart,
+        effectiveOrderDiscount,
+        isCashier,
+        qtyDrafts,
+        discountDrafts,
+        orderDiscountDraft,
+        isManualOrderDiscountLocked,
+      }),
+    [
+      cart,
+      effectiveOrderDiscount,
+      isCashier,
+      qtyDrafts,
+      discountDrafts,
+      orderDiscountDraft,
+      isManualOrderDiscountLocked,
+    ]
+  );
 
-  // Initialize Hardware & Keyboard-Wedge Barcode Scanner
+  // Clear drafts when cart becomes empty
+  useEffect(() => {
+    if (cart.length === 0) {
+      setQtyDrafts({});
+      setDiscountDrafts({});
+      setOrderDiscountDraft(null);
+    }
+  }, [cart.length]);
+
+  const isRegisterOpen = Boolean(activeRegisterSession);
+  const activeStoreId = activeRegisterSession?.storeId || null;
+  const prevActiveStoreIdRef = useRef(activeStoreId);
+
+  // When switching active store/register, clear stale product list and prevent cross-store cart mixing
+  useEffect(() => {
+    const prevStoreId = prevActiveStoreIdRef.current;
+    if (prevStoreId && activeStoreId && prevStoreId !== activeStoreId) {
+      setProducts([]);
+      if (usePosStore.getState().cart.length > 0) {
+        clearCart();
+        setRegisterNotice('Active store changed. Previous store cart was cleared to prevent mixing store inventories.');
+        setTimeout(() => setRegisterNotice(''), 5000);
+      }
+    } else if (!activeStoreId) {
+      setProducts([]);
+    }
+    prevActiveStoreIdRef.current = activeStoreId;
+  }, [activeStoreId, clearCart]);
+
+  // Initialize Hardware & Keyboard-Wedge Barcode Scanner (strictly scoped to active store)
   useBarcodeScanner({
+    enabled: isRegisterOpen && Boolean(activeStoreId),
+    storeId: activeStoreId,
     onScanSuccess: (item) => {
       setScanMessage(`Scanned: ${item.name}`);
       setTimeout(() => setScanMessage(''), 3000);
+    },
+    onOutOfStock: (_item, msg) => {
+      setScanMessage(msg || 'This product is out of stock at the current store.');
+      setTimeout(() => setScanMessage(''), 4000);
     },
     onScanError: (barcode) => {
       setScanMessage(`Barcode not found: ${barcode}`);
@@ -125,24 +214,32 @@ const Pos = () => {
     }
   });
 
-  // Fetch live products scoped to the active branch's warehouse
+  // Fetch live IN-STOCK products strictly scoped to the active register's store (never global combined stock)
   const loadProducts = useCallback((overrideStoreId) => {
+    const scopedStoreId = overrideStoreId || activeRegisterSession?.storeId || null;
+    if (!scopedStoreId) {
+      setProducts([]);
+      setProductsLoading(false);
+      setProductsError(null);
+      return;
+    }
     setProductsLoading(true);
     setProductsError(null);
-    const scopedStoreId = overrideStoreId || activeRegisterSession?.storeId || undefined;
-    apiClient.get('/products', { params: scopedStoreId ? { storeId: scopedStoreId, limit: 100 } : { limit: 100 } })
+    apiClient.get('/products', { params: { storeId: scopedStoreId, inStockOnly: true, limit: 100 } })
       .then((res) => {
         if (res.data?.success && res.data.data?.items) {
-          setProducts(res.data.data.items);
+          const inStockItems = res.data.data.items.filter((p) => Number(p.stockQuantity || 0) > 0);
+          setProducts(inStockItems);
+          syncCartWithCatalog(inStockItems);
         } else {
           setProducts([]);
         }
       })
       .catch((err) => {
-        setProductsError(err.message || "Failed to load products. Check your connection.");
+        setProductsError(err?.response?.data?.message || err.message || "Failed to load products. Check your connection.");
       })
       .finally(() => setProductsLoading(false));
-  }, [activeRegisterSession?.storeId]);
+  }, [activeRegisterSession?.storeId, syncCartWithCatalog]);
 
   const loadCustomers = useCallback(async () => {
     try {
@@ -288,6 +385,7 @@ const Pos = () => {
         !q ||
         p.name.toLowerCase().includes(q) ||
         p.sku.toLowerCase().includes(q) ||
+        (p.articleCode && p.articleCode.toLowerCase().includes(q)) ||
         (p.barcode && p.barcode.includes(q)) ||
         (p.variants && p.variants.some((v) =>
           v.sku.toLowerCase().includes(q) ||
@@ -309,9 +407,24 @@ const Pos = () => {
         return;
       }
       try {
-        const res = await apiClient.get(`/products/barcode/${encodeURIComponent(searchQuery.trim())}`);
+        const res = await apiClient.get(`/products/barcode/${encodeURIComponent(searchQuery.trim())}`, {
+          params: activeStoreId ? { storeId: activeStoreId } : undefined,
+        });
         if (res.data?.success && res.data.data) {
           const item = res.data.data;
+          const availableStock = Number(item.stockQuantity ?? 0);
+          if (availableStock <= 0 || item.inStockAtStore === false) {
+            setScanMessage('This product is out of stock at the current store.');
+            setTimeout(() => setScanMessage(''), 4000);
+            return;
+          }
+          const cartKey = item.variantId ? `${item.id}_${item.variantId}` : item.id;
+          const existingInCart = cart.find((c) => c.cartKey === cartKey);
+          if (existingInCart && existingInCart.quantity + 1 > availableStock) {
+            setScanMessage(`Only ${Math.floor(availableStock)} in stock at this store.`);
+            setTimeout(() => setScanMessage(''), 4000);
+            return;
+          }
           const defaultTaxRate = Number(businessSettings?.tax?.rate || 0);
           const itemTaxRate = Number(item.taxRate || 0) > 0 ? Number(item.taxRate) : defaultTaxRate;
           addItem({
@@ -327,7 +440,9 @@ const Pos = () => {
             taxRate: itemTaxRate,
             taxType: businessSettings?.tax?.type || 'EXCLUSIVE',
             image: item.image,
-            stockQty: item.stockQuantity
+            stockQty: availableStock,
+            maxDiscountPerPiece: item.maxDiscountPerPiece ?? null,
+            hasValidCostPrice: item.hasValidCostPrice
           });
           setScanMessage(`Added: ${item.name}`);
           setSearchQuery('');
@@ -355,8 +470,16 @@ const Pos = () => {
       : Number(prod.stockQuantity ?? 0);
 
     if (availableStock <= 0) {
-      setScanMessage(`Out of stock: ${prod.name}${selectedVariant ? ` (${selectedVariant.color} - ${selectedVariant.size})` : ''}`);
-      setTimeout(() => setScanMessage(''), 3000);
+      setScanMessage('This product is out of stock at the current store.');
+      setTimeout(() => setScanMessage(''), 4000);
+      return;
+    }
+
+    const cartKey = selectedVariant ? `${prod.id}_${selectedVariant.id}` : prod.id;
+    const existingInCart = cart.find((c) => c.cartKey === cartKey);
+    if (existingInCart && existingInCart.quantity + 1 > availableStock) {
+      setScanMessage(`Only ${Math.floor(availableStock)} in stock at this store.`);
+      setTimeout(() => setScanMessage(''), 4000);
       return;
     }
 
@@ -374,7 +497,9 @@ const Pos = () => {
         taxRate: effectiveTaxRate,
         taxType: defaultTaxType,
         image: prod.image,
-        stockQty: availableStock
+        stockQty: availableStock,
+        maxDiscountPerPiece: selectedVariant.maxDiscountPerPiece ?? prod.maxDiscountPerPiece ?? null,
+        hasValidCostPrice: selectedVariant.hasValidCostPrice ?? prod.hasValidCostPrice
       });
     } else {
       addItem({
@@ -387,7 +512,9 @@ const Pos = () => {
         taxRate: effectiveTaxRate,
         taxType: defaultTaxType,
         image: prod.image,
-        stockQty: availableStock
+        stockQty: availableStock,
+        maxDiscountPerPiece: prod.maxDiscountPerPiece ?? null,
+        hasValidCostPrice: prod.hasValidCostPrice
       });
     }
   };
@@ -399,6 +526,7 @@ const Pos = () => {
       return;
     }
     if (cart.length === 0) return;
+    if (!cartValidation.valid) return;
     setShowCheckoutModal(true);
   };
 
@@ -663,7 +791,7 @@ const Pos = () => {
                       <div className="mb-1">
                         <h5 className="mb-1 fw-bold">Point of Sale</h5>
                         <p className="text-muted fs-12 mb-0">
-                          {new Date().toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })}
+                          {currentPktDate}
                         </p>
                       </div>
                       <div className="d-flex align-items-center flex-wrap gap-2">
@@ -706,10 +834,10 @@ const Pos = () => {
                               setShowRegisterModal(true);
                               return;
                             }
-                            setShowExchangeModal(true);
+                            setShowReturnModal(true);
                           }}
                         >
-                          <i className="ti ti-repeat me-1" />
+                          <i className="ti ti-receipt-refund me-1" />
                           Return
                         </button>
                         <button
@@ -1039,52 +1167,167 @@ const Pos = () => {
                                           </div>
                                         </td>
                                         <td className="py-2">
-                                          <div className="qty-item m-0 d-flex align-items-center justify-content-center">
-                                            <button
-                                              type="button"
-                                              className="btn btn-xs btn-light border p-0 px-2 fw-bold"
-                                              onClick={() => updateQuantity(item.cartKey, item.quantity - 1)}
-                                            >
-                                              -
-                                            </button>
-                                            <span className="mx-2 fw-bold fs-13">{item.quantity}</span>
-                                            <button
-                                              type="button"
-                                              className="btn btn-xs btn-light border p-0 px-2 fw-bold"
-                                              onClick={() => updateQuantity(item.cartKey, item.quantity + 1)}
-                                            >
-                                              +
-                                            </button>
-                                          </div>
+                                          {(() => {
+                                            const qtyDraftVal = Object.prototype.hasOwnProperty.call(qtyDrafts, item.cartKey)
+                                              ? qtyDrafts[item.cartKey]
+                                              : String(item.quantity);
+                                            const qtyErr = cartValidation.itemQtyErrors[item.cartKey];
+                                            const maxStock =
+                                              typeof item.stockQty === "number" && Number.isFinite(item.stockQty)
+                                                ? Math.floor(item.stockQty)
+                                                : undefined;
+                                            return (
+                                              <div className="d-flex flex-column align-items-center">
+                                                <div className="qty-item m-0 d-flex align-items-center justify-content-center">
+                                                  <button
+                                                    type="button"
+                                                    className="btn btn-xs btn-light border p-0 px-2 fw-bold"
+                                                    onClick={() => {
+                                                      const nextQty = item.quantity - 1;
+                                                      setQtyDrafts((prev) => {
+                                                        const next = { ...prev };
+                                                        delete next[item.cartKey];
+                                                        return next;
+                                                      });
+                                                      updateQuantity(item.cartKey, nextQty);
+                                                    }}
+                                                  >
+                                                    -
+                                                  </button>
+                                                  <input
+                                                    type="text"
+                                                    inputMode="numeric"
+                                                    aria-label={`Quantity for ${displayArticle}`}
+                                                    className={`form-control form-control-sm text-center fw-bold mx-1 px-1 pos-no-spinner ${qtyErr ? "is-invalid border-danger" : ""}`}
+                                                    style={{ width: "52px", fontSize: "12px", height: "26px" }}
+                                                    value={qtyDraftVal}
+                                                    onKeyDown={(e) => {
+                                                      if ([".", ",", "-", "+", "e", "E"].includes(e.key)) {
+                                                        e.preventDefault();
+                                                      }
+                                                    }}
+                                                    onChange={(e) => {
+                                                      const rawVal = e.target.value;
+                                                      if (rawVal === "") {
+                                                        setQtyDrafts((prev) => ({ ...prev, [item.cartKey]: "" }));
+                                                        return;
+                                                      }
+                                                      const res = validatePosQuantityInput(rawVal, maxStock);
+                                                      if (res.valid && res.value !== undefined) {
+                                                        updateQuantity(item.cartKey, res.value);
+                                                        setQtyDrafts((prev) => {
+                                                          const next = { ...prev };
+                                                          delete next[item.cartKey];
+                                                          return next;
+                                                        });
+                                                      } else {
+                                                        setQtyDrafts((prev) => ({ ...prev, [item.cartKey]: rawVal }));
+                                                      }
+                                                    }}
+                                                    onBlur={() => {
+                                                      if (qtyDraftVal === "") {
+                                                        setQtyDrafts((prev) => {
+                                                          const next = { ...prev };
+                                                          delete next[item.cartKey];
+                                                          return next;
+                                                        });
+                                                      }
+                                                    }}
+                                                  />
+                                                  <button
+                                                    type="button"
+                                                    className="btn btn-xs btn-light border p-0 px-2 fw-bold"
+                                                    onClick={() => {
+                                                      const nextQty = item.quantity + 1;
+                                                      const res = validatePosQuantityInput(nextQty, maxStock);
+                                                      if (res.valid) {
+                                                        setQtyDrafts((prev) => {
+                                                          const next = { ...prev };
+                                                          delete next[item.cartKey];
+                                                          return next;
+                                                        });
+                                                        updateQuantity(item.cartKey, nextQty);
+                                                      } else {
+                                                        setQtyDrafts((prev) => ({ ...prev, [item.cartKey]: String(nextQty) }));
+                                                      }
+                                                    }}
+                                                  >
+                                                    +
+                                                  </button>
+                                                </div>
+                                                {qtyErr && (
+                                                  <div className="text-danger text-center mt-1" style={{ fontSize: "10px", lineHeight: 1.15, maxWidth: "120px" }}>
+                                                    {qtyErr}
+                                                  </div>
+                                                )}
+                                              </div>
+                                            );
+                                          })()}
                                         </td>
-                                        <td className="py-2 text-end" style={{ width: "86px" }}>
-                                          <input
-                                            type="number"
-                                            min="0"
-                                            max={item.price}
-                                            step="0.01"
-                                            className="form-control form-control-sm text-end px-1"
-                                            style={{ width: "74px", marginLeft: "auto", fontSize: "12px" }}
-                                            value={item.unitDiscount === 0 ? "" : item.unitDiscount}
-                                            placeholder="0"
-                                            title="Discount / Pcs (Rs). Total line discount = Qty × Discount / Pcs."
-                                            onChange={(e) => {
-                                              const rawVal = e.target.value;
-                                              if (rawVal === "") {
-                                                updateUnitDiscount(item.cartKey, 0);
-                                                return;
-                                              }
-                                              const parsed = parseFloat(rawVal);
-                                              if (Number.isFinite(parsed) && parsed >= 0) {
-                                                updateUnitDiscount(item.cartKey, Math.min(item.price, parsed));
-                                              }
-                                            }}
-                                          />
-                                          {Number(item.discount || 0) > 0 && (
-                                            <div className="text-danger mt-1" style={{ fontSize: "10px", lineHeight: 1.1 }}>
-                                              -{formatCurrency(item.discount, businessSettings?.currency, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
-                                            </div>
-                                          )}
+                                        <td className="py-2 text-end" style={{ width: "92px" }}>
+                                          {(() => {
+                                            const discDraftVal = Object.prototype.hasOwnProperty.call(discountDrafts, item.cartKey)
+                                              ? discountDrafts[item.cartKey]
+                                              : item.unitDiscount === 0
+                                                ? ""
+                                                : String(item.unitDiscount);
+                                            const discErr = cartValidation.itemDiscountErrors[item.cartKey];
+                                            return (
+                                              <>
+                                                <input
+                                                  type="number"
+                                                  min="0"
+                                                  step="1"
+                                                  inputMode="numeric"
+                                                  aria-label={`Item discount per piece for ${displayArticle}`}
+                                                  className={`form-control form-control-sm text-end px-1 pos-no-spinner ${discErr ? "is-invalid border-danger" : ""}`}
+                                                  style={{ width: "78px", marginLeft: "auto", fontSize: "12px" }}
+                                                  value={discDraftVal}
+                                                  placeholder="0"
+                                                  title="Whole-number discount per piece in PKR. Total line discount = Qty × Discount / Pcs."
+                                                  onKeyDown={(e) => {
+                                                    if ([".", ",", "-", "+", "e", "E", "ArrowUp", "ArrowDown"].includes(e.key)) {
+                                                      e.preventDefault();
+                                                    }
+                                                  }}
+                                                  onWheel={(e) => e.currentTarget.blur()}
+                                                  onChange={(e) => {
+                                                    const rawVal = e.target.value;
+                                                    if (rawVal === "") {
+                                                      updateUnitDiscount(item.cartKey, 0);
+                                                      setDiscountDrafts((prev) => {
+                                                        const next = { ...prev };
+                                                        delete next[item.cartKey];
+                                                        return next;
+                                                      });
+                                                      return;
+                                                    }
+                                                    const res = validatePosItemDiscount(item, rawVal, isCashier);
+                                                    if (res.valid && res.value !== undefined) {
+                                                      updateUnitDiscount(item.cartKey, res.value);
+                                                      setDiscountDrafts((prev) => {
+                                                        const next = { ...prev };
+                                                        delete next[item.cartKey];
+                                                        return next;
+                                                      });
+                                                    } else {
+                                                      // Keep invalid draft visible and block checkout until corrected
+                                                      setDiscountDrafts((prev) => ({ ...prev, [item.cartKey]: rawVal }));
+                                                    }
+                                                  }}
+                                                />
+                                                {discErr ? (
+                                                  <div className="text-danger mt-1 text-end" style={{ fontSize: "10px", lineHeight: 1.15 }}>
+                                                    {discErr}
+                                                  </div>
+                                                ) : Number(item.discount || 0) > 0 ? (
+                                                  <div className="text-danger mt-1" style={{ fontSize: "10px", lineHeight: 1.1 }}>
+                                                    -{formatCurrency(item.discount, businessSettings?.currency, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
+                                                  </div>
+                                                ) : null}
+                                              </>
+                                            );
+                                          })()}
                                         </td>
                                         <td className="fs-13 fw-semibold text-gray-9 text-end py-2" style={{ whiteSpace: "nowrap" }}>
                                           {formatCurrency(lineNet, businessSettings?.currency, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
@@ -1151,31 +1394,67 @@ const Pos = () => {
                                   type="number"
                                   min="0"
                                   max={cartSubtotal}
-                                  step="0.01"
-                                  className="form-control form-control-sm text-end"
+                                  step="1"
+                                  inputMode="numeric"
+                                  className={`form-control form-control-sm text-end pos-no-spinner ${cartValidation.orderDiscountError ? "is-invalid border-danger" : ""}`}
                                   style={{ width: "110px", marginLeft: "auto", fontSize: "13px" }}
-                                  value={isManualOrderDiscountLocked ? "" : (orderDiscount === 0 ? "" : orderDiscount)}
+                                  value={
+                                    isManualOrderDiscountLocked
+                                      ? ""
+                                      : orderDiscountDraft !== null
+                                        ? orderDiscountDraft
+                                        : orderDiscount === 0
+                                          ? ""
+                                          : orderDiscount
+                                  }
                                   placeholder="0"
                                   disabled={cart.length === 0 || isManualOrderDiscountLocked}
                                   title={
                                     isManualOrderDiscountLocked
                                       ? "Disabled while an automatic Customer Discount or Coupon is active (no stacking)."
-                                      : "Optional fixed overall bill discount in PKR."
+                                      : "Optional whole-number overall bill discount in PKR."
                                   }
+                                  onKeyDown={(e) => {
+                                    if ([".", ",", "-", "+", "e", "E", "ArrowUp", "ArrowDown"].includes(e.key)) {
+                                      e.preventDefault();
+                                    }
+                                  }}
+                                  onWheel={(e) => e.currentTarget.blur()}
                                   onChange={(e) => {
                                     const rawVal = e.target.value;
                                     if (rawVal === "") {
                                       setOrderDiscount(0);
+                                      setOrderDiscountDraft(null);
                                       return;
                                     }
-                                    const parsed = parseFloat(rawVal);
-                                    if (Number.isFinite(parsed) && parsed >= 0) {
-                                      setOrderDiscount(Math.min(cartSubtotal, parsed));
+                                    const manualRes = validateManualOverallDiscountInput(rawVal, cartSubtotal);
+                                    if (!manualRes.valid || manualRes.value === undefined) {
+                                      setOrderDiscountDraft(rawVal);
+                                      return;
                                     }
+                                    if (
+                                      isCashier &&
+                                      cartValidation.maxAllowedOverallDiscount !== null &&
+                                      manualRes.value > cartValidation.maxAllowedOverallDiscount
+                                    ) {
+                                      setOrderDiscountDraft(rawVal);
+                                      return;
+                                    }
+                                    setOrderDiscount(manualRes.value);
+                                    setOrderDiscountDraft(null);
                                   }}
                                 />
                               </td>
                             </tr>
+                            {cartValidation.orderDiscountError && (
+                              <tr>
+                                <td colSpan={2} className="py-1">
+                                  <div className="text-danger small text-end" style={{ fontSize: "11px", lineHeight: 1.2 }}>
+                                    {cartValidation.orderDiscountError}
+                                  </div>
+                                </td>
+                              </tr>
+                            )}
                             {autoItemTax > 0 && (
                               <tr>
                                 <td className="text-muted fs-13 py-1">{cartTaxLabel} (Auto)</td>
@@ -1227,12 +1506,20 @@ const Pos = () => {
                       </div>
                     </div>
 
+                    {/* Validation alert blocking unsafe checkout */}
+                    {cart.length > 0 && !cartValidation.valid && cartValidation.blockingReason && (
+                      <div className="alert alert-danger py-2 px-3 mt-2 mb-0 fs-12 d-flex align-items-start gap-2" role="alert">
+                        <i className="ti ti-alert-circle fs-16 mt-1 flex-shrink-0" />
+                        <span>{cartValidation.blockingReason}</span>
+                      </div>
+                    )}
+
                     {/* Place Order Checkout Button */}
                     <button
                       type="button"
                       className="btn btn-primary w-100 py-3 mt-3 fw-bold fs-16 d-flex align-items-center justify-content-center shadow-sm"
                       onClick={handleOpenCheckout}
-                      disabled={cart.length === 0}
+                      disabled={cart.length === 0 || !cartValidation.valid}
                     >
                       <i className="ti ti-shopping-cart me-2 fs-18" />
                       Place Order ({formatCurrency(getGrandTotal(), businessSettings?.currency, { minimumFractionDigits: 0, maximumFractionDigits: 2 })})
@@ -1371,6 +1658,10 @@ const Pos = () => {
                                   className="btn btn-sm btn-success me-2"
                                   onClick={() => {
                                     recallOrder(h.id);
+                                    syncCartWithCatalog(products);
+                                    setQtyDrafts({});
+                                    setDiscountDrafts({});
+                                    setOrderDiscountDraft(null);
                                     setShowHeldOrdersModal(false);
                                   }}
                                 >
@@ -1442,7 +1733,7 @@ const Pos = () => {
         onReturnToDashboard={() => navigate(all_routes.newdashboard || '/index')}
       />
 
-      {/* Product-to-Product Clothing Exchange Modal */}
+      {/* Product-to-Product Clothing Exchange Modal (red Exchange button only) */}
       <ClothingExchangeModal
         isOpen={showExchangeModal}
         onClose={() => setShowExchangeModal(false)}
@@ -1455,6 +1746,29 @@ const Pos = () => {
           loadProducts();
         }}
       />
+
+      {/* Dedicated POS Sales Return Modal (black Return button next to barcode search) */}
+      <PosSalesReturnModal
+        isOpen={showReturnModal}
+        onClose={() => setShowReturnModal(false)}
+        activeStoreId={activeRegisterSession?.storeId || null}
+        currency={businessSettings?.currency}
+        onReturnSuccess={(returnData) => {
+          setShowReturnModal(false);
+          setLastCompletedReturn(returnData);
+          window.dispatchEvent(new CustomEvent('pos:financial-updated'));
+          checkActiveRegister(false);
+          loadProducts();
+        }}
+      />
+
+      {/* Printable Sales Return Receipt Modal */}
+      {lastCompletedReturn && (
+        <SalesReturnReceiptModal
+          returnData={lastCompletedReturn}
+          onClose={() => setLastCompletedReturn(null)}
+        />
+      )}
 
       {/* Quick Add Customer Modal (wired to POST /api/customers) */}
       {showAddCustomerModal && (

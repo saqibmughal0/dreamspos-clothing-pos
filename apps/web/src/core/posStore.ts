@@ -22,6 +22,10 @@ export interface CartItem {
   taxAmount: number;
   image?: string | null;
   stockQty?: number;
+  /** Cashier-safe maximum per-piece discount derived on server without exposing costPrice */
+  maxDiscountPerPiece?: number | null;
+  /** Whether the item has a valid server-side cost price (false blocks unsafe cashier checkout) */
+  hasValidCostPrice?: boolean;
 }
 
 export interface CustomerInfo {
@@ -122,7 +126,10 @@ interface PosState {
     taxType?: "EXCLUSIVE" | "INCLUSIVE";
     image?: string | null;
     stockQty?: number;
+    maxDiscountPerPiece?: number | null;
+    hasValidCostPrice?: boolean;
   }) => void;
+  syncCartWithCatalog: (catalogProducts: any[]) => void;
   removeItem: (cartKey: string) => void;
   updateQuantity: (cartKey: string, quantity: number) => void;
   updateUnitDiscount: (cartKey: string, unitDiscount: number) => void;
@@ -175,7 +182,21 @@ export const usePosStore = create<PosState>((set, get) => ({
     const existing = cart.find((i) => i.cartKey === cartKey);
 
     if (existing) {
+      const effectiveStockCap =
+        product.stockQty !== undefined
+          ? Number(product.stockQty)
+          : existing.stockQty !== undefined
+            ? Number(existing.stockQty)
+            : undefined;
       const nextQty = existing.quantity + 1;
+      if (
+        effectiveStockCap !== undefined &&
+        Number.isFinite(effectiveStockCap) &&
+        effectiveStockCap >= 0 &&
+        nextQty > effectiveStockCap
+      ) {
+        return;
+      }
       const unitDisc = Math.min(existing.price, Math.max(0, Number(existing.unitDiscount || 0)));
       const nextLineDisc = Math.min(round2(existing.price * nextQty), round2(nextQty * unitDisc));
       const nextTax = computeLineTax(
@@ -194,6 +215,9 @@ export const usePosStore = create<PosState>((set, get) => ({
                 unitDiscount: unitDisc,
                 discount: nextLineDisc,
                 taxAmount: nextTax,
+                ...(product.stockQty !== undefined ? { stockQty: product.stockQty } : {}),
+                ...(product.maxDiscountPerPiece !== undefined ? { maxDiscountPerPiece: product.maxDiscountPerPiece } : {}),
+                ...(product.hasValidCostPrice !== undefined ? { hasValidCostPrice: product.hasValidCostPrice } : {}),
               }
             : i
         ),
@@ -224,9 +248,62 @@ export const usePosStore = create<PosState>((set, get) => ({
             taxAmount,
             image: product.image,
             stockQty: product.stockQty,
+            maxDiscountPerPiece:
+              product.maxDiscountPerPiece !== undefined ? product.maxDiscountPerPiece : undefined,
+            hasValidCostPrice:
+              product.hasValidCostPrice !== undefined ? product.hasValidCostPrice : undefined,
           },
         ],
       });
+    }
+  },
+
+  syncCartWithCatalog: (catalogProducts) => {
+    if (!Array.isArray(catalogProducts) || catalogProducts.length === 0) return;
+    const { cart } = get();
+    if (cart.length === 0) return;
+
+    const productMap = new Map<string, any>();
+    for (const p of catalogProducts) {
+      if (p?.id) productMap.set(p.id, p);
+    }
+
+    let changed = false;
+    const nextCart = cart.map((item) => {
+      const prod = productMap.get(item.productId);
+      if (!prod) return item;
+      const variant =
+        item.variantId && Array.isArray(prod.variants)
+          ? prod.variants.find((v: any) => v.id === item.variantId)
+          : null;
+      const nextStock = variant
+        ? Number(variant.stockQty ?? item.stockQty ?? 0)
+        : Number(prod.stockQuantity ?? item.stockQty ?? 0);
+      const nextMaxDisc = variant
+        ? (variant.maxDiscountPerPiece ?? prod.maxDiscountPerPiece ?? null)
+        : (prod.maxDiscountPerPiece ?? null);
+      const nextHasValidCost = variant
+        ? (variant.hasValidCostPrice ?? prod.hasValidCostPrice)
+        : prod.hasValidCostPrice;
+
+      if (
+        item.stockQty !== nextStock ||
+        item.maxDiscountPerPiece !== nextMaxDisc ||
+        item.hasValidCostPrice !== nextHasValidCost
+      ) {
+        changed = true;
+        return {
+          ...item,
+          stockQty: nextStock,
+          maxDiscountPerPiece: nextMaxDisc,
+          hasValidCostPrice: nextHasValidCost,
+        };
+      }
+      return item;
+    });
+
+    if (changed) {
+      set({ cart: nextCart });
     }
   },
 
@@ -239,7 +316,11 @@ export const usePosStore = create<PosState>((set, get) => ({
   },
 
   updateQuantity: (cartKey, quantity) => {
-    if (quantity <= 0) {
+    const parsedQty = Number(quantity);
+    if (!Number.isFinite(parsedQty) || !Number.isInteger(parsedQty)) {
+      return;
+    }
+    if (parsedQty <= 0) {
       get().removeItem(cartKey);
       return;
     }
@@ -247,13 +328,13 @@ export const usePosStore = create<PosState>((set, get) => ({
       cart: get().cart.map((i) => {
         if (i.cartKey !== cartKey) return i;
         const unitDisc = Math.min(i.price, Math.max(0, Number(i.unitDiscount || 0)));
-        const nextLineDisc = Math.min(round2(i.price * quantity), round2(quantity * unitDisc));
+        const nextLineDisc = Math.min(round2(i.price * parsedQty), round2(parsedQty * unitDisc));
         return {
           ...i,
-          quantity,
+          quantity: parsedQty,
           unitDiscount: unitDisc,
           discount: nextLineDisc,
-          taxAmount: computeLineTax(i.price, quantity, nextLineDisc, i.taxRate, i.taxType || "EXCLUSIVE"),
+          taxAmount: computeLineTax(i.price, parsedQty, nextLineDisc, i.taxRate, i.taxType || "EXCLUSIVE"),
         };
       }),
     });

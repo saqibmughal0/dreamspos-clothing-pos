@@ -6,6 +6,9 @@ interface ClothingExchangeModalProps {
   isOpen: boolean;
   onClose: () => void;
   onExchangeSuccess?: (exchangeData: any) => void;
+  initialSelectedSale?: any;
+  initialReturnSelections?: Record<string, ReturnSelection>;
+  initialReplacementCart?: ReplacementCartItem[];
 }
 
 interface ReturnSelection {
@@ -40,6 +43,9 @@ export const ClothingExchangeModal: React.FC<ClothingExchangeModalProps> = ({
   isOpen,
   onClose,
   onExchangeSuccess,
+  initialSelectedSale = null,
+  initialReturnSelections = {},
+  initialReplacementCart = [],
 }) => {
   const [sales, setSales] = useState<any[]>([]);
   const [products, setProducts] = useState<any[]>([]);
@@ -47,17 +53,22 @@ export const ClothingExchangeModal: React.FC<ClothingExchangeModalProps> = ({
 
   // Step 1: Invoice search & selection
   const [invoiceSearch, setInvoiceSearch] = useState<string>("");
-  const [selectedSale, setSelectedSale] = useState<any>(null);
+  const [selectedSale, setSelectedSale] = useState<any>(initialSelectedSale);
 
-  // Step 2: Returned items map keyed by saleItemId
-  const [returnSelections, setReturnSelections] = useState<Record<string, ReturnSelection>>({});
+  // Step 2: Returned items map keyed by saleItemId & optional per-row remarks
+  const [returnSelections, setReturnSelections] = useState<Record<string, ReturnSelection>>(initialReturnSelections);
+  const [returnRemarks, setReturnRemarks] = useState<Record<string, string>>({});
 
   // Step 3: Replacement products search & cart
   const [productSearch, setProductSearch] = useState<string>("");
-  const [replacementCart, setReplacementCart] = useState<ReplacementCartItem[]>([]);
+  const [replacementCart, setReplacementCart] = useState<ReplacementCartItem[]>(initialReplacementCart);
   const [orderDiscount, setOrderDiscount] = useState<number>(0);
   const [orderTax, setOrderTax] = useState<number>(0);
   const [reason, setReason] = useState<string>("");
+
+  // Refund settlement state (Lower-Value Exchange)
+  const [refundMethod, setRefundMethod] = useState<"CASH" | "BANK_TRANSFER">("CASH");
+  const [refundReferenceNumber, setRefundReferenceNumber] = useState<string>("");
 
   // Step 4: Settlement / Checkout panel (when remainingPayable > 0)
   const [showCheckoutStep, setShowCheckoutStep] = useState<boolean>(false);
@@ -78,13 +89,16 @@ export const ClothingExchangeModal: React.FC<ClothingExchangeModalProps> = ({
     if (!isOpen) return;
     setError("");
     setInvoiceSearch("");
-    setSelectedSale(null);
-    setReturnSelections({});
+    setSelectedSale(initialSelectedSale);
+    setReturnSelections(initialReturnSelections);
+    setReturnRemarks({});
     setProductSearch("");
-    setReplacementCart([]);
+    setReplacementCart(initialReplacementCart);
     setOrderDiscount(0);
     setOrderTax(0);
     setReason("");
+    setRefundMethod("CASH");
+    setRefundReferenceNumber("");
     setShowCheckoutStep(false);
     setPaymentMode("CASH");
     setReferenceNumber("");
@@ -276,9 +290,11 @@ export const ClothingExchangeModal: React.FC<ClothingExchangeModalProps> = ({
   }, [replacementCart, hasCustomerAutoDiscount, customerDiscountType, customerDiscountPct, orderDiscount, orderTax]);
 
   const rawBalanceDiff = round2(newBillFinancials.newBillTotal - returnFinancials.eligibleExchangeAdjustment);
-  const isLowerValueExchange = replacementCart.length > 0 && returnFinancials.selectedCount > 0 && rawBalanceDiff < 0;
-  const excessExchangeValue = isLowerValueExchange ? round2(Math.abs(rawBalanceDiff)) : 0;
   const remainingPayable = Math.max(0, rawBalanceDiff);
+  const refundToCustomer =
+    replacementCart.length > 0 && returnFinancials.selectedCount > 0
+      ? Math.max(0, round2(-rawBalanceDiff))
+      : 0;
 
   const isRegisteredCustomer = Boolean(selectedSale?.customerId || selectedSale?.customer?.id);
   const availableAdvance = Number(customerCreditInfo?.summary?.availableAdvance || 0);
@@ -304,6 +320,7 @@ export const ClothingExchangeModal: React.FC<ClothingExchangeModalProps> = ({
     const found = sales.find((s) => s.id === saleId) || null;
     setSelectedSale(found);
     setReturnSelections({});
+    setReturnRemarks({});
     setShowCheckoutStep(false);
     setError("");
   };
@@ -328,11 +345,8 @@ export const ClothingExchangeModal: React.FC<ClothingExchangeModalProps> = ({
     setShowCheckoutStep(false);
   };
 
-  const handleToggleRestock = (saleItemId: string, isRestocked: boolean) => {
-    setReturnSelections((prev) => {
-      if (!prev[saleItemId]) return prev;
-      return { ...prev, [saleItemId]: { ...prev[saleItemId], isRestocked } };
-    });
+  const handleReturnRemarksChange = (saleItemId: string, remarks: string) => {
+    setReturnRemarks((prev) => ({ ...prev, [saleItemId]: remarks }));
   };
 
   const handleAddReplacementProduct = (prod: any) => {
@@ -400,10 +414,9 @@ export const ClothingExchangeModal: React.FC<ClothingExchangeModalProps> = ({
   const handleSubmitExchange = async () => {
     if (submittingRef.current || submitting) return;
     if (!selectedSale || returnFinancials.selectedCount === 0 || replacementCart.length === 0) return;
-    if (isLowerValueExchange) {
-      setError(
-        `Lower-value exchange (excess ${fmtRs(excessExchangeValue)}) is blocked pending refund/advance policy approval.`
-      );
+
+    if (refundToCustomer > 0 && !refundMethod) {
+      setError("Please select a valid Refund Payment Method before completing the exchange.");
       return;
     }
 
@@ -443,11 +456,15 @@ export const ClothingExchangeModal: React.FC<ClothingExchangeModalProps> = ({
     try {
       const payload = {
         originalSaleId: selectedSale.id,
-        returnItems: Object.values(returnSelections).map((r) => ({
-          saleItemId: r.saleItemId,
-          quantity: r.quantity,
-          isRestocked: r.isRestocked,
-        })),
+        returnItems: Object.values(returnSelections).map((r) => {
+          const trimmedRemarks = (returnRemarks[r.saleItemId] || "").trim();
+          return {
+            saleItemId: r.saleItemId,
+            quantity: r.quantity,
+            isRestocked: r.isRestocked !== false,
+            ...(trimmedRemarks ? { remarks: trimmedRemarks } : {}),
+          };
+        }),
         replacementItems: replacementCart.map((item) => {
           const lineGross = round2(item.unitPrice * item.quantity);
           const lineDisc = Math.min(lineGross, round2(item.unitDiscount * item.quantity));
@@ -464,6 +481,12 @@ export const ClothingExchangeModal: React.FC<ClothingExchangeModalProps> = ({
         orderDiscount: hasCustomerAutoDiscount ? 0 : round2(orderDiscount),
         orderTax: round2(orderTax),
         payments,
+        ...(refundToCustomer > 0
+          ? {
+              refundMethod,
+              refundReferenceNumber: refundReferenceNumber.trim() || undefined,
+            }
+          : {}),
         useAdvanceAmount: clampedAdvance,
         reason: reason.trim() || "Product-to-Product Clothing Exchange",
         idempotencyKey: idempotencyKeyRef.current,
@@ -488,9 +511,9 @@ export const ClothingExchangeModal: React.FC<ClothingExchangeModalProps> = ({
   if (!isOpen) return null;
 
   const canConfirmDirectly =
-    selectedSale && returnFinancials.selectedCount > 0 && replacementCart.length > 0 && !isLowerValueExchange && remainingPayable === 0;
+    selectedSale && returnFinancials.selectedCount > 0 && replacementCart.length > 0 && remainingPayable === 0;
   const canContinueToCheckout =
-    selectedSale && returnFinancials.selectedCount > 0 && replacementCart.length > 0 && !isLowerValueExchange && remainingPayable > 0;
+    selectedSale && returnFinancials.selectedCount > 0 && replacementCart.length > 0 && remainingPayable > 0;
 
   return (
     <div className="modal fade show d-block" style={{ backgroundColor: "rgba(0,0,0,0.6)", overflowY: "auto" }} tabIndex={-1}>
@@ -584,17 +607,15 @@ export const ClothingExchangeModal: React.FC<ClothingExchangeModalProps> = ({
                         <table className="table table-sm table-bordered align-middle mb-0 fs-12">
                           <thead className="table-light">
                             <tr>
-                              <th>Article Code</th>
-                              <th>Item Name</th>
-                              <th className="text-center">Orig Qty</th>
-                              <th className="text-center">Prev Ret</th>
-                              <th className="text-center">Eligible</th>
-                              <th className="text-end">Orig Rate</th>
-                              <th className="text-end">Disc/Pc</th>
-                              <th className="text-end">Net Rate</th>
-                              <th className="text-center" style={{ width: "86px" }}>Return Qty</th>
-                              <th className="text-center" style={{ width: "105px" }}>Condition</th>
-                              <th className="text-end">Adjustment</th>
+                              <th style={{ whiteSpace: "nowrap" }}>Article Code</th>
+                              <th className="text-center" style={{ whiteSpace: "nowrap" }}>Orig Qty</th>
+                              <th className="text-center" style={{ whiteSpace: "nowrap" }}>Eligible</th>
+                              <th className="text-end" style={{ whiteSpace: "nowrap" }}>Orig Rate</th>
+                              <th className="text-end" style={{ whiteSpace: "nowrap" }}>Disc/Pc</th>
+                              <th className="text-end" style={{ whiteSpace: "nowrap" }}>Net Rate</th>
+                              <th className="text-center" style={{ width: "86px", whiteSpace: "nowrap" }}>Return Qty</th>
+                              <th style={{ minWidth: "185px" }}>Remarks</th>
+                              <th className="text-end" style={{ whiteSpace: "nowrap" }}>Adjustment</th>
                             </tr>
                           </thead>
                           <tbody>
@@ -610,13 +631,11 @@ export const ClothingExchangeModal: React.FC<ClothingExchangeModalProps> = ({
                               return (
                                 <tr key={item.id}>
                                   <td className="fw-medium" style={{ whiteSpace: "nowrap" }}>{item.articleCode || "—"}</td>
-                                  <td>{item.productName}</td>
                                   <td className="text-center">{item.origQty}</td>
-                                  <td className="text-center text-muted">{item.prevReturned}</td>
                                   <td className="text-center fw-bold">{item.remainingQty}</td>
-                                  <td className="text-end">{fmtRs(item.origUnitPrice)}</td>
-                                  <td className="text-end text-danger">{item.origUnitDisc > 0 ? fmtRs(item.origUnitDisc) : "—"}</td>
-                                  <td className="text-end fw-semibold">{fmtRs(item.netUnitRate)}</td>
+                                  <td className="text-end" style={{ whiteSpace: "nowrap" }}>{fmtRs(item.origUnitPrice)}</td>
+                                  <td className="text-end text-danger" style={{ whiteSpace: "nowrap" }}>{item.origUnitDisc > 0 ? fmtRs(item.origUnitDisc) : "—"}</td>
+                                  <td className="text-end fw-semibold" style={{ whiteSpace: "nowrap" }}>{fmtRs(item.netUnitRate)}</td>
                                   <td>
                                     <input
                                       type="number"
@@ -630,17 +649,17 @@ export const ClothingExchangeModal: React.FC<ClothingExchangeModalProps> = ({
                                     />
                                   </td>
                                   <td>
-                                    <select
-                                      className="form-select form-select-sm"
-                                      disabled={retQty <= 0}
-                                      value={sel?.isRestocked === false ? "DAMAGED" : "RESELLABLE"}
-                                      onChange={(e) => handleToggleRestock(item.id, e.target.value !== "DAMAGED")}
-                                    >
-                                      <option value="RESELLABLE">Resellable</option>
-                                      <option value="DAMAGED">Damaged</option>
-                                    </select>
+                                    <input
+                                      type="text"
+                                      className="form-control form-control-sm"
+                                      placeholder="Enter remarks (optional)"
+                                      maxLength={500}
+                                      disabled={item.remainingQty <= 0}
+                                      value={returnRemarks[item.id] ?? ""}
+                                      onChange={(e) => handleReturnRemarksChange(item.id, e.target.value)}
+                                    />
                                   </td>
-                                  <td className="text-end fw-bold text-success">{fmtRs(adj)}</td>
+                                  <td className="text-end fw-bold text-success" style={{ whiteSpace: "nowrap" }}>{fmtRs(adj)}</td>
                                 </tr>
                               );
                             })}
@@ -780,9 +799,41 @@ export const ClothingExchangeModal: React.FC<ClothingExchangeModalProps> = ({
                             value={reason}
                             onChange={(e) => setReason(e.target.value)}
                           />
-                          {isLowerValueExchange && (
-                            <div className="alert alert-warning py-2 px-3 fs-12 mb-0">
-                              <strong>Lower-Value Exchange Blocked:</strong> Eligible adjustment ({fmtRs(returnFinancials.eligibleExchangeAdjustment)}) exceeds New Bill ({fmtRs(newBillFinancials.newBillTotal)}) by <strong>{fmtRs(excessExchangeValue)}</strong>. Add items to match or exceed the returned value until excess refund/advance policy is approved.
+                          {refundToCustomer > 0 && (
+                            <div className="border border-success rounded p-2 bg-success-subtle">
+                              <div className="fs-12 text-success fw-semibold mb-2">
+                                Exchange adjustment exceeds the new bill total. Refund{" "}
+                                <strong>{fmtRs(refundToCustomer)}</strong> to the customer.
+                              </div>
+                              <div className="row g-2">
+                                <div className="col-sm-6">
+                                  <label className="form-label fs-12 fw-semibold mb-1">
+                                    Refund Payment Method <span className="text-danger">*</span>
+                                  </label>
+                                  <select
+                                    className="form-select form-select-sm"
+                                    value={refundMethod}
+                                    onChange={(e) => setRefundMethod(e.target.value as "CASH" | "BANK_TRANSFER")}
+                                  >
+                                    <option value="CASH">Cash</option>
+                                    <option value="BANK_TRANSFER">Bank Transfer</option>
+                                  </select>
+                                </div>
+                                {refundMethod === "BANK_TRANSFER" && (
+                                  <div className="col-sm-6">
+                                    <label className="form-label fs-12 fw-semibold mb-1">
+                                      Refund Reference # (Optional)
+                                    </label>
+                                    <input
+                                      type="text"
+                                      className="form-control form-control-sm"
+                                      placeholder="Transfer / Ref #"
+                                      value={refundReferenceNumber}
+                                      onChange={(e) => setRefundReferenceNumber(e.target.value)}
+                                    />
+                                  </div>
+                                )}
+                              </div>
                             </div>
                           )}
                         </div>
@@ -854,13 +905,19 @@ export const ClothingExchangeModal: React.FC<ClothingExchangeModalProps> = ({
                                 <td className="text-end fw-bold py-1">{fmtRs(newBillFinancials.newBillTotal)}</td>
                               </tr>
                               <tr>
-                                <td className="text-success fw-semibold py-1">Previous Bill / Return Adjustment</td>
-                                <td className="text-end text-success fw-bold py-1">-{fmtRs(returnFinancials.eligibleExchangeAdjustment)}</td>
+                                <td className="fw-semibold py-1" style={{ color: "#0E9384" }}>Previous Bill / Return Adjustment</td>
+                                <td className="text-end fw-bold py-1" style={{ color: "#0E9384" }}>-{fmtRs(returnFinancials.eligibleExchangeAdjustment)}</td>
                               </tr>
                               <tr className="border-top">
                                 <td className="fw-bold fs-15 py-2">Remaining Payable</td>
-                                <td className="text-end fw-bold fs-16 text-primary py-2">{fmtRs(remainingPayable)}</td>
+                                <td className="text-end fw-bold fs-16 py-2" style={{ color: "#E04F16" }}>{fmtRs(remainingPayable)}</td>
                               </tr>
+                              {refundToCustomer > 0 && (
+                                <tr className="border-top">
+                                  <td className="fw-bold fs-15 text-success py-2">Refund to Customer</td>
+                                  <td className="text-end fw-bold fs-16 text-success py-2">{fmtRs(refundToCustomer)}</td>
+                                </tr>
+                              )}
                             </tbody>
                           </table>
                         </div>
@@ -870,7 +927,7 @@ export const ClothingExchangeModal: React.FC<ClothingExchangeModalProps> = ({
                 )}
 
                 {/* 5. Checkout Settlement Step (when remainingPayable > 0 and cashier clicks Continue to Checkout) */}
-                {showCheckoutStep && remainingPayable > 0 && !isLowerValueExchange && (
+                {showCheckoutStep && remainingPayable > 0 && (
                   <div className="card border-primary mb-2">
                     <div className="card-header bg-primary text-white py-2 d-flex justify-content-between align-items-center">
                       <h6 className="mb-0 fw-bold fs-13 text-white">5. Settle Remaining Payable ({fmtRs(remainingPayable)})</h6>
@@ -989,10 +1046,14 @@ export const ClothingExchangeModal: React.FC<ClothingExchangeModalProps> = ({
                 <button
                   type="button"
                   className="btn btn-success btn-sm px-3 fw-semibold"
-                  disabled={submitting}
+                  disabled={submitting || (refundToCustomer > 0 && !refundMethod)}
                   onClick={handleSubmitExchange}
                 >
-                  {submitting ? "Completing Exchange..." : "Confirm Exchange (Rs 0 Payable)"}
+                  {submitting
+                    ? "Completing Exchange..."
+                    : refundToCustomer > 0
+                      ? `Complete Exchange & Refund ${fmtRs(refundToCustomer)}`
+                      : "Confirm Exchange (Rs 0 Payable)"}
                 </button>
               )}
               {canContinueToCheckout && !showCheckoutStep && (

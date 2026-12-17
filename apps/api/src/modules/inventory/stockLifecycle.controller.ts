@@ -53,7 +53,13 @@ export class StockLifecycleController {
         String(req.params.id),
         req.body,
         req.user!.id,
-        { id: req.user!.id, role: req.user!.role, storeId: req.user!.storeId }
+        {
+          id: req.user!.id,
+          role: req.user!.role,
+          storeId: req.user!.storeId,
+          name: (req.user as any)?.name || null,
+          email: req.user!.email || null,
+        }
       );
       res.status(201).json({ success: true, data });
     } catch (err) {
@@ -67,7 +73,14 @@ export class StockLifecycleController {
         req.user!.companyId,
         String(req.params.id),
         req.body,
-        req.user!.id
+        req.user!.id,
+        {
+          id: req.user!.id,
+          role: req.user!.role,
+          storeId: req.user!.storeId,
+          name: (req.user as any)?.name || null,
+          email: req.user!.email || null,
+        }
       );
       res.status(200).json({ success: true, data });
     } catch (err) {
@@ -90,6 +103,55 @@ export class StockLifecycleController {
           onlyInTransit: onlyInTransit === "true",
         },
         { id: req.user!.id, role: req.user!.role, storeId: req.user!.storeId }
+      );
+      res.status(200).json({ success: true, data });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  // --- DEDICATED MISSING STOCK MODULE ---
+  async listMissingStock(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const { status, fromWarehouseId, toWarehouseId, fromStoreId, toStoreId, search } = req.query;
+      const data = await stockLifecycleService.listMissingStockCases(
+        req.user!.companyId,
+        {
+          status: status as string | undefined,
+          fromWarehouseId: fromWarehouseId as string | undefined,
+          toWarehouseId: toWarehouseId as string | undefined,
+          fromStoreId: fromStoreId as string | undefined,
+          toStoreId: toStoreId as string | undefined,
+          search: search as string | undefined,
+        },
+        {
+          id: req.user!.id,
+          role: req.user!.role,
+          storeId: req.user!.storeId,
+          name: (req.user as any)?.name || null,
+          email: req.user!.email || null,
+        }
+      );
+      res.status(200).json({ success: true, data });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async resolveMissingStock(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const data = await stockLifecycleService.resolveMissingStockCase(
+        req.user!.companyId,
+        String(req.params.id),
+        req.body,
+        req.user!.id,
+        {
+          id: req.user!.id,
+          role: req.user!.role,
+          storeId: req.user!.storeId,
+          name: (req.user as any)?.name || null,
+          email: req.user!.email || null,
+        }
       );
       res.status(200).json({ success: true, data });
     } catch (err) {

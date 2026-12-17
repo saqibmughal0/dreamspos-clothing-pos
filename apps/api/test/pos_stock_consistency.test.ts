@@ -83,7 +83,7 @@ describe("POS Inventory Stock Consistency & Concurrency Safety", () => {
       const tx = {
         cashRegisterSession: { findFirst: vi.fn().mockResolvedValue({ id: "sess-1", register: { storeId: storeA } }) },
         warehouse: { findFirst: vi.fn().mockResolvedValue({ id: "wh-1" }) },
-        product: { findFirst: vi.fn().mockResolvedValue({ id: productA, name: "Product-1" }) },
+        product: { findFirst: vi.fn().mockResolvedValue({ id: productA, name: "Product-1", sellingPrice: 6000, costPrice: 4000 }) },
         productVariant: { updateMany: variantUpdateMany },
         stockBalance: { updateMany: stockBalanceUpdateMany },
         stockMovement: { create: vi.fn().mockResolvedValue({}) },
@@ -122,7 +122,7 @@ describe("POS Inventory Stock Consistency & Concurrency Safety", () => {
       const tx = {
         cashRegisterSession: { findFirst: vi.fn().mockResolvedValue({ id: "sess-1", register: { storeId: storeA } }) },
         warehouse: { findFirst: vi.fn().mockResolvedValue({ id: "wh-1" }) },
-        product: { findFirst: vi.fn().mockResolvedValue({ id: productA, name: "Product-1" }) },
+        product: { findFirst: vi.fn().mockResolvedValue({ id: productA, name: "Product-1", sellingPrice: 6000, costPrice: 4000 }) },
         productVariant: {
           updateMany: vi.fn().mockResolvedValue({ count: 0 }),
           findFirst: vi.fn().mockResolvedValue({ stockQty: 0, color: "Black", size: "M" }),

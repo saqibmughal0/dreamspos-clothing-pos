@@ -22,7 +22,7 @@ const CODE128_PATTERNS = [
   "11110101110","11010000100","11010010000","11010011100","1100011101011"
 ];
 
-function encodeCode128B(text) {
+export function encodeCode128B(text) {
   const clean = String(text || "0000").replace(/[^\x20-\x7E]/g, "");
   let checksum = 104; // Start B
   const codes = [104];
@@ -36,23 +36,77 @@ function encodeCode128B(text) {
   return codes.map((c) => CODE128_PATTERNS[c] || CODE128_PATTERNS[0]).join("");
 }
 
-export const BarcodeSvg = ({ value, height = 44 }) => {
+/**
+ * Generates a standalone, sharp, Code128B SVG markup string with proper left/right quiet zones.
+ * Default dimensions are +15% wider (moduleWidth 1.725 vs legacy 1.5) and +20% taller (height 53 vs legacy 44).
+ */
+export function buildCode128SvgMarkup(value, { height = 53, moduleWidth = 1.725, quietZoneModules = 10 } = {}) {
   const bits = encodeCode128B(value);
-  const bars = [];
-  for (let i = 0; i < bits.length; i++) {
+  const quietPx = quietZoneModules * moduleWidth;
+  const totalWidth = Number((bits.length * moduleWidth + quietPx * 2).toFixed(2));
+
+  // Merge consecutive "1" bits into single rects for razor-sharp rendering without subpixel seams
+  const rects = [];
+  let i = 0;
+  while (i < bits.length) {
     if (bits[i] === "1") {
-      bars.push(<rect key={i} x={i * 1.5} y={0} width={1.5} height={height} fill="#000" />);
+      let run = 1;
+      while (i + run < bits.length && bits[i + run] === "1") run++;
+      const x = Number((quietPx + i * moduleWidth).toFixed(3));
+      const w = Number((run * moduleWidth).toFixed(3));
+      rects.push(`<rect x="${x}" y="0" width="${w}" height="${height}" fill="#000000"/>`);
+      i += run;
+    } else {
+      i++;
     }
   }
+
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${totalWidth}" height="${height}" viewBox="0 0 ${totalWidth} ${height}" preserveAspectRatio="xMidYMid meet" shape-rendering="crispEdges" style="display:block;margin:0 auto;max-width:100%;height:${height}px;width:auto;"><rect width="${totalWidth}" height="${height}" fill="#ffffff"/>${rects.join("")}</svg>`;
+}
+
+export const BarcodeSvg = ({ value, height = 53, moduleWidth = 1.725, quietZoneModules = 10 }) => {
+  const bits = encodeCode128B(value);
+  const quietPx = quietZoneModules * moduleWidth;
+  const totalWidth = Number((bits.length * moduleWidth + quietPx * 2).toFixed(2));
+
+  const bars = [];
+  let i = 0;
+  while (i < bits.length) {
+    if (bits[i] === "1") {
+      let run = 1;
+      while (i + run < bits.length && bits[i + run] === "1") run++;
+      bars.push(
+        <rect
+          key={i}
+          x={Number((quietPx + i * moduleWidth).toFixed(3))}
+          y={0}
+          width={Number((run * moduleWidth).toFixed(3))}
+          height={height}
+          fill="#000"
+        />
+      );
+      i += run;
+    } else {
+      i++;
+    }
+  }
+
   return (
-    <svg width="100%" height={height} viewBox={`0 0 ${bits.length * 1.5} ${height}`} preserveAspectRatio="none">
+    <svg
+      width={totalWidth}
+      height={height}
+      viewBox={`0 0 ${totalWidth} ${height}`}
+      preserveAspectRatio="xMidYMid meet"
+      shapeRendering="crispEdges"
+      style={{ display: "block", margin: "0 auto", maxWidth: "100%", height: `${height}px`, width: "auto" }}
+    >
+      <rect width={totalWidth} height={height} fill="#fff" />
       {bars}
     </svg>
   );
 };
 
-// Deterministic 21x21 QR-style matrix with finder patterns for label preview & print
-export const QrSvg = ({ value, size = 96 }) => {
+function buildQrMatrix(value) {
   const str = String(value || "MR-BILAL-POS");
   const n = 21;
   const cells = Array.from({ length: n }, () => Array(n).fill(false));
@@ -86,17 +140,60 @@ export const QrSvg = ({ value, size = 96 }) => {
     }
   }
 
+  return { n, cells };
+}
+
+/**
+ * Generates a standalone square QR SVG markup string with standard 4-module quiet zones.
+ */
+export function buildQrSvgMarkup(value, { size = 128, quietZoneModules = 4 } = {}) {
+  const { n, cells } = buildQrMatrix(value);
+  const totalModules = n + quietZoneModules * 2;
   const rects = [];
   for (let r = 0; r < n; r++) {
     for (let c = 0; c < n; c++) {
       if (cells[r][c]) {
-        rects.push(<rect key={`${r}-${c}`} x={c} y={r} width={1} height={1} fill="#000" />);
+        rects.push(
+          `<rect x="${c + quietZoneModules}" y="${r + quietZoneModules}" width="1" height="1" fill="#000000"/>`
+        );
+      }
+    }
+  }
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 ${totalModules} ${totalModules}" preserveAspectRatio="xMidYMid meet" shape-rendering="crispEdges" style="display:block;margin:0 auto;width:${size}px;height:${size}px;max-width:100%;aspect-ratio:1/1;"><rect width="${totalModules}" height="${totalModules}" fill="#ffffff"/>${rects.join("")}</svg>`;
+}
+
+// Deterministic 21x21 QR-style matrix with finder patterns & 4-module quiet zone for label preview & print
+export const QrSvg = ({ value, size = 128, quietZoneModules = 4 }) => {
+  const { n, cells } = buildQrMatrix(value);
+  const totalModules = n + quietZoneModules * 2;
+
+  const rects = [];
+  for (let r = 0; r < n; r++) {
+    for (let c = 0; c < n; c++) {
+      if (cells[r][c]) {
+        rects.push(
+          <rect
+            key={`${r}-${c}`}
+            x={c + quietZoneModules}
+            y={r + quietZoneModules}
+            width={1}
+            height={1}
+            fill="#000"
+          />
+        );
       }
     }
   }
   return (
-    <svg width={size} height={size} viewBox={`0 0 ${n} ${n}`}>
-      <rect width={n} height={n} fill="#fff" />
+    <svg
+      width={size}
+      height={size}
+      viewBox={`0 0 ${totalModules} ${totalModules}`}
+      preserveAspectRatio="xMidYMid meet"
+      shapeRendering="crispEdges"
+      style={{ display: "block", margin: "0 auto", maxWidth: "100%", aspectRatio: "1 / 1" }}
+    >
+      <rect width={totalModules} height={totalModules} fill="#fff" />
       {rects}
     </svg>
   );

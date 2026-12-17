@@ -81,7 +81,9 @@ export const RolePermissions: Record<UserRole, string[]> = {
     "customers.statement.export",
     "reports.store",
     "reports.receivables.view",
-    "cash_register.manage"
+    "cash_register.manage",
+    "settings.invoice.view",
+    "settings.invoice.update"
   ],
   [UserRole.CASHIER]: [
     "dashboard.view",
@@ -91,6 +93,8 @@ export const RolePermissions: Record<UserRole, string[]> = {
     "pos.returns",
     "pos.exchange",
     "pos.receipt",
+    "settings.invoice.view",
+    "settings.invoice.update",
     "sales.view",
     "sales.create",
     "quotations.view",
@@ -233,7 +237,10 @@ export const RolePermissions: Record<UserRole, string[]> = {
     "reports.tax.view",
     "reports.profit_loss.view",
     "reports.annual.view",
-    "reports.receivables.view"
+    "reports.receivables.view",
+    "reports.payment.view",
+    "reports.discount.view",
+    "reports.stock_audit.view"
   ],
   [UserRole.INVENTORY]: [
     "dashboard.view",
@@ -259,7 +266,8 @@ export const RolePermissions: Record<UserRole, string[]> = {
     "inventory.damaged",
     "reports.inventory.view",
     "reports.stock_history.view",
-    "reports.sold_stock.view"
+    "reports.sold_stock.view",
+    "reports.stock_audit.view"
   ],
   [UserRole.SUPERVISOR]: [
     "dashboard.view",
@@ -277,7 +285,10 @@ export const RolePermissions: Record<UserRole, string[]> = {
     "reports.tax.view",
     "reports.profit_loss.view",
     "reports.annual.view",
-    "reports.receivables.view"
+    "reports.receivables.view",
+    "reports.payment.view",
+    "reports.discount.view",
+    "reports.stock_audit.view"
   ],
   [UserRole.WAREHOUSE_STAFF]: [
     "products.view",

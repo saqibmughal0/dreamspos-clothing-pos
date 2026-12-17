@@ -124,8 +124,12 @@ import StockReceiving from "../feature-module/stock/stockReceiving";
 import StockCount from "../feature-module/stock/stockCount";
 import InTransitStock from "../feature-module/stock/inTransitStock";
 import DamagedStock from "../feature-module/stock/damagedStock";
+import MissingStock from "../feature-module/stock/missingStock";
 import StockMovementHistory from "../feature-module/stock/stockMovementHistory";
 import SalesReport from "../feature-module/Reports/salesreport";
+import PaymentReport from "../feature-module/Reports/paymentreport";
+import DiscountReport from "../feature-module/Reports/discountreport";
+import StockAuditReport from "../feature-module/Reports/stockauditreport";
 import PurchaseReport from "../feature-module/Reports/purchasereport";
 import InventoryReport from "../feature-module/Reports/inventoryreport";
 // import Invoicereport from "../feature-module/Reports/invoicereport";
@@ -1235,6 +1239,13 @@ export const publicRoutes = [
     route: Route,
   },
   {
+    id: 896,
+    path: routes.missingstock,
+    name: "missingstock",
+    element: <MissingStock />,
+    route: Route,
+  },
+  {
     id: 895,
     path: routes.stockmovementhistory,
     name: "stockmovementhistory",
@@ -1246,6 +1257,27 @@ export const publicRoutes = [
     path: routes.salesreport,
     name: "salesreport",
     element: <SalesReport />,
+    route: Route,
+  },
+  {
+    id: 901,
+    path: routes.paymentreport,
+    name: "paymentreport",
+    element: <PaymentReport />,
+    route: Route,
+  },
+  {
+    id: 902,
+    path: routes.discountreport,
+    name: "discountreport",
+    element: <DiscountReport />,
+    route: Route,
+  },
+  {
+    id: 903,
+    path: routes.stockauditreport,
+    name: "stockauditreport",
+    element: <StockAuditReport />,
     route: Route,
   },
   {

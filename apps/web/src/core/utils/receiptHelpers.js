@@ -75,6 +75,161 @@ export function resolveReceiptBranding(businessSettings) {
   return { heading, address, whatsapp, email, website, headerMessage, taxNumber };
 }
 
+/**
+ * Resolves dynamic store-specific address and contact number for an invoice/receipt.
+ * - Priority 1: Immutable snapshot saved on the Sale record at invoice generation time
+ *   (storeAddressSnapshot / storeWhatsappSnapshot / storePhoneSnapshot)
+ * - Priority 2: Original sale's associated store fields (storeAddress / storeWhatsapp / storePhone
+ *   or nested sale.store.{address, whatsapp, phone}) for older invoices without snapshots
+ * - Never falls back to another branch's or fixed default address/phone when the invoice has store context:
+ *   missing fields are cleanly omitted instead of showing another store's contact info.
+ * - Label rule: WhatsApp takes precedence with "WhatsApp" label; otherwise Phone with "Phone" label.
+ */
+export function resolveReceiptStoreContact(saleData, businessSettings) {
+  const snapAddress = safeTrim(saleData?.storeAddressSnapshot);
+  const snapWhatsapp = safeTrim(saleData?.storeWhatsappSnapshot);
+  const snapPhone = safeTrim(saleData?.storePhoneSnapshot);
+  const hasSnapshot = Boolean(snapAddress || snapWhatsapp || snapPhone);
+
+  const directAddress = safeTrim(saleData?.storeAddress);
+  const directWhatsapp = safeTrim(saleData?.storeWhatsapp);
+  const directPhone = safeTrim(saleData?.storePhone);
+
+  const nestedStore = saleData?.store && typeof saleData.store === "object" ? saleData.store : null;
+  const nestedAddress = safeTrim(nestedStore?.address);
+  const nestedWhatsapp = safeTrim(nestedStore?.whatsapp);
+  const nestedPhone = safeTrim(nestedStore?.phone);
+
+  const hasStoreContext = Boolean(
+    hasSnapshot ||
+      directAddress ||
+      directWhatsapp ||
+      directPhone ||
+      nestedStore ||
+      safeTrim(saleData?.storeId) ||
+      safeTrim(saleData?.storeName)
+  );
+
+  if (hasStoreContext) {
+    const address = hasSnapshot
+      ? snapAddress
+      : directAddress || nestedAddress;
+    const whatsapp = hasSnapshot
+      ? snapWhatsapp
+      : directWhatsapp || nestedWhatsapp;
+    const phone = hasSnapshot
+      ? snapPhone
+      : directPhone || nestedPhone;
+
+    const contactLabel = whatsapp ? "WhatsApp" : phone ? "Phone" : "";
+    const contactValue = whatsapp || phone || "";
+
+    return {
+      address,
+      whatsapp,
+      phone,
+      contactLabel,
+      contactValue,
+      fromStore: true,
+    };
+  }
+
+  // Non-store document fallback (e.g. legacy fixture without store association)
+  const branding = resolveReceiptBranding(businessSettings);
+  const fallbackWa = safeTrim(branding.whatsapp);
+  return {
+    address: safeTrim(branding.address),
+    whatsapp: fallbackWa,
+    phone: "",
+    contactLabel: fallbackWa ? "WhatsApp" : "",
+    contactValue: fallbackWa,
+    fromStore: false,
+  };
+}
+
+/**
+ * Resolves full store-wise invoice presentation configuration for an invoice/receipt.
+ * Priority:
+ * 1. Immutable sale.invoiceSettings / parsed sale.invoiceSettingsSnapshot (historical snapshot)
+ * 2. sale.store.invoiceSetting (legacy invoices without snapshot)
+ * 3. Store contact + company-level branding defaults (never leaks another branch's address/phone)
+ */
+export function resolveReceiptPresentationConfig(saleData, businessSettings) {
+  const branding = resolveReceiptBranding(businessSettings);
+  let storeCfg = null;
+
+  if (saleData?.invoiceSettings && typeof saleData.invoiceSettings === "object") {
+    storeCfg = saleData.invoiceSettings;
+  } else if (typeof saleData?.invoiceSettingsSnapshot === "string" && saleData.invoiceSettingsSnapshot.trim()) {
+    try {
+      storeCfg = JSON.parse(saleData.invoiceSettingsSnapshot);
+    } catch {
+      storeCfg = null;
+    }
+  } else if (saleData?.store?.invoiceSetting && typeof saleData.store.invoiceSetting === "object") {
+    storeCfg = saleData.store.invoiceSetting;
+  }
+
+  const contact = resolveReceiptStoreContact(
+    storeCfg
+      ? {
+          ...saleData,
+          storeAddressSnapshot: storeCfg.storeAddress ?? saleData?.storeAddressSnapshot,
+          storePhoneSnapshot: storeCfg.phone ?? saleData?.storePhoneSnapshot,
+          storeWhatsappSnapshot: storeCfg.whatsapp ?? saleData?.storeWhatsappSnapshot,
+        }
+      : saleData,
+    businessSettings
+  );
+
+  const email = storeCfg
+    ? safeTrim(storeCfg.email)
+    : branding.email;
+  const website = storeCfg
+    ? safeTrim(storeCfg.website)
+    : branding.website;
+  const logo = storeCfg && safeTrim(storeCfg.logo)
+    ? safeTrim(storeCfg.logo)
+    : safeTrim(businessSettings?.logo);
+  const headerMessage = storeCfg
+    ? safeTrim(storeCfg.receiptHeaderMessage)
+    : branding.headerMessage;
+  const footerMessage = storeCfg
+    ? safeTrim(storeCfg.receiptFooterMessage)
+    : safeTrim(businessSettings?.receipt?.footerMessage);
+  const policyTerms = storeCfg
+    ? safeTrim(storeCfg.policyTerms)
+    : safeTrim(businessSettings?.policies?.terms || businessSettings?.invoice?.footerTerms);
+  const showInvoiceBarcode = storeCfg && storeCfg.showInvoiceBarcode !== undefined
+    ? Boolean(storeCfg.showInvoiceBarcode)
+    : Boolean(businessSettings?.receipt?.showBarcode ?? true);
+  const showCashierName = storeCfg && storeCfg.showCashierName !== undefined
+    ? Boolean(storeCfg.showCashierName)
+    : Boolean(businessSettings?.receipt?.showCashier ?? true);
+  const showCustomerName = storeCfg && storeCfg.showCustomerName !== undefined
+    ? Boolean(storeCfg.showCustomerName)
+    : Boolean(businessSettings?.receipt?.showCustomer ?? true);
+
+  return {
+    heading: branding.heading,
+    address: contact.address,
+    whatsapp: contact.whatsapp,
+    phone: contact.phone,
+    contactLabel: contact.contactLabel,
+    contactValue: contact.contactValue,
+    email,
+    website,
+    logo,
+    headerMessage,
+    footerMessage,
+    policyTerms,
+    showInvoiceBarcode,
+    showCashierName,
+    showCustomerName,
+    taxNumber: branding.taxNumber,
+  };
+}
+
 export function getCashierName(data) {
   if (typeof data?.cashierName === "string" && data.cashierName.trim()) {
     return data.cashierName.trim();

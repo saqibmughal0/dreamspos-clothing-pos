@@ -16,6 +16,14 @@ import {
   resolveWarehouseForStore,
   UNASSIGNED_STORE_SETUP_MESSAGE,
 } from "../../utils/branchScope";
+import {
+  ValidatedPosLine,
+  validateCashierOverallDiscountFloor,
+  validateManualOverallDiscount,
+  validatePosItemDiscountAndPrice,
+  validatePosQuantity,
+} from "./posDiscountProtection";
+import { storeInvoiceSettingsService } from "../settings/storeInvoiceSettings.service";
 
 export interface PosSummaryScope {
   companyId: string;
@@ -321,38 +329,174 @@ export class PosService {
         }
       }
 
-      // 1. Calculate line totals, subtotal and tax with consistent decimal rounding
+      // 1. Validate all items, authoritative DB prices, whole-number qty/discounts & cashier cost-price floor BEFORE deducting stock
       let subtotal = 0;
       let totalTax = 0;
 
       // Resolve branch-specific warehouse for the active register's store (never deduct another branch's stock)
       const warehouse = await resolveWarehouseForStore(tx, companyId, resolvedStoreId);
       const createdMovementIds: string[] = [];
+      const validatedLines: ValidatedPosLine[] = [];
 
       for (const item of input.items as any[]) {
-        const itemLineTotal = mulMoney(item.quantity, item.unitPrice);
-        const itemDiscount = roundMoney(Number(item.discountAmount || 0));
-        if (!Number.isFinite(itemDiscount) || itemDiscount < 0 || itemDiscount > itemLineTotal) {
-          throw new BadRequestError(
-            "Item discount cannot be negative or exceed the item line gross amount."
-          );
-        }
-        const itemNet = subMoney(itemLineTotal, itemDiscount);
-        subtotal = addMoney(subtotal, itemNet);
-
-        const rawTax = Number(item.taxAmount || 0);
-        const cleanTax = rawTax > 0 ? roundMoney(rawTax) : 0;
-        totalTax = addMoney(totalTax, cleanTax);
-
-        // Verify product belongs to the authenticated company
+        // Verify product belongs to the authenticated company and fetch authoritative sellingPrice & costPrice
         const product = await tx.product.findFirst({
           where: { id: item.productId, companyId, isActive: true },
-          select: { id: true, name: true },
+          select: { id: true, name: true, sellingPrice: true, costPrice: true },
         });
         if (!product) {
           throw new BadRequestError("One or more products in the cart are unavailable for your company.");
         }
 
+        const quantity = validatePosQuantity(item.quantity, product.name);
+
+        let variantRecord: { priceDiff?: any; costPrice?: any } | null = null;
+        if (item.variantId && tx.productVariant?.findFirst) {
+          variantRecord = await tx.productVariant.findFirst({
+            where: {
+              id: item.variantId,
+              productId: item.productId,
+              product: { companyId },
+              isActive: true,
+            },
+            select: { priceDiff: true, costPrice: true },
+          });
+        }
+
+        const dbSellingPrice =
+          product.sellingPrice !== undefined && product.sellingPrice !== null
+            ? addMoney(Number(product.sellingPrice), Number(variantRecord?.priceDiff || 0))
+            : item.unitPrice;
+        const dbCostPrice =
+          variantRecord?.costPrice !== undefined && variantRecord?.costPrice !== null
+            ? variantRecord.costPrice
+            : product.costPrice;
+
+        const validated = validatePosItemDiscountAndPrice({
+          userRole,
+          productName: product.name,
+          quantity,
+          clientUnitPrice: item.unitPrice,
+          dbSellingPrice,
+          dbCostPrice,
+          rawLineDiscount: item.discountAmount,
+          rawUnitDiscount: item.unitDiscount,
+        });
+
+        subtotal = addMoney(subtotal, validated.lineNetAfterItemDiscount);
+
+        const rawTax = Number(item.taxAmount || 0);
+        const cleanTax = rawTax > 0 ? roundMoney(rawTax) : 0;
+        totalTax = addMoney(totalTax, cleanTax);
+
+        validatedLines.push({
+          productId: item.productId,
+          variantId: item.variantId || null,
+          size: item.size || null,
+          color: item.color || null,
+          productName: product.name,
+          quantity,
+          unitPrice: validated.unitPrice,
+          unitCostPrice: validated.unitCostPrice,
+          unitDiscount: validated.unitDiscount,
+          discountAmount: validated.discountAmount,
+          lineNetAfterItemDiscount: validated.lineNetAfterItemDiscount,
+          taxAmount: cleanTax,
+        });
+      }
+
+      // Backend-authoritative non-stacking order discount priority:
+      // 1. Valid Coupon Discount > 2. Saved Customer Discount (Percentage % or Fixed Rs) > 3. Manual Order Discount
+      let effectiveOrderDiscount = 0;
+      let appliedCustomerDiscountType: "PERCENTAGE" | "FIXED" | null = null;
+      let appliedCustomerDiscountPercent: number | null = null;
+      let appliedCouponCode: string | null = null;
+      const rawCouponCode = typeof (input as any).couponCode === "string"
+        ? (input as any).couponCode.trim().toUpperCase()
+        : "";
+
+      if (rawCouponCode) {
+        const coupon = await tx.coupon.findFirst({
+          where: { companyId, code: rawCouponCode },
+        });
+        if (!coupon) {
+          throw new BadRequestError(`Coupon code "${rawCouponCode}" was not found.`);
+        }
+
+        const evalResult = evaluateCouponForSubtotal(coupon, subtotal, "Asia/Karachi");
+        if (!evalResult.valid) {
+          throw new BadRequestError(evalResult.message);
+        }
+
+        const proposedCouponDiscount = Math.min(subtotal, Math.max(0, roundMoney(evalResult.discountAmount)));
+        validateCashierOverallDiscountFloor({
+          userRole,
+          lines: validatedLines,
+          subtotal,
+          effectiveOrderDiscount: proposedCouponDiscount,
+        });
+
+        if (coupon.maxUses !== null && coupon.maxUses !== undefined) {
+          const incremented = await tx.coupon.updateMany({
+            where: {
+              id: coupon.id,
+              companyId,
+              isActive: true,
+              usedCount: { lt: coupon.maxUses },
+            },
+            data: { usedCount: { increment: 1 } },
+          });
+          if (incremented.count === 0) {
+            throw new BadRequestError("Coupon usage limit has been reached.");
+          }
+        } else {
+          await tx.coupon.update({
+            where: { id: coupon.id },
+            data: { usedCount: { increment: 1 } },
+          });
+        }
+
+        // Priority 1: Authoritative coupon discount replaces customer & manual order discount
+        effectiveOrderDiscount = proposedCouponDiscount;
+        appliedCustomerDiscountType = null;
+        appliedCustomerDiscountPercent = null;
+        appliedCouponCode = coupon.code;
+      } else if (savedCustomerDiscountValue > 0) {
+        // Priority 2: Backend-authoritative customer saved discount (Percentage % or Fixed Rs)
+        const computedCustomerDiscount =
+          savedCustomerDiscountType === "FIXED"
+            ? roundMoney(savedCustomerDiscountValue)
+            : roundMoney((subtotal * savedCustomerDiscountValue) / 100);
+        effectiveOrderDiscount = Math.min(subtotal, Math.max(0, computedCustomerDiscount));
+        appliedCustomerDiscountType = savedCustomerDiscountType;
+        appliedCustomerDiscountPercent = savedCustomerDiscountValue;
+
+        validateCashierOverallDiscountFloor({
+          userRole,
+          lines: validatedLines,
+          subtotal,
+          effectiveOrderDiscount,
+        });
+      } else {
+        // Priority 3: Manual order discount (only when no coupon and customer has 0 saved discount)
+        const cleanManualOrderDiscount = validateManualOverallDiscount(input.orderDiscount);
+        if (cleanManualOrderDiscount > subtotal) {
+          throw new BadRequestError("Overall discount cannot exceed the eligible subtotal.");
+        }
+        effectiveOrderDiscount = cleanManualOrderDiscount;
+        appliedCustomerDiscountType = null;
+        appliedCustomerDiscountPercent = null;
+
+        validateCashierOverallDiscountFloor({
+          userRole,
+          lines: validatedLines,
+          subtotal,
+          effectiveOrderDiscount,
+        });
+      }
+
+      // 2. Deduct stock only after all quantity, discount, and cost-price validations pass
+      for (const item of validatedLines) {
         if (item.variantId) {
           // Variant products: ProductVariant.stockQty is the authoritative per-variant sellable stock.
           // Atomic conditional decrement prevents concurrent overselling and negative inventory.
@@ -389,7 +533,7 @@ export class PosService {
               const balRes = await deductAvailableSellableStockTx(tx, item.productId, warehouse.id, item.quantity);
               if (!balRes.deducted) {
                 throw new BadRequestError(
-                  `Insufficient available sellable stock for product "${product.name}". Available: ${balRes.availableQty} (Physical: ${balRes.physicalQty}, Reserved for Orders: ${balRes.reservedQty}), Requested: ${item.quantity}`
+                  `Insufficient available sellable stock for product "${item.productName}". Available: ${balRes.availableQty} (Physical: ${balRes.physicalQty}, Reserved for Orders: ${balRes.reservedQty}), Requested: ${item.quantity}`
                 );
               }
             }
@@ -409,14 +553,14 @@ export class PosService {
           // Non-variant products: warehouse StockBalance is the authoritative sellable stock.
           if (!warehouse) {
             throw new BadRequestError(
-              `Insufficient stock for product "${product.name}". Available: 0, Requested: ${item.quantity}`
+              `Insufficient stock for product "${item.productName}". Available: 0, Requested: ${item.quantity}`
             );
           }
 
           const balRes = await deductAvailableSellableStockTx(tx, item.productId, warehouse.id, item.quantity);
           if (!balRes.deducted) {
             throw new BadRequestError(
-              `Insufficient available sellable stock for product "${product.name}". Available: ${balRes.availableQty} (Physical: ${balRes.physicalQty}, Reserved for Orders: ${balRes.reservedQty}), Requested: ${item.quantity}`
+              `Insufficient available sellable stock for product "${item.productName}". Available: ${balRes.availableQty} (Physical: ${balRes.physicalQty}, Reserved for Orders: ${balRes.reservedQty}), Requested: ${item.quantity}`
             );
           }
 
@@ -431,78 +575,6 @@ export class PosService {
           });
           if (mv?.id) createdMovementIds.push(mv.id);
         }
-      }
-
-      // Backend-authoritative non-stacking order discount priority:
-      // 1. Valid Coupon Discount > 2. Saved Customer Discount (Percentage % or Fixed Rs) > 3. Manual Order Discount
-      let effectiveOrderDiscount = 0;
-      let appliedCustomerDiscountType: "PERCENTAGE" | "FIXED" | null = null;
-      let appliedCustomerDiscountPercent: number | null = null;
-      let appliedCouponCode: string | null = null;
-      const rawCouponCode = typeof (input as any).couponCode === "string"
-        ? (input as any).couponCode.trim().toUpperCase()
-        : "";
-
-      if (rawCouponCode) {
-        const coupon = await tx.coupon.findFirst({
-          where: { companyId, code: rawCouponCode },
-        });
-        if (!coupon) {
-          throw new BadRequestError(`Coupon code "${rawCouponCode}" was not found.`);
-        }
-
-        const evalResult = evaluateCouponForSubtotal(coupon, subtotal, "Asia/Karachi");
-        if (!evalResult.valid) {
-          throw new BadRequestError(evalResult.message);
-        }
-
-        if (coupon.maxUses !== null && coupon.maxUses !== undefined) {
-          const incremented = await tx.coupon.updateMany({
-            where: {
-              id: coupon.id,
-              companyId,
-              isActive: true,
-              usedCount: { lt: coupon.maxUses },
-            },
-            data: { usedCount: { increment: 1 } },
-          });
-          if (incremented.count === 0) {
-            throw new BadRequestError("Coupon usage limit has been reached.");
-          }
-        } else {
-          await tx.coupon.update({
-            where: { id: coupon.id },
-            data: { usedCount: { increment: 1 } },
-          });
-        }
-
-        // Priority 1: Authoritative coupon discount replaces customer & manual order discount
-        effectiveOrderDiscount = Math.min(subtotal, Math.max(0, roundMoney(evalResult.discountAmount)));
-        appliedCustomerDiscountType = null;
-        appliedCustomerDiscountPercent = null;
-        appliedCouponCode = coupon.code;
-      } else if (savedCustomerDiscountValue > 0) {
-        // Priority 2: Backend-authoritative customer saved discount (Percentage % or Fixed Rs)
-        const computedCustomerDiscount =
-          savedCustomerDiscountType === "FIXED"
-            ? roundMoney(savedCustomerDiscountValue)
-            : roundMoney((subtotal * savedCustomerDiscountValue) / 100);
-        effectiveOrderDiscount = Math.min(subtotal, Math.max(0, computedCustomerDiscount));
-        appliedCustomerDiscountType = savedCustomerDiscountType;
-        appliedCustomerDiscountPercent = savedCustomerDiscountValue;
-      } else {
-        // Priority 3: Manual order discount (only when no coupon and customer has 0 saved discount)
-        const rawManualOrderDiscount = Number(input.orderDiscount || 0);
-        if (!Number.isFinite(rawManualOrderDiscount) || rawManualOrderDiscount < 0) {
-          throw new BadRequestError("Overall discount cannot be negative.");
-        }
-        const roundedManualOrderDiscount = roundMoney(rawManualOrderDiscount);
-        if (roundedManualOrderDiscount > subtotal) {
-          throw new BadRequestError("Overall discount cannot exceed the eligible subtotal.");
-        }
-        effectiveOrderDiscount = roundedManualOrderDiscount;
-        appliedCustomerDiscountType = null;
-        appliedCustomerDiscountPercent = null;
       }
 
       // Validate optional manual invoice-level sales tax (PKR) without overwriting automatic product taxes
@@ -641,11 +713,26 @@ export class PosService {
       const countToday = await tx.sale.count({ where: { companyId } });
       const invoiceNumber = `${cleanPrefix}${dateStr}-${String(countToday + 1).padStart(4, "0")}`;
 
+      const activeStore: any = activeSession.register?.store || null;
+      const invoiceSnapshot = await storeInvoiceSettingsService.resolveSaleInvoiceSnapshot(
+        tx,
+        companyId,
+        resolvedStoreId,
+        activeStore
+      );
+      const storeAddressSnapshot = invoiceSnapshot.storeAddressSnapshot;
+      const storePhoneSnapshot = invoiceSnapshot.storePhoneSnapshot;
+      const storeWhatsappSnapshot = invoiceSnapshot.storeWhatsappSnapshot;
+
       // Create Sale record linked to the active cash register session
       const sale = await tx.sale.create({
         data: {
           companyId,
           storeId: resolvedStoreId,
+          storeAddressSnapshot,
+          storePhoneSnapshot,
+          storeWhatsappSnapshot,
+          invoiceSettingsSnapshot: invoiceSnapshot.invoiceSettingsSnapshot,
           registerSessionId: activeSession.id,
           customerId: normalizedCustomerId,
           cashierId,
@@ -667,7 +754,7 @@ export class PosService {
             ? [input.notes?.trim(), `Coupon: ${appliedCouponCode}`].filter(Boolean).join(" | ")
             : input.notes,
           items: {
-            create: (input.items as any[]).map((i) => ({
+            create: validatedLines.map((i) => ({
               productId: i.productId,
               variantId: i.variantId || null,
               size: i.size || null,
@@ -675,8 +762,8 @@ export class PosService {
               quantity: i.quantity,
               unitPrice: i.unitPrice,
               discountAmount: i.discountAmount || 0,
-              taxAmount: Number(i.taxAmount || 0) > 0 ? roundMoney(Number(i.taxAmount)) : 0,
-              totalPrice: roundMoney(subMoney(mulMoney(i.quantity, i.unitPrice), i.discountAmount || 0)),
+              taxAmount: i.taxAmount,
+              totalPrice: roundMoney(i.lineNetAfterItemDiscount),
             })),
           },
           payments: {
@@ -794,7 +881,15 @@ export class PosService {
         saleId: sale.id,
         invoiceNumber: sale.invoiceNumber,
         storeId: resolvedStoreId,
-        storeName: (activeSession.register as any)?.store?.name || "",
+        storeName: activeStore?.name || "",
+        storeAddress: storeAddressSnapshot || "",
+        storePhone: storePhoneSnapshot || "",
+        storeWhatsapp: storeWhatsappSnapshot || "",
+        storeAddressSnapshot,
+        storePhoneSnapshot,
+        storeWhatsappSnapshot,
+        invoiceSettingsSnapshot: invoiceSnapshot.invoiceSettingsSnapshot,
+        invoiceSettings: invoiceSnapshot.invoiceSettings,
         registerId: activeSession.registerId,
         registerName: regDisplay.registerName,
         registerNumber: regDisplay.registerNumber,
@@ -1352,13 +1447,67 @@ export class PosService {
     const regDisplay = sale.registerSession?.register
       ? formatRegisterDisplay(sale.registerSession.register)
       : null;
+    let parsedInvoiceSettings: any = null;
+    if (typeof sale.invoiceSettingsSnapshot === "string" && sale.invoiceSettingsSnapshot.trim()) {
+      try {
+        parsedInvoiceSettings = JSON.parse(sale.invoiceSettingsSnapshot);
+      } catch {
+        parsedInvoiceSettings = null;
+      }
+    } else if (sale.store?.invoiceSetting) {
+      const s = sale.store.invoiceSetting;
+      parsedInvoiceSettings = {
+        storeId: sale.storeId || sale.store?.id || null,
+        storeName: sale.store?.name || "",
+        storeAddress: (s.storeAddress ?? sale.store?.address ?? "").trim(),
+        phone: (s.phone ?? sale.store?.phone ?? "").trim(),
+        whatsapp: (s.whatsapp ?? sale.store?.whatsapp ?? "").trim(),
+        email: (s.email ?? "").trim(),
+        website: (s.website ?? "").trim(),
+        logo: (s.logo ?? "").trim(),
+        receiptHeaderMessage: (s.receiptHeaderMessage ?? "").trim(),
+        receiptFooterMessage: (s.receiptFooterMessage ?? "").trim(),
+        showInvoiceBarcode: Boolean(s.showInvoiceBarcode ?? true),
+        showCashierName: Boolean(s.showCashierName ?? true),
+        showCustomerName: Boolean(s.showCustomerName ?? true),
+        policyTerms: (s.policyTerms ?? "").trim(),
+      };
+    }
+
+    const hasContactSnapshot =
+      Boolean(parsedInvoiceSettings) ||
+      (typeof sale.storeAddressSnapshot === "string" && sale.storeAddressSnapshot.trim().length > 0) ||
+      (typeof sale.storePhoneSnapshot === "string" && sale.storePhoneSnapshot.trim().length > 0) ||
+      (typeof sale.storeWhatsappSnapshot === "string" && sale.storeWhatsappSnapshot.trim().length > 0);
+    const resolvedStoreAddress = parsedInvoiceSettings
+      ? (parsedInvoiceSettings.storeAddress || "").trim()
+      : hasContactSnapshot
+        ? (sale.storeAddressSnapshot || "").trim()
+        : (sale.store?.address || "").trim();
+    const resolvedStorePhone = parsedInvoiceSettings
+      ? (parsedInvoiceSettings.phone || "").trim()
+      : hasContactSnapshot
+        ? (sale.storePhoneSnapshot || "").trim()
+        : (sale.store?.phone || "").trim();
+    const resolvedStoreWhatsapp = parsedInvoiceSettings
+      ? (parsedInvoiceSettings.whatsapp || "").trim()
+      : hasContactSnapshot
+        ? (sale.storeWhatsappSnapshot || "").trim()
+        : (sale.store?.whatsapp || "").trim();
+
     return {
       saleId: sale.id,
       companyName: sale.company.name,
       storeId: sale.storeId || sale.store?.id || null,
       storeName: sale.store?.name || "",
-      storeAddress: sale.store?.address || "",
-      storePhone: sale.store?.phone || "",
+      storeAddress: resolvedStoreAddress,
+      storePhone: resolvedStorePhone,
+      storeWhatsapp: resolvedStoreWhatsapp,
+      storeAddressSnapshot: sale.storeAddressSnapshot ?? null,
+      storePhoneSnapshot: sale.storePhoneSnapshot ?? null,
+      storeWhatsappSnapshot: sale.storeWhatsappSnapshot ?? null,
+      invoiceSettingsSnapshot: sale.invoiceSettingsSnapshot ?? null,
+      invoiceSettings: parsedInvoiceSettings,
       registerId: sale.registerSession?.registerId || null,
       registerName: regDisplay?.registerName || "",
       registerNumber: regDisplay?.registerNumber || null,
@@ -1418,7 +1567,7 @@ export class PosService {
       },
       include: {
         company: true,
-        store: true,
+        store: { include: { invoiceSetting: true } },
         registerSession: { include: { register: true } },
         cashier: true,
         customer: true,
@@ -1447,7 +1596,7 @@ export class PosService {
   }) {
     const receiptInclude = {
       company: true,
-      store: true,
+      store: { include: { invoiceSetting: true } },
       registerSession: { include: { register: true } },
       cashier: true,
       customer: true,

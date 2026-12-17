@@ -5,12 +5,16 @@ import { usePosStore } from "../posStore";
 interface BarcodeScannerOptions {
   onScanSuccess?: (item: any) => void;
   onScanError?: (barcode: string) => void;
+  onOutOfStock?: (item: any, message: string) => void;
+  storeId?: string | null;
   enabled?: boolean;
 }
 
 export const useBarcodeScanner = ({
   onScanSuccess,
   onScanError,
+  onOutOfStock,
+  storeId = null,
   enabled = true
 }: BarcodeScannerOptions = {}) => {
   const addItem = usePosStore((state) => state.addItem);
@@ -45,9 +49,26 @@ export const useBarcodeScanner = ({
 
         if (barcode.length >= 3) {
           try {
-            const res = await apiClient.get(`/products/barcode/${encodeURIComponent(barcode)}`);
+            const res = await apiClient.get(`/products/barcode/${encodeURIComponent(barcode)}`, {
+              params: storeId ? { storeId } : undefined,
+            });
             if (res.data?.success && res.data.data) {
               const item = res.data.data;
+              const availableStock = Number(item.stockQuantity ?? 0);
+              if (availableStock <= 0 || item.inStockAtStore === false) {
+                if (onOutOfStock) {
+                  onOutOfStock(item, "This product is out of stock at the current store.");
+                }
+                return;
+              }
+              const cartKey = item.variantId ? `${item.id}_${item.variantId}` : item.id;
+              const existingInCart = usePosStore.getState().cart.find((c) => c.cartKey === cartKey);
+              if (existingInCart && existingInCart.quantity + 1 > availableStock) {
+                if (onOutOfStock) {
+                  onOutOfStock(item, `Only ${Math.floor(availableStock)} in stock at this store.`);
+                }
+                return;
+              }
               addItem({
                 id: item.id,
                 variantId: item.variantId || null,
@@ -60,7 +81,9 @@ export const useBarcodeScanner = ({
                 sellingPrice: item.sellingPrice,
                 taxRate: item.taxRate,
                 image: item.image,
-                stockQty: item.stockQuantity
+                stockQty: availableStock,
+                maxDiscountPerPiece: item.maxDiscountPerPiece ?? null,
+                hasValidCostPrice: item.hasValidCostPrice,
               });
               if (onScanSuccess) onScanSuccess(item);
             } else {
@@ -85,5 +108,5 @@ export const useBarcodeScanner = ({
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [enabled, addItem, onScanSuccess, onScanError]);
+  }, [enabled, storeId, addItem, onScanSuccess, onScanError, onOutOfStock]);
 };

@@ -582,6 +582,15 @@ export class InventoryService {
         }
 
         const unitCost = item.unitCost !== undefined ? item.unitCost : Number(product.costPrice || 0);
+        const rawUnitPrice =
+          (item as any).unitPrice !== undefined && (item as any).unitPrice !== null
+            ? Number((item as any).unitPrice)
+            : product.sellingPrice !== undefined && product.sellingPrice !== null
+              ? Number(product.sellingPrice)
+              : null;
+        if (rawUnitPrice !== null && (!Number.isFinite(rawUnitPrice) || rawUnitPrice < 0)) {
+          throw new AppError(400, "Transfer item price must be a valid non-negative number.");
+        }
         const subtotal = item.quantity * unitCost;
 
         // Atomic concurrency-safe deduction from source warehouse (protects reserved stock & prevents negative stock)
@@ -649,6 +658,7 @@ export class InventoryService {
             variantId: item.variantId || null,
             quantity: item.quantity,
             unitCost,
+            unitPrice: rawUnitPrice,
             subtotal
           }
         });
@@ -816,6 +826,10 @@ export class InventoryService {
             variantId: item.variantId || null,
             quantity: qty,
             unitCost: Number(item.unitCost),
+            unitPrice:
+              item.unitPrice !== null && item.unitPrice !== undefined
+                ? Number(item.unitPrice)
+                : null,
             subtotal: Number(item.subtotal)
           }
         });
@@ -1177,6 +1191,12 @@ export class InventoryService {
             color: i.variant?.color || null,
             quantity: Number(i.quantity),
             unitCost: Number(i.unitCost),
+            unitPrice:
+              i.unitPrice !== null && i.unitPrice !== undefined ? Number(i.unitPrice) : null,
+            currentSellingPrice:
+              i.product?.sellingPrice !== null && i.product?.sellingPrice !== undefined
+                ? Number(i.product.sellingPrice)
+                : null,
             subtotal: Number(i.subtotal)
           })),
           dispatchedAt: t.dispatchedAt ? t.dispatchedAt.toISOString() : null,

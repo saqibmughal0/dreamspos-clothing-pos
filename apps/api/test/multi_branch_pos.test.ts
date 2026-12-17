@@ -142,7 +142,7 @@ describe("Multi-Branch POS, Store-Based User Assignment & Dynamic Cash Registers
         findFirst: vi.fn().mockResolvedValue(canalStore),
       },
       product: {
-        findFirst: vi.fn().mockResolvedValue({ id: productId, name: "Silk Kurta" }),
+        findFirst: vi.fn().mockResolvedValue({ id: productId, name: "Silk Kurta", sellingPrice: 1000, costPrice: 600 }),
       },
       stockBalance: {
         updateMany: stockDeductSpy,

@@ -1371,13 +1371,12 @@ const QuotationList = () => {
                     <table className="table table-bordered align-middle mb-0">
                       <thead className="table-light">
                         <tr>
-                          <th style={{ width: 52 }} className="text-center">Sr #</th>
-                          <th style={{ width: 130 }}>Article Code</th>
-                          <th>Product Name</th>
-                          <th style={{ width: 105 }} className="text-center">Qty</th>
-                          <th style={{ width: 135 }} className="text-end">Rate (Rs)</th>
+                          <th style={{ width: 56 }} className="text-center">Sr #</th>
+                          <th>Article Code</th>
+                          <th style={{ width: 110 }} className="text-center">Qty</th>
+                          <th style={{ width: 145 }} className="text-end">Rate (Rs)</th>
                           <th
-                            style={{ width: 155 }}
+                            style={{ width: 165 }}
                             className="text-end"
                             title="Discount amount applied to each individual unit. Total discount is calculated by multiplying quantity by this amount."
                           >
@@ -1388,14 +1387,14 @@ const QuotationList = () => {
                               title="Discount amount applied to each individual unit. Total discount is calculated by multiplying quantity by this amount."
                             />
                           </th>
-                          <th style={{ width: 140 }} className="text-end">Line Total</th>
-                          <th style={{ width: 70 }} className="text-center">Action</th>
+                          <th style={{ width: 150 }} className="text-end">Line Total</th>
+                          <th style={{ width: 76 }} className="text-center">Action</th>
                         </tr>
                       </thead>
                       <tbody>
                         {form.items.length === 0 ? (
                           <tr>
-                            <td colSpan={8} className="text-center text-muted py-4">
+                            <td colSpan={7} className="text-center text-muted py-4">
                               No articles added yet. Search above and click <strong>Add Article</strong> to add multiple products.
                             </td>
                           </tr>
@@ -1411,7 +1410,6 @@ const QuotationList = () => {
                                     {row.articleCode || row.sku || "—"}
                                   </span>
                                 </td>
-                                <td className="fw-medium">{row.productName}</td>
                                 <td>
                                   <input
                                     type="number"
@@ -1474,7 +1472,7 @@ const QuotationList = () => {
                       {form.items.length > 0 && (
                         <tfoot className="table-light">
                           <tr>
-                            <th colSpan={3} className="text-end">
+                            <th colSpan={2} className="text-end">
                               Total ({form.items.length} {form.items.length === 1 ? "article" : "articles"})
                             </th>
                             <th className="text-center">{formTotals.totalQuantity}</th>
@@ -1850,25 +1848,22 @@ const QuotationList = () => {
                   >
                     <thead>
                       <tr style={{ backgroundColor: "#f2f2f2" }}>
-                        <th style={{ border: "1px solid #333", padding: "6px 8px", textAlign: "center", width: "44px" }}>
+                        <th style={{ border: "1px solid #333", padding: "6px 8px", textAlign: "center", width: "48px", whiteSpace: "nowrap" }}>
                           Sr #
                         </th>
-                        <th style={{ border: "1px solid #333", padding: "6px 8px", textAlign: "left", width: "110px" }}>
+                        <th style={{ border: "1px solid #333", padding: "6px 8px", textAlign: "left", whiteSpace: "nowrap" }}>
                           Article Code
                         </th>
-                        <th style={{ border: "1px solid #333", padding: "6px 8px", textAlign: "left" }}>
-                          Item Name
-                        </th>
-                        <th style={{ border: "1px solid #333", padding: "6px 8px", textAlign: "center", width: "54px" }}>
+                        <th style={{ border: "1px solid #333", padding: "6px 8px", textAlign: "center", width: "64px", whiteSpace: "nowrap" }}>
                           Qty
                         </th>
-                        <th style={{ border: "1px solid #333", padding: "6px 8px", textAlign: "center", width: "95px" }}>
+                        <th style={{ border: "1px solid #333", padding: "6px 8px", textAlign: "right", width: "105px", whiteSpace: "nowrap" }}>
                           Rate
                         </th>
-                        <th style={{ border: "1px solid #333", padding: "6px 8px", textAlign: "right", width: "105px" }}>
+                        <th style={{ border: "1px solid #333", padding: "6px 8px", textAlign: "right", width: "120px", whiteSpace: "nowrap" }}>
                           Item Disc / Pcs
                         </th>
-                        <th style={{ border: "1px solid #333", padding: "6px 8px", textAlign: "right", width: "105px" }}>
+                        <th style={{ border: "1px solid #333", padding: "6px 8px", textAlign: "right", width: "115px", whiteSpace: "nowrap" }}>
                           Amount
                         </th>
                       </tr>
@@ -1881,9 +1876,6 @@ const QuotationList = () => {
                           </td>
                           <td style={{ border: "1px solid #333", padding: "5px 8px", fontWeight: 600 }}>
                             {safeTrim(it.articleCode) || safeTrim(it.sku) || "—"}
-                          </td>
-                          <td style={{ border: "1px solid #333", padding: "5px 8px" }}>
-                            {it.productName || "Article"}
                           </td>
                           <td style={{ border: "1px solid #333", padding: "5px 8px", textAlign: "center" }}>
                             {Number(it.quantity || 0)}

@@ -52,6 +52,7 @@ describe("Sales Module Phase B (Create Sale Parity & Payment-Register Link) & Ph
           id: productId,
           name: "Silk Kurta",
           articleCode: "ART-2026-01",
+          costPrice: 500,
           sellingPrice: 1000,
           taxRate: 0,
           taxType: "EXCLUSIVE",

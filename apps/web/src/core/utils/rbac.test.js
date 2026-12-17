@@ -33,13 +33,18 @@ describe("Frontend Cashier Role RBAC — Sidebar, Route Guards & Action Visibili
       "People",
       "HRM",
       "Reports",
+      "Settings",
     ]);
 
     // Restricted sections completely hidden
     expect(sectionLabels).not.toContain("Inventory");
     expect(sectionLabels).not.toContain("Purchases");
     expect(sectionLabels).not.toContain("User Management");
-    expect(sectionLabels).not.toContain("Settings");
+
+    // Settings section for CASHIER contains ONLY Invoice Settings (no other Settings items)
+    const settingsSection = filtered.find((s) => s.label === "Settings");
+    const settingsLinks = collectLinks([settingsSection]);
+    expect(settingsLinks).toEqual(["/invoice-settings"]);
 
     // Approved items present
     expect(links).toContain("/index");
@@ -90,6 +95,14 @@ describe("Frontend Cashier Role RBAC — Sidebar, Route Guards & Action Visibili
     expect(isRouteAllowedForRole("/index", "CASHIER")).toBe(true);
     expect(isRouteAllowedForRole("/expense-list", "CASHIER")).toBe(true);
     expect(isRouteAllowedForRole("/customers/cust-123", "CASHIER")).toBe(true);
+    expect(isRouteAllowedForRole("/invoice-settings", "CASHIER")).toBe(true);
+
+    // Other Settings routes remain strictly blocked for CASHIER
+    expect(isRouteAllowedForRole("/pos-settings", "CASHIER")).toBe(false);
+    expect(isRouteAllowedForRole("/printer-settings", "CASHIER")).toBe(false);
+    expect(isRouteAllowedForRole("/security-settings", "CASHIER")).toBe(false);
+    expect(isRouteAllowedForRole("/localization-settings", "CASHIER")).toBe(false);
+    expect(isRouteAllowedForRole("/profile", "CASHIER")).toBe(false);
 
     expect(isRouteAllowedForRole("/product-list", "CASHIER")).toBe(false);
     expect(isRouteAllowedForRole("/purchase-list", "CASHIER")).toBe(false);

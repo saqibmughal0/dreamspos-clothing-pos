@@ -2,12 +2,35 @@ import { prisma } from "@dreamspos/database";
 import { ProductCreateInput } from "@dreamspos/shared";
 import { BadRequestError, NotFoundError } from "../../utils/errors";
 import { resolveWarehouseForStore } from "../../utils/branchScope";
+import { computeCashierDiscountMeta } from "../pos/posDiscountProtection";
+import { assertProductSellingPriceNotBelowCost } from "../../utils/minSellingPrice";
 
 export class ProductService {
-  async list(companyId: string, options: { page?: number; limit?: number; search?: string; categoryId?: string; brandId?: string; season?: string; gender?: string; storeId?: string; warehouseId?: string }) {
+  async list(companyId: string, options: { page?: number; limit?: number; search?: string; categoryId?: string; brandId?: string; season?: string; gender?: string; storeId?: string; warehouseId?: string; inStockOnly?: boolean; viewerRole?: string }) {
+    const isCashierViewer = String(options.viewerRole || "").toUpperCase() === "CASHIER";
     const page = Math.max(1, options.page || 1);
     const limit = Math.min(100, Math.max(1, options.limit || 20));
     const skip = (page - 1) * limit;
+    const inStockOnly = Boolean(options.inStockOnly);
+
+    // Resolve branch-specific warehouse BEFORE querying so inStockOnly pagination is exact
+    let scopedWarehouseId: string | null = options.warehouseId || null;
+    if (!scopedWarehouseId && options.storeId) {
+      const resolvedWh = await resolveWarehouseForStore(prisma, companyId, options.storeId);
+      scopedWarehouseId = resolvedWh?.id || "__UNCONFIGURED_BRANCH_WAREHOUSE__";
+    }
+
+    if (inStockOnly && scopedWarehouseId === "__UNCONFIGURED_BRANCH_WAREHOUSE__") {
+      return {
+        items: [],
+        meta: {
+          total: 0,
+          page,
+          limit,
+          totalPages: 0,
+        },
+      };
+    }
 
     const where: any = { companyId, isActive: true };
 
@@ -33,11 +56,28 @@ export class ProductService {
       where.gender = options.gender;
     }
 
-    const [products, total] = await Promise.all([
+    // When POS requests inStockOnly for a store/warehouse, pre-filter at DB level to products with positive stock in that store
+    if (inStockOnly) {
+      const stockFilter: any = scopedWarehouseId
+        ? {
+            OR: [
+              { stockBalances: { some: { warehouseId: scopedWarehouseId, quantity: { gt: 0 } } } },
+              { variants: { some: { isActive: true, stockQty: { gt: 0 } } } },
+            ],
+          }
+        : {
+            OR: [
+              { stockBalances: { some: { quantity: { gt: 0 } } } },
+              { variants: { some: { isActive: true, stockQty: { gt: 0 } } } },
+            ],
+          };
+      where.AND = Array.isArray(where.AND) ? [...where.AND, stockFilter] : [stockFilter];
+    }
+
+    const [products, rawTotal] = await Promise.all([
       prisma.product.findMany({
         where,
-        skip,
-        take: limit,
+        ...(inStockOnly ? {} : { skip, take: limit }),
         include: {
           category: true,
           unit: true,
@@ -47,7 +87,7 @@ export class ProductService {
         },
         orderBy: { createdAt: "desc" }
       }),
-      prisma.product.count({ where })
+      inStockOnly ? Promise.resolve(0) : prisma.product.count({ where })
     ]);
 
     // Look up recorded product creators from AuditLog (company-scoped via productIds)
@@ -80,14 +120,7 @@ export class ProductService {
       }
     }
 
-    // Resolve branch-specific warehouse when storeId or warehouseId is requested
-    let scopedWarehouseId: string | null = options.warehouseId || null;
-    if (!scopedWarehouseId && options.storeId) {
-      const resolvedWh = await resolveWarehouseForStore(prisma, companyId, options.storeId);
-      scopedWarehouseId = resolvedWh?.id || "__UNCONFIGURED_BRANCH_WAREHOUSE__";
-    }
-
-    const items = products.map(p => {
+    const mappedItems = products.map(p => {
       const calcAvailable = (b: any) => Math.max(0, Number(b.quantity || 0) - Number(b.reservedQuantity || 0));
       const consolidatedPhysicalStock = p.stockBalances.reduce((sum, b) => sum + Number(b.quantity || 0), 0);
       const consolidatedReservedStock = p.stockBalances.reduce((sum, b) => sum + Number((b as any).reservedQuantity || 0), 0);
@@ -114,6 +147,8 @@ export class ProductService {
         parsedImages = [p.image];
       }
 
+      const baseDiscountMeta = computeCashierDiscountMeta(p.sellingPrice, p.costPrice);
+
       return {
         id: p.id,
         name: p.name,
@@ -128,8 +163,10 @@ export class ProductService {
         brandId: p.brandId,
         brandName: p.brand?.name || "",
         unitName: p.unit?.shortName || "Pc",
-        costPrice: Number(p.costPrice),
+        ...(isCashierViewer ? {} : { costPrice: Number(p.costPrice) }),
         sellingPrice: Number(p.sellingPrice),
+        maxDiscountPerPiece: baseDiscountMeta.maxDiscountPerPiece,
+        hasValidCostPrice: baseDiscountMeta.hasValidCostPrice,
         taxRate: Number(p.taxRate),
         taxType: p.taxType,
         alertQuantity: p.alertQuantity,
@@ -142,23 +179,36 @@ export class ProductService {
         scopedWarehouseId: scopedWarehouseId && scopedWarehouseId !== "__UNCONFIGURED_BRANCH_WAREHOUSE__" ? scopedWarehouseId : null,
         image: p.image,
         images: parsedImages,
-        variants: p.variants.map(v => ({
-          id: v.id,
-          size: v.size,
-          color: v.color,
-          sku: v.sku,
-          barcode: v.barcode,
-          costPrice: Number(v.costPrice || p.costPrice),
-          price: Number(p.sellingPrice) + Number(v.priceDiff),
-          priceDiff: Number(v.priceDiff),
-          stockQty: Number(v.stockQty),
-          image: v.image
-        })),
+        variants: p.variants.map(v => {
+          const variantSelling = Number(p.sellingPrice) + Number(v.priceDiff);
+          const variantCost = v.costPrice !== null && v.costPrice !== undefined ? Number(v.costPrice) : Number(p.costPrice);
+          const variantDiscountMeta = computeCashierDiscountMeta(variantSelling, variantCost);
+          return {
+            id: v.id,
+            size: v.size,
+            color: v.color,
+            sku: v.sku,
+            barcode: v.barcode,
+            ...(isCashierViewer ? {} : { costPrice: variantCost }),
+            price: variantSelling,
+            priceDiff: Number(v.priceDiff),
+            maxDiscountPerPiece: variantDiscountMeta.maxDiscountPerPiece,
+            hasValidCostPrice: variantDiscountMeta.hasValidCostPrice,
+            stockQty: Number(v.stockQty),
+            image: v.image
+          };
+        }),
         isActive: p.isActive,
         createdBy: creator,
         createdAt: p.createdAt.toISOString()
       };
     });
+
+    const filteredItems = inStockOnly
+      ? mappedItems.filter((item) => Number(item.stockQuantity || 0) > 0)
+      : mappedItems;
+    const total = inStockOnly ? filteredItems.length : rawTotal;
+    const items = inStockOnly ? filteredItems.slice(skip, skip + limit) : filteredItems;
 
     return {
       items,
@@ -171,7 +221,13 @@ export class ProductService {
     };
   }
 
-  async findByBarcode(companyId: string, barcode: string) {
+  async findByBarcode(companyId: string, barcode: string, viewerRole?: string, storeId?: string) {
+    const isCashierViewer = String(viewerRole || "").toUpperCase() === "CASHIER";
+    let scopedWarehouseId: string | null = null;
+    if (storeId) {
+      const resolvedWh = await resolveWarehouseForStore(prisma, companyId, storeId);
+      scopedWarehouseId = resolvedWh?.id || "__UNCONFIGURED_BRANCH_WAREHOUSE__";
+    }
     // 1. Check if barcode belongs to a specific variant (clothing size/color)
     const variant = await prisma.productVariant.findFirst({
       where: {
@@ -187,6 +243,9 @@ export class ProductService {
     });
 
     if (variant) {
+      const variantSelling = Number(variant.product.sellingPrice) + Number(variant.priceDiff);
+      const variantCost = variant.costPrice !== null && variant.costPrice !== undefined ? Number(variant.costPrice) : Number(variant.product.costPrice);
+      const variantMeta = computeCashierDiscountMeta(variantSelling, variantCost);
       return {
         id: variant.product.id,
         variantId: variant.id,
@@ -202,21 +261,30 @@ export class ProductService {
         categoryId: variant.product.categoryId,
         categoryName: variant.product.category?.name || "Apparel",
         unitName: variant.product.unit?.shortName || "Pc",
-        costPrice: Number(variant.costPrice || variant.product.costPrice),
-        sellingPrice: Number(variant.product.sellingPrice) + Number(variant.priceDiff),
+        ...(isCashierViewer ? {} : { costPrice: variantCost }),
+        sellingPrice: variantSelling,
+        maxDiscountPerPiece: variantMeta.maxDiscountPerPiece,
+        hasValidCostPrice: variantMeta.hasValidCostPrice,
         taxRate: Number(variant.product.taxRate),
         taxType: variant.product.taxType,
         stockQuantity: Number(variant.stockQty),
         image: variant.image || variant.product.image,
-        variants: variant.product.variants.map(v => ({
-          id: v.id,
-          size: v.size,
-          color: v.color,
-          sku: v.sku,
-          barcode: v.barcode,
-          price: Number(variant.product.sellingPrice) + Number(v.priceDiff),
-          stockQty: Number(v.stockQty)
-        }))
+        variants: variant.product.variants.map(v => {
+          const vSelling = Number(variant.product.sellingPrice) + Number(v.priceDiff);
+          const vCost = v.costPrice !== null && v.costPrice !== undefined ? Number(v.costPrice) : Number(variant.product.costPrice);
+          const vMeta = computeCashierDiscountMeta(vSelling, vCost);
+          return {
+            id: v.id,
+            size: v.size,
+            color: v.color,
+            sku: v.sku,
+            barcode: v.barcode,
+            price: vSelling,
+            maxDiscountPerPiece: vMeta.maxDiscountPerPiece,
+            hasValidCostPrice: vMeta.hasValidCostPrice,
+            stockQty: Number(v.stockQty)
+          };
+        })
       };
     }
 
@@ -237,9 +305,14 @@ export class ProductService {
 
     if (!product) return null;
 
-    const warehouseStock = product.stockBalances.reduce((sum, b) => sum + Number(b.quantity), 0);
+    const calcAvailable = (b: any) => Math.max(0, Number(b.quantity || 0) - Number(b.reservedQuantity || 0));
+    const scopedBalances = scopedWarehouseId
+      ? product.stockBalances.filter((b) => b.warehouseId === scopedWarehouseId)
+      : product.stockBalances;
+    const warehouseStock = scopedBalances.reduce((sum, b) => sum + calcAvailable(b), 0);
     const variantStock = product.variants.reduce((sum, v) => sum + Number(v.stockQty), 0);
     const totalStock = product.variants.length > 0 ? variantStock : warehouseStock;
+    const baseMeta = computeCashierDiscountMeta(product.sellingPrice, product.costPrice);
 
     return {
       id: product.id,
@@ -256,21 +329,32 @@ export class ProductService {
       categoryId: product.categoryId,
       categoryName: product.category?.name || "Apparel",
       unitName: product.unit?.shortName || "Pc",
-      costPrice: Number(product.costPrice),
+      ...(isCashierViewer ? {} : { costPrice: Number(product.costPrice) }),
       sellingPrice: Number(product.sellingPrice),
+      maxDiscountPerPiece: baseMeta.maxDiscountPerPiece,
+      hasValidCostPrice: baseMeta.hasValidCostPrice,
       taxRate: Number(product.taxRate),
       taxType: product.taxType,
       stockQuantity: totalStock,
+      inStockAtStore: totalStock > 0,
+      scopedStoreId: storeId || null,
       image: product.image,
-      variants: product.variants.map(v => ({
-        id: v.id,
-        size: v.size,
-        color: v.color,
-        sku: v.sku,
-        barcode: v.barcode,
-        price: Number(product.sellingPrice) + Number(v.priceDiff),
-        stockQty: Number(v.stockQty)
-      }))
+      variants: product.variants.map(v => {
+        const vSelling = Number(product.sellingPrice) + Number(v.priceDiff);
+        const vCost = v.costPrice !== null && v.costPrice !== undefined ? Number(v.costPrice) : Number(product.costPrice);
+        const vMeta = computeCashierDiscountMeta(vSelling, vCost);
+        return {
+          id: v.id,
+          size: v.size,
+          color: v.color,
+          sku: v.sku,
+          barcode: v.barcode,
+          price: vSelling,
+          maxDiscountPerPiece: vMeta.maxDiscountPerPiece,
+          hasValidCostPrice: vMeta.hasValidCostPrice,
+          stockQty: Number(v.stockQty)
+        };
+      })
     };
   }
 
@@ -417,7 +501,8 @@ export class ProductService {
     };
   }
 
-  async getById(companyId: string, id: string) {
+  async getById(companyId: string, id: string, viewerRole?: string) {
+    const isCashierViewer = String(viewerRole || "").toUpperCase() === "CASHIER";
     const product = await prisma.product.findFirst({
       where: { id, companyId, isActive: true },
       include: {
@@ -453,26 +538,53 @@ export class ProductService {
       parsedImages = [product.image];
     }
 
+    const baseMeta = computeCashierDiscountMeta(product.sellingPrice, product.costPrice);
+    const { costPrice: _rawCostPrice, ...productWithoutCost } = product as any;
+
     return {
-      ...product,
-      costPrice: Number(product.costPrice),
+      ...(isCashierViewer ? productWithoutCost : product),
+      ...(isCashierViewer ? {} : { costPrice: Number(product.costPrice) }),
       sellingPrice: Number(product.sellingPrice),
+      maxDiscountPerPiece: baseMeta.maxDiscountPerPiece,
+      hasValidCostPrice: baseMeta.hasValidCostPrice,
       taxRate: Number(product.taxRate),
       openingStock: openingState.openingStock,
       openingStockEditable: openingState.openingStockEditable,
       openingStockReason: openingState.openingStockReason,
       currentStock: totalCurrentStock,
       images: parsedImages,
-      variants: product.variants.map(v => ({
-        ...v,
-        costPrice: Number(v.costPrice),
-        priceDiff: Number(v.priceDiff),
-        stockQty: Number(v.stockQty)
-      }))
+      variants: product.variants.map(v => {
+        const vSelling = Number(product.sellingPrice) + Number(v.priceDiff);
+        const vCost = v.costPrice !== null && v.costPrice !== undefined ? Number(v.costPrice) : Number(product.costPrice);
+        const vMeta = computeCashierDiscountMeta(vSelling, vCost);
+        const { costPrice: _vRawCost, ...variantWithoutCost } = v as any;
+        return {
+          ...(isCashierViewer ? variantWithoutCost : v),
+          ...(isCashierViewer ? {} : { costPrice: vCost }),
+          priceDiff: Number(v.priceDiff),
+          maxDiscountPerPiece: vMeta.maxDiscountPerPiece,
+          hasValidCostPrice: vMeta.hasValidCostPrice,
+          stockQty: Number(v.stockQty)
+        };
+      })
     };
   }
 
   async create(companyId: string, input: ProductCreateInput, userId?: string) {
+    // Global minimum selling price protection (applies to ALL roles including Admin & Super Admin)
+    assertProductSellingPriceNotBelowCost(input.sellingPrice, input.costPrice, input.name);
+    if (input.variants && input.variants.length > 0) {
+      for (const variant of input.variants) {
+        const variantSelling = Number(input.sellingPrice) + Number(variant.priceDiff || 0);
+        const variantCost = variant.costPrice !== undefined ? variant.costPrice : input.costPrice;
+        assertProductSellingPriceNotBelowCost(
+          variantSelling,
+          variantCost,
+          `${input.name} (${variant.color || ""} / ${variant.size || ""})`
+        );
+      }
+    }
+
     return await prisma.$transaction(async tx => {
       const imagesJson = input.images ? JSON.stringify(input.images) : input.image ? JSON.stringify([input.image]) : null;
 
@@ -595,6 +707,15 @@ export class ProductService {
       });
       if (!existing) {
         throw new NotFoundError("Product not found");
+      }
+
+      // Global minimum selling price protection (applies to ALL roles including Admin & Super Admin)
+      if (input.sellingPrice !== undefined || input.costPrice !== undefined) {
+        const nextSelling =
+          input.sellingPrice !== undefined ? input.sellingPrice : Number(existing.sellingPrice);
+        const nextCost =
+          input.costPrice !== undefined ? input.costPrice : Number(existing.costPrice);
+        assertProductSellingPriceNotBelowCost(nextSelling, nextCost, input.name ?? existing.name);
       }
 
       const updateData: any = {};

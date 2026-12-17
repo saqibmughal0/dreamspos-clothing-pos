@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import ImageWithBasePath from '../../core/img/imagewithbasebath'
 import { Link, useNavigate } from 'react-router-dom'
 import { Tooltip, message } from 'antd';
@@ -9,6 +9,7 @@ import { ThermalReceiptModal } from '../../core/modals/pos-modal/ThermalReceiptM
 import { ClothingExchangeModal } from '../../core/modals/pos-modal/ClothingExchangeModal';
 import { usePosStore } from '../../core/posStore';
 import { apiClient } from '../../core/apiClient';
+import { formatPakistanTime12h } from '../../core/utils/pakistanClock';
 
 const PosHeader = () => {
     const navigate = useNavigate();
@@ -45,6 +46,8 @@ const PosHeader = () => {
     };
 
     const [isFullscreen, setIsFullscreen] = useState(false);
+    const [currentPktTime, setCurrentPktTime] = useState(() => formatPakistanTime12h(new Date()));
+    const serverOffsetMsRef = useRef(0);
     const [showRegisterModal, setShowRegisterModal] = useState(false);
     const [showReceiptModal, setShowReceiptModal] = useState(false);
     const [loadingLastReceipt, setLoadingLastReceipt] = useState(false);
@@ -141,6 +144,44 @@ const PosHeader = () => {
         };
     }, []);
 
+    // Real-time Pakistan Standard Time (Asia/Karachi) clock synced with server timestamp when available
+    useEffect(() => {
+        let active = true;
+        const updateClock = () => {
+            setCurrentPktTime(formatPakistanTime12h(new Date(Date.now() + serverOffsetMsRef.current)));
+        };
+
+        updateClock();
+
+        apiClient
+            .get("/health")
+            .then((res) => {
+                if (!active) return;
+                const serverTs = res?.data?.timestamp ? Date.parse(res.data.timestamp) : NaN;
+                if (Number.isFinite(serverTs)) {
+                    serverOffsetMsRef.current = serverTs - Date.now();
+                    updateClock();
+                }
+            })
+            .catch(() => {
+                // Non-blocking: falls back cleanly to local system clock in Asia/Karachi
+            });
+
+        const timerId = window.setInterval(updateClock, 1000);
+        const handleVisibility = () => {
+            if (document.visibilityState === "visible") {
+                updateClock();
+            }
+        };
+        document.addEventListener("visibilitychange", handleVisibility);
+
+        return () => {
+            active = false;
+            window.clearInterval(timerId);
+            document.removeEventListener("visibilitychange", handleVisibility);
+        };
+    }, []);
+
     const isCashier = currentUser?.role === "CASHIER" &&
         (currentUser?.email || "").trim().toLowerCase() !== "hmsaqibmughal@gmail.com";
 
@@ -172,13 +213,17 @@ const PosHeader = () => {
                 <ul className="nav user-menu">
                     {/* Search */}
                     <li className="nav-item time-nav">
-                        <span className="bg-teal text-white d-inline-flex align-items-center">
+                        <span
+                            className="bg-teal text-white d-inline-flex align-items-center"
+                            style={{ whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}
+                            title="Pakistan Standard Time (Asia/Karachi)"
+                        >
                             <ImageWithBasePath
                                 src="assets/img/icons/clock-icon.svg"
                                 alt="img"
                                 className="me-2"
                             />
-                            09:25:32
+                            {currentPktTime}
                         </span>
                     </li>
                     {/* /Search */}

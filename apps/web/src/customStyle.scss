@@ -1892,3 +1892,15 @@ body {
   }
 }
 
+
+/* Hide native number input spinner arrows on POS quantity & discount fields */
+.pos-no-spinner::-webkit-outer-spin-button,
+.pos-no-spinner::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.pos-no-spinner {
+  -moz-appearance: textfield;
+  appearance: textfield;
+}

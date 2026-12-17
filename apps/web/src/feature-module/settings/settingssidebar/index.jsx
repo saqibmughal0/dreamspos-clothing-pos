@@ -82,6 +82,15 @@ const SettingsSideBar = (props) => {
               <ul>
                 <li className="submenu-open">
                   <ul>
+                    <li>
+                      <Link
+                        to={route.invoicesettings}
+                        className={location.pathname === route.invoicesettings ? 'active' : ''}
+                      >
+                        <i className="ti ti-file-invoice fs-18"></i>
+                        <span className="fs-14 fw-medium ms-2">Invoice Settings</span>
+                      </Link>
+                    </li>
                     <li className="submenu">
                       <Link to="#" onClick={toggleGeneralSettings} className={location.pathname === route.securitysettings || location.pathname === route.notification ? 'active subdrop' : ''}>
                         <i className="ti ti-settings fs-18"></i>

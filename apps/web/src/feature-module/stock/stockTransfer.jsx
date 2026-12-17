@@ -7,7 +7,8 @@ import RefreshIcon from "../../core/common/tooltip-content/refresh";
 import CollapesIcon from "../../core/common/tooltip-content/collapes";
 import { Download } from "feather-icons-react/build/IconComponents";
 import { apiClient } from "../../core/apiClient";
-import { extractApiError } from "../../core/utils/businessSettings";
+import { extractApiError, fetchBusinessSettings } from "../../core/utils/businessSettings";
+import StockTransferSlipModal from "./StockTransferSlipModal";
 import {
   downloadTransferImportTemplate,
   exportStockTransfersToExcel,
@@ -19,6 +20,8 @@ import {
   isInventoryUser,
 } from "../../core/utils/rbac";
 import {
+  formatDateFilterLabel,
+  formatDateKeyDDMMYYYY,
   formatTransferLocationLabel,
   getActiveStores,
   getActiveWarehouses,
@@ -29,6 +32,7 @@ import {
   getIndependentWarehouses,
   getTransferableProducts,
   matchesLocationFilter,
+  matchesTransferDateFilter,
   resolveEndpointWarehouse,
   resolveTransferTimestamp,
   validateTransferEndpoints,
@@ -60,9 +64,57 @@ const StockTransfer = () => {
   const [notice, setNotice] = useState(null);
 
   const [searchTerm, setSearchTerm] = useState("");
+  const [datePreset, setDatePreset] = useState("ALL");
+  const [specificDate, setSpecificDate] = useState("");
+  const [customStartDate, setCustomStartDate] = useState("");
+  const [customEndDate, setCustomEndDate] = useState("");
+  const [dateMenuOpen, setDateMenuOpen] = useState(false);
+  const dateMenuRef = useRef(null);
   const [fromFilter, setFromFilter] = useState("ALL");
   const [toFilter, setToFilter] = useState("ALL");
-  const [dateFilter, setDateFilter] = useState("ALL");
+  const [sortBy, setSortBy] = useState("NEWEST");
+
+  useEffect(() => {
+    if (!dateMenuOpen) return undefined;
+    const handleOutsideClick = (event) => {
+      if (dateMenuRef.current && !dateMenuRef.current.contains(event.target)) {
+        setDateMenuOpen(false);
+      }
+    };
+    const handleEscape = (event) => {
+      if (event.key === "Escape") {
+        setDateMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handleOutsideClick);
+    document.addEventListener("keydown", handleEscape);
+    return () => {
+      document.removeEventListener("mousedown", handleOutsideClick);
+      document.removeEventListener("keydown", handleEscape);
+    };
+  }, [dateMenuOpen]);
+
+  const dateFilterConfig = {
+    preset: datePreset,
+    specificDate,
+    startDate: customStartDate,
+    endDate: customEndDate,
+  };
+
+  const isDateFilterActive =
+    datePreset !== "ALL" &&
+    (datePreset !== "SPECIFIC_DATE" || Boolean(specificDate)) &&
+    (datePreset !== "CUSTOM_RANGE" || Boolean(customStartDate || customEndDate));
+
+  const dateFilterLabel = formatDateFilterLabel(dateFilterConfig);
+
+  const handleClearDateFilter = () => {
+    setDatePreset("ALL");
+    setSpecificDate("");
+    setCustomStartDate("");
+    setCustomEndDate("");
+    setDateMenuOpen(false);
+  };
 
   // Add New Transfer Modal (4 transfer combinations: WH↔WH, WH↔Store, Store↔WH, Store↔Store)
   const [addModalOpen, setAddModalOpen] = useState(false);
@@ -97,8 +149,25 @@ const StockTransfer = () => {
   const [importing, setImporting] = useState(false);
   const [importSummary, setImportSummary] = useState(null);
 
-  // View Details Modal
+  // Stock Transfer Slip Preview Modal
   const [viewTarget, setViewTarget] = useState(null);
+  const [businessSettings, setBusinessSettings] = useState(null);
+
+  useEffect(() => {
+    let active = true;
+    fetchBusinessSettings()
+      .then((settings) => {
+        if (active && settings) {
+          setBusinessSettings(settings);
+        }
+      })
+      .catch(() => {
+        // Non-blocking: slip falls back to official M. Bilal Collections defaults
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Safe Reverse / Cancel Modal
   const [reverseTarget, setReverseTarget] = useState(null);
@@ -264,7 +333,6 @@ const StockTransfer = () => {
   };
 
   const filteredData = (() => {
-    const now = Date.now();
     const list = dataSource.filter((item) => {
       const q = searchTerm.trim().toLowerCase();
       if (q) {
@@ -285,18 +353,13 @@ const StockTransfer = () => {
         if (!matches) return false;
       }
 
+      if (!matchesTransferDateFilter(item, dateFilterConfig)) return false;
       if (!matchesLocationFilter(item, fromFilter, "from")) return false;
       if (!matchesLocationFilter(item, toFilter, "to")) return false;
-
-      if (dateFilter === "LAST_7_DAYS") {
-        if (now - (item.sortMs || new Date(item.createdAt || 0).getTime()) > 7 * 24 * 60 * 60 * 1000) return false;
-      } else if (dateFilter === "LAST_30_DAYS") {
-        if (now - (item.sortMs || new Date(item.createdAt || 0).getTime()) > 30 * 24 * 60 * 60 * 1000) return false;
-      }
       return true;
     });
 
-    if (dateFilter === "OLDEST") {
+    if (sortBy === "OLDEST") {
       return [...list].sort(
         (a, b) => (a.sortMs || 0) - (b.sortMs || 0)
       );
@@ -320,7 +383,7 @@ const StockTransfer = () => {
         search: searchTerm.trim(),
         fromWarehouse: resolveFilterLabel(fromFilter),
         toWarehouse: resolveFilterLabel(toFilter),
-        range: dateFilter,
+        range: isDateFilterActive ? dateFilterLabel : "All Dates",
       });
       showNotice("success", `Exported ${filteredData.length} stock transfer(s) to PDF.`);
     } catch (err) {
@@ -433,6 +496,10 @@ const StockTransfer = () => {
     }
 
     const internalVariantId = activeProduct.variants?.[0]?.id || null;
+    const sellingPrice =
+      activeProduct.sellingPrice !== undefined && activeProduct.sellingPrice !== null
+        ? Number(activeProduct.sellingPrice)
+        : null;
     setTransferLines((prev) => [
       ...prev,
       {
@@ -444,6 +511,7 @@ const StockTransfer = () => {
         variantId: internalVariantId,
         quantity: qty,
         unitCost: Number(activeProduct.costPrice || 0),
+        unitPrice: sellingPrice,
         availableInSource: activeSourceStock,
       },
     ]);
@@ -491,6 +559,10 @@ const StockTransfer = () => {
         );
         return;
       }
+      const prodSellingPrice =
+        prod.sellingPrice !== undefined && prod.sellingPrice !== null
+          ? Number(prod.sellingPrice)
+          : null;
       newLines.push({
         key: prod.id,
         productId: prod.id,
@@ -500,6 +572,7 @@ const StockTransfer = () => {
         variantId: prod.variants?.[0]?.id || null,
         quantity: qty,
         unitCost: Number(prod.costPrice || 0),
+        unitPrice: prodSellingPrice,
         availableInSource: avail,
       });
     }
@@ -547,6 +620,9 @@ const StockTransfer = () => {
           ...(l.variantId ? { variantId: l.variantId } : {}),
           quantity: l.quantity,
           unitCost: l.unitCost,
+          ...(l.unitPrice !== undefined && l.unitPrice !== null
+            ? { unitPrice: l.unitPrice }
+            : {}),
         })),
       };
 
@@ -719,7 +795,7 @@ const StockTransfer = () => {
       sorter: (a, b) => a.noOfProducts - b.noOfProducts,
     },
     {
-      title: "Quantity Transferred",
+      title: "Quantity",
       dataIndex: "totalQuantity",
       sorter: (a, b) => a.totalQuantity - b.totalQuantity,
       render: (qty) => <span className="fw-semibold">{qty} Pcs</span>,
@@ -787,11 +863,12 @@ const StockTransfer = () => {
             <div className="edit-delete-action d-flex align-items-center gap-1">
               <button
                 type="button"
-                className="btn btn-link p-2 text-primary border-0 bg-transparent"
-                title="View Transfer Details"
+                className="stock-transfer-print-btn"
+                title="Print Transfer Slip"
+                aria-label="Print Transfer Slip"
                 onClick={() => setViewTarget(record)}
               >
-                <i className="ti ti-file-text fs-16" />
+                <i className="ti ti-printer" aria-hidden="true" />
               </button>
               {isDraft && (
                 <button
@@ -802,16 +879,6 @@ const StockTransfer = () => {
                   onClick={() => handleDispatchDraft(record)}
                 >
                   {dispatchingId === record.id ? "..." : "Dispatch"}
-                </button>
-              )}
-              {isReceivable && (
-                <button
-                  type="button"
-                  className="btn btn-sm btn-outline-success py-0 px-2"
-                  title="Receive In-Transit Stock"
-                  onClick={() => navigate(`/stock-receiving?transferId=${record.id}`)}
-                >
-                  Receive
                 </button>
               )}
               <button
@@ -848,6 +915,169 @@ const StockTransfer = () => {
 
   return (
     <>
+      <style>{`
+        .stock-transfer-print-btn {
+          width: 32px;
+          height: 32px;
+          padding: 0;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          background-color: #FFFFFF !important;
+          color: #101E40 !important;
+          border: 1px solid #E2E2E2 !important;
+          border-radius: 8px !important;
+          cursor: pointer;
+          line-height: 1;
+          transition: background-color 0.15s ease, border-color 0.15s ease;
+        }
+        .stock-transfer-print-btn i {
+          font-size: 16px;
+          line-height: 1;
+          color: #101E40 !important;
+        }
+        .stock-transfer-print-btn:hover,
+        .stock-transfer-print-btn:focus-visible {
+          background-color: #F3F4F6 !important;
+          border-color: #D4D4D8 !important;
+          color: #101E40 !important;
+          outline: none;
+        }
+        .stock-transfer-print-btn:hover i,
+        .stock-transfer-print-btn:focus-visible i {
+          color: #101E40 !important;
+        }
+        .stock-transfer-modal-close-btn {
+          width: 28px;
+          height: 28px;
+          padding: 0;
+          border: none;
+          border-radius: 50%;
+          background-color: #DC2626;
+          color: #FFFFFF;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          line-height: 1;
+          cursor: pointer;
+          flex-shrink: 0;
+          transition: background-color 0.15s ease;
+        }
+        .stock-transfer-modal-close-btn:hover:not(:disabled) {
+          background-color: #B91C1C;
+        }
+        .stock-transfer-modal-close-btn:disabled {
+          opacity: 0.6;
+          cursor: not-allowed;
+        }
+        .stock-transfer-filter-bar {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          flex-wrap: wrap;
+          gap: 10px;
+        }
+        .stock-transfer-filter-controls {
+          display: flex;
+          align-items: center;
+          flex-wrap: wrap;
+          gap: 10px;
+          flex: 1 1 auto;
+        }
+        .stock-transfer-search-wrap {
+          position: relative;
+          flex: 1 1 230px;
+          min-width: 210px;
+          max-width: 300px;
+        }
+        .stock-transfer-search-icon {
+          position: absolute;
+          left: 11px;
+          top: 50%;
+          transform: translateY(-50%);
+          color: #101E40;
+          font-size: 15px;
+          line-height: 1;
+          pointer-events: none;
+          z-index: 2;
+        }
+        .stock-transfer-search-input {
+          height: 36px;
+          padding-left: 34px !important;
+          padding-right: 28px !important;
+          border-color: #E2E2E2;
+          border-radius: 6px;
+        }
+        .stock-transfer-filter-select {
+          height: 36px;
+          border-color: #E2E2E2;
+          border-radius: 6px;
+          min-width: 160px;
+          width: auto;
+        }
+        .stock-transfer-date-wrap {
+          position: relative;
+          min-width: 185px;
+        }
+        .stock-transfer-date-trigger {
+          height: 36px;
+          min-width: 185px;
+          padding: 0 10px;
+          background-color: #FFFFFF;
+          border: 1px solid #E2E2E2;
+          border-radius: 6px;
+          display: inline-flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 8px;
+          font-size: 13px;
+          color: #090d1a;
+          cursor: pointer;
+          white-space: nowrap;
+        }
+        .stock-transfer-date-trigger:hover {
+          background-color: #F8FAFC;
+          border-color: #CBD5E1;
+        }
+        .stock-transfer-date-trigger.active {
+          border-color: #101E40;
+          background-color: #F8FAFC;
+        }
+        .stock-transfer-date-popover {
+          position: absolute;
+          top: calc(100% + 6px);
+          left: 0;
+          z-index: 1050;
+          width: 290px;
+          background-color: #FFFFFF;
+          border: 1px solid #E2E2E2;
+          border-radius: 8px;
+          box-shadow: 0 10px 25px rgba(16, 30, 64, 0.12);
+          padding: 10px;
+        }
+        .stock-transfer-date-option {
+          width: 100%;
+          text-align: left;
+          padding: 6px 10px;
+          border: none;
+          border-radius: 6px;
+          background: transparent;
+          font-size: 13px;
+          color: #1e293b;
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          cursor: pointer;
+        }
+        .stock-transfer-date-option:hover {
+          background-color: #F1F5F9;
+        }
+        .stock-transfer-date-option.selected {
+          background-color: #EEF2FF;
+          color: #101E40;
+          font-weight: 600;
+        }
+      `}</style>
       <div className="page-wrapper">
         <div className="content">
           <div className="page-header">
@@ -902,12 +1132,14 @@ const StockTransfer = () => {
           )}
 
           <div className="card table-list-card manage-stock">
-            <div className="card-header d-flex align-items-center justify-content-between flex-wrap row-gap-3">
-              <div className="search-set">
-                <div className="search-input position-relative">
+            <div className="card-header stock-transfer-filter-bar">
+              <div className="stock-transfer-filter-controls">
+                {/* 1. Search Bar with Dark Navy Blue Magnifying Glass Icon */}
+                <div className="stock-transfer-search-wrap">
+                  <i className="ti ti-search stock-transfer-search-icon" aria-hidden="true" />
                   <input
                     type="text"
-                    className="form-control form-control-sm pe-4"
+                    className="form-control form-control-sm stock-transfer-search-input"
                     placeholder="Search ref #, location, article code, SKU..."
                     value={searchTerm}
                     onChange={(e) => setSearchTerm(e.target.value)}
@@ -918,23 +1150,207 @@ const StockTransfer = () => {
                       type="button"
                       className="btn btn-link btn-sm p-0 position-absolute end-0 top-50 translate-middle-y me-2 text-muted"
                       title="Clear search"
+                      aria-label="Clear search"
                       onClick={() => setSearchTerm("")}
                     >
                       <i className="ti ti-x" />
                     </button>
                   )}
                 </div>
-              </div>
-              <div className="d-flex table-dropdown my-xl-auto right-content align-items-center flex-wrap gap-2">
-                {refreshing && (
-                  <span className="text-muted small me-1">
-                    <span className="spinner-border spinner-border-sm me-1 text-primary" />
-                    Refreshing...
-                  </span>
-                )}
+
+                {/* 2. Date Filter (Asia/Karachi, DD/MM/YYYY) */}
+                <div className="stock-transfer-date-wrap" ref={dateMenuRef}>
+                  <button
+                    type="button"
+                    className={`stock-transfer-date-trigger ${isDateFilterActive ? "active" : ""}`}
+                    aria-label="Select Date"
+                    aria-expanded={dateMenuOpen}
+                    onClick={() => setDateMenuOpen((prev) => !prev)}
+                  >
+                    <span className="d-inline-flex align-items-center gap-2 text-truncate">
+                      <i
+                        className="ti ti-calendar"
+                        aria-hidden="true"
+                        style={{ color: "#101E40", fontSize: "15px", lineHeight: 1 }}
+                      />
+                      <span className={isDateFilterActive ? "fw-medium text-dark" : "text-muted"}>
+                        {dateFilterLabel}
+                      </span>
+                    </span>
+                    <span className="d-inline-flex align-items-center gap-1">
+                      {isDateFilterActive && (
+                        <span
+                          role="button"
+                          tabIndex={0}
+                          title="Clear date filter"
+                          aria-label="Clear date filter"
+                          className="text-muted px-1"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleClearDateFilter();
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              handleClearDateFilter();
+                            }
+                          }}
+                        >
+                          <i className="ti ti-x" style={{ fontSize: "13px" }} />
+                        </span>
+                      )}
+                      <i
+                        className={`ti ti-chevron-${dateMenuOpen ? "up" : "down"} text-muted`}
+                        style={{ fontSize: "13px" }}
+                      />
+                    </span>
+                  </button>
+
+                  {dateMenuOpen && (
+                    <div className="stock-transfer-date-popover" role="dialog" aria-label="Date filter options">
+                      <div className="d-flex flex-column gap-1">
+                        {[
+                          { value: "ALL", label: "All Dates" },
+                          { value: "TODAY", label: "Today" },
+                          { value: "YESTERDAY", label: "Yesterday" },
+                          { value: "LAST_7_DAYS", label: "Last 7 Days" },
+                          { value: "THIS_MONTH", label: "This Month" },
+                          { value: "SPECIFIC_DATE", label: "Select Specific Date" },
+                          { value: "CUSTOM_RANGE", label: "Custom Date Range" },
+                        ].map((opt) => (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            className={`stock-transfer-date-option ${
+                              datePreset === opt.value ? "selected" : ""
+                            }`}
+                            onClick={() => {
+                              setDatePreset(opt.value);
+                              if (
+                                opt.value !== "SPECIFIC_DATE" &&
+                                opt.value !== "CUSTOM_RANGE"
+                              ) {
+                                setDateMenuOpen(false);
+                              }
+                            }}
+                          >
+                            <span>{opt.label}</span>
+                            {datePreset === opt.value && (
+                              <i className="ti ti-check" style={{ fontSize: "14px" }} />
+                            )}
+                          </button>
+                        ))}
+                      </div>
+
+                      {datePreset === "SPECIFIC_DATE" && (
+                        <div className="mt-2 pt-2 border-top">
+                          <label className="form-label small fw-semibold mb-1">
+                            Specific Date (DD/MM/YYYY)
+                          </label>
+                          <input
+                            type="date"
+                            className="form-control form-control-sm"
+                            aria-label="Specific Transfer Date"
+                            value={specificDate}
+                            onChange={(e) => setSpecificDate(e.target.value)}
+                          />
+                          {specificDate && (
+                            <div className="small text-muted mt-1">
+                              Selected: <strong>{formatDateKeyDDMMYYYY(specificDate)}</strong>
+                            </div>
+                          )}
+                          <div className="d-flex justify-content-end gap-2 mt-2">
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-outline-secondary py-0 px-2"
+                              onClick={handleClearDateFilter}
+                            >
+                              Clear
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-primary py-0 px-2"
+                              onClick={() => setDateMenuOpen(false)}
+                            >
+                              Done
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {datePreset === "CUSTOM_RANGE" && (
+                        <div className="mt-2 pt-2 border-top">
+                          <div className="row g-2">
+                            <div className="col-6">
+                              <label className="form-label small fw-semibold mb-1">From Date</label>
+                              <input
+                                type="date"
+                                className="form-control form-control-sm"
+                                aria-label="Custom Range From Date"
+                                value={customStartDate}
+                                onChange={(e) => setCustomStartDate(e.target.value)}
+                              />
+                            </div>
+                            <div className="col-6">
+                              <label className="form-label small fw-semibold mb-1">To Date</label>
+                              <input
+                                type="date"
+                                className="form-control form-control-sm"
+                                aria-label="Custom Range To Date"
+                                value={customEndDate}
+                                onChange={(e) => setCustomEndDate(e.target.value)}
+                              />
+                            </div>
+                          </div>
+                          {(customStartDate || customEndDate) && (
+                            <div className="small text-muted mt-1">
+                              Range:{" "}
+                              <strong>
+                                {formatDateKeyDDMMYYYY(customStartDate) || "Any"} —{" "}
+                                {formatDateKeyDDMMYYYY(customEndDate) || "Any"}
+                              </strong>
+                            </div>
+                          )}
+                          <div className="d-flex justify-content-end gap-2 mt-2">
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-outline-secondary py-0 px-2"
+                              onClick={handleClearDateFilter}
+                            >
+                              Clear
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-primary py-0 px-2"
+                              onClick={() => setDateMenuOpen(false)}
+                            >
+                              Done
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {isDateFilterActive &&
+                        datePreset !== "SPECIFIC_DATE" &&
+                        datePreset !== "CUSTOM_RANGE" && (
+                          <div className="mt-2 pt-2 border-top d-flex justify-content-end">
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-link text-danger p-0 text-decoration-none"
+                              onClick={handleClearDateFilter}
+                            >
+                              Clear Date Filter
+                            </button>
+                          </div>
+                        )}
+                    </div>
+                  )}
+                </div>
+
+                {/* 3. From Location */}
                 <select
-                  className="form-select form-select-sm"
-                  style={{ width: "auto", minWidth: 165 }}
+                  className="form-select form-select-sm stock-transfer-filter-select"
                   value={fromFilter}
                   onChange={(e) => setFromFilter(e.target.value)}
                   aria-label="Filter by From Location"
@@ -959,9 +1375,10 @@ const StockTransfer = () => {
                     </optgroup>
                   )}
                 </select>
+
+                {/* 4. To Location */}
                 <select
-                  className="form-select form-select-sm"
-                  style={{ width: "auto", minWidth: 165 }}
+                  className="form-select form-select-sm stock-transfer-filter-select"
                   value={toFilter}
                   onChange={(e) => setToFilter(e.target.value)}
                   aria-label="Filter by To Location"
@@ -986,18 +1403,25 @@ const StockTransfer = () => {
                     </optgroup>
                   )}
                 </select>
+
+                {/* 5. Sort By */}
                 <select
-                  className="form-select form-select-sm"
-                  style={{ width: "auto", minWidth: 150 }}
-                  value={dateFilter}
-                  onChange={(e) => setDateFilter(e.target.value)}
-                  aria-label="Sort or filter by date"
+                  className="form-select form-select-sm stock-transfer-filter-select"
+                  style={{ minWidth: 155 }}
+                  value={sortBy}
+                  onChange={(e) => setSortBy(e.target.value)}
+                  aria-label="Sort stock transfers"
                 >
-                  <option value="ALL">Sort By: Recently Added</option>
-                  <option value="LAST_7_DAYS">Last 7 Days</option>
-                  <option value="LAST_30_DAYS">Last 30 Days</option>
-                  <option value="OLDEST">Oldest First</option>
+                  <option value="NEWEST">Sort By: Recently Added</option>
+                  <option value="OLDEST">Sort By: Oldest First</option>
                 </select>
+
+                {refreshing && (
+                  <span className="text-muted small ms-1">
+                    <span className="spinner-border spinner-border-sm me-1 text-primary" />
+                    Refreshing...
+                  </span>
+                )}
               </div>
             </div>
             <div className="card-body">
@@ -1024,7 +1448,7 @@ const StockTransfer = () => {
                 )}
                 {!loading && !error && (
                   <Table
-                    props={`${fromFilter}|${toFilter}|${dateFilter}|${searchTerm.trim()}`}
+                    props={`${fromFilter}|${toFilter}|${datePreset}|${specificDate}|${customStartDate}|${customEndDate}|${sortBy}|${searchTerm.trim()}`}
                     columns={columns}
                     dataSource={filteredData}
                     hideSearch
@@ -1054,12 +1478,12 @@ const StockTransfer = () => {
                 </div>
                 <button
                   type="button"
-                  className="close bg-danger text-white fs-16 btn-close"
+                  className="stock-transfer-modal-close-btn"
                   aria-label="Close"
                   disabled={addSubmitting}
                   onClick={handleCloseAddModal}
                 >
-                  <span aria-hidden="true">×</span>
+                  <i className="ti ti-x" aria-hidden="true" style={{ fontSize: "15px", lineHeight: 1 }} />
                 </button>
               </div>
               <form onSubmit={handleCreateTransfer}>
@@ -1527,14 +1951,18 @@ const StockTransfer = () => {
                     )}
                   </div>
 
-                  {/* Transfer Lines Table — Product | Article Code | Qty | Action */}
+                  {/* Transfer Lines Table — Article Code | Qty | Price (Rs) | Action */}
                   <div className="table-responsive mb-3">
-                    <table className="table table-sm table-bordered mb-0">
+                    <table className="table table-sm table-bordered mb-0 align-middle">
                       <thead>
                         <tr>
-                          <th>Product</th>
                           <th>Article Code</th>
-                          <th className="text-end">Qty</th>
+                          <th className="text-end" style={{ width: 100 }}>
+                            Qty
+                          </th>
+                          <th className="text-end" style={{ width: 140 }}>
+                            Price (Rs)
+                          </th>
                           <th className="text-center" style={{ width: 70 }}>
                             Action
                           </th>
@@ -1551,12 +1979,17 @@ const StockTransfer = () => {
                         ) : (
                           transferLines.map((l) => (
                             <tr key={l.key}>
-                              <td>
-                                {l.productName}{" "}
-                                <span className="text-muted small">({l.productSku})</span>
-                              </td>
-                              <td>{l.articleCode}</td>
+                              <td className="fw-semibold">{l.articleCode || "—"}</td>
                               <td className="text-end fw-semibold">{l.quantity}</td>
+                              <td className="text-end">
+                                {l.unitPrice !== undefined &&
+                                l.unitPrice !== null &&
+                                Number.isFinite(Number(l.unitPrice))
+                                  ? Number(l.unitPrice).toLocaleString("en-US", {
+                                      maximumFractionDigits: 2,
+                                    })
+                                  : "—"}
+                              </td>
                               <td className="text-center">
                                 <button
                                   type="button"
@@ -1769,91 +2202,14 @@ const StockTransfer = () => {
         </div>
       )}
 
-      {/* View Transfer Details Modal */}
+      {/* Printable Stock Transfer Slip Modal */}
       {viewTarget && (
-        <div
-          className="modal fade show d-block"
-          tabIndex={-1}
-          role="dialog"
-          aria-modal="true"
-          style={{ backgroundColor: "rgba(9, 13, 26, 0.55)", zIndex: 1060 }}
-        >
-          <div className="modal-dialog modal-dialog-centered modal-lg">
-            <div className="modal-content">
-              <div className="modal-header">
-                <div className="page-title">
-                  <h4 className="mb-0">Transfer Details — {viewTarget.refNumber}</h4>
-                </div>
-                <button
-                  type="button"
-                  className="close bg-danger text-white fs-16 btn-close"
-                  aria-label="Close"
-                  onClick={() => setViewTarget(null)}
-                >
-                  <span aria-hidden="true">×</span>
-                </button>
-              </div>
-              <div className="modal-body">
-                <div className="row g-2 mb-3 small">
-                  <div className="col-md-4">
-                    <strong>From:</strong> {viewTarget.fromLocationLabel}
-                  </div>
-                  <div className="col-md-4">
-                    <strong>To:</strong> {viewTarget.toLocationLabel}
-                  </div>
-                  <div className="col-md-4">
-                    <strong>Date &amp; Time:</strong> {viewTarget.dateTimeDisplay}
-                  </div>
-                  <div className="col-md-4">
-                    <strong>Status:</strong> {String(viewTarget.status || "").replace(/_/g, " ")}
-                  </div>
-                  <div className="col-md-4">
-                    <strong>Created By:</strong> {viewTarget.createdByName}
-                  </div>
-                  <div className="col-md-4">
-                    <strong>Total Qty:</strong> {viewTarget.totalQuantity} Pcs
-                  </div>
-                </div>
-                {viewTarget.notes && (
-                  <div className="alert alert-light border small mb-3">
-                    <strong>Notes:</strong> {viewTarget.notes}
-                  </div>
-                )}
-                <div className="table-responsive">
-                  <table className="table table-sm table-bordered mb-0">
-                    <thead>
-                      <tr>
-                        <th>Product</th>
-                        <th>Article Code</th>
-                        <th>SKU</th>
-                        <th className="text-end">Qty</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {(viewTarget.items || []).map((item, idx) => (
-                        <tr key={item.id || idx}>
-                          <td>{item.productName}</td>
-                          <td>{item.productArticleCode || "—"}</td>
-                          <td>{item.productSku || "—"}</td>
-                          <td className="text-end fw-semibold">{item.quantity}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-              <div className="modal-footer">
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={() => setViewTarget(null)}
-                >
-                  Close
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
+        <StockTransferSlipModal
+          transfer={viewTarget}
+          products={products}
+          businessSettings={businessSettings}
+          onClose={() => setViewTarget(null)}
+        />
       )}
 
       {/* Safe Cancel / Reverse Transfer Modal */}

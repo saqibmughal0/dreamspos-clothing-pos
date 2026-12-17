@@ -2,24 +2,82 @@ import bcrypt from "bcrypt";
 import { prisma } from "../src";
 
 async function main() {
-  console.log("Seeding DreamsPOS Clothing Retail database...");
+  const isProduction = String(process.env.NODE_ENV || "").toLowerCase() === "production";
+  const allowDemoSeed = !isProduction && String(process.env.SEED_DEMO_DATA || "").toLowerCase() === "true";
 
-  // 1. Create or ensure Company (Single-Brand Clothing Retail)
-  let company = await prisma.company.findUnique({ where: { code: "DREAMS-01" } });
+  console.log("Initializing DreamsPOS system records...");
+
+  // 1. Mandatory System Initialization: Company, SUPER_ADMIN role, and default system settings
+  let company = await prisma.company.findFirst();
   if (!company) {
     company = await prisma.company.create({
       data: {
-        name: "Dreams Apparel Retail",
-        code: "DREAMS-01",
-        email: "store@dreamsapparel.com",
-        phone: "+1 800 555 0199",
-        currency: "USD"
+        name: "M. Bilal Collections",
+        code: "MBILAL-01",
+        email: "info@bilalofficial.com",
+        phone: "",
+        currency: "PKR"
       }
     });
     console.log("Created Company:", company.name);
   }
 
-  // 2. Create Store
+  await prisma.role.upsert({
+    where: { name: "SUPER_ADMIN" },
+    update: { description: "Super Administrator / Owner" },
+    create: { name: "SUPER_ADMIN", description: "Super Administrator / Owner", isSystem: true }
+  });
+
+  const mandatorySettings = [
+    {
+      group: "BUSINESS",
+      key: "printer",
+      value: JSON.stringify({
+        paperSize: "80mm",
+        autoCut: true,
+        openCashDrawer: true
+      })
+    },
+    {
+      group: "BUSINESS",
+      key: "policies",
+      value: JSON.stringify({
+        returnWindowDays: 14,
+        exchangeWindowDays: 30,
+        terms: "Garments eligible for return/exchange within 14 days of purchase with original receipt and hangtags intact."
+      })
+    }
+  ];
+
+  for (const s of mandatorySettings) {
+    await prisma.setting.upsert({
+      where: {
+        companyId_group_key: {
+          companyId: company.id,
+          group: s.group,
+          key: s.key
+        }
+      },
+      update: {},
+      create: {
+        companyId: company.id,
+        group: s.group,
+        key: s.key,
+        value: s.value
+      }
+    });
+  }
+
+  if (!allowDemoSeed) {
+    console.log(
+      "Mandatory system initialization complete. Demo seeding skipped (set SEED_DEMO_DATA=true in a non-production environment to seed demo data)."
+    );
+    return;
+  }
+
+  console.log("SEED_DEMO_DATA=true (non-production): Seeding demo records...");
+
+  // 2. Create Store (Demo Only)
   let store = await prisma.store.findFirst({ where: { companyId: company.id } });
   if (!store) {
     store = await prisma.store.create({

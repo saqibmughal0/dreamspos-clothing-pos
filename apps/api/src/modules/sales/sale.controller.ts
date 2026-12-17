@@ -12,7 +12,7 @@ export class SaleController {
   async list(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const companyId = req.user!.companyId;
-      const { channel, customerId, storeId, status, paymentStatus, search, limit } = req.query;
+      const { channel, customerId, storeId, status, paymentStatus, search, date, limit } = req.query;
       const effectiveStoreId = resolveAuthorizedStoreScope(
         req.user!.role,
         req.user!.storeId,
@@ -37,6 +37,16 @@ export class SaleController {
       if (paymentStatus && String(paymentStatus).trim()) {
         where.paymentStatus = String(paymentStatus).trim().toUpperCase();
       }
+      if (date && String(date).trim()) {
+        const dStr = String(date).trim();
+        if (/^\d{4}-\d{2}-\d{2}$/.test(dStr)) {
+          const dayStart = new Date(`${dStr}T00:00:00+05:00`);
+          const dayEnd = new Date(`${dStr}T23:59:59.999+05:00`);
+          if (!Number.isNaN(dayStart.getTime()) && !Number.isNaN(dayEnd.getTime())) {
+            where.createdAt = { gte: dayStart, lte: dayEnd };
+          }
+        }
+      }
       if (search && String(search).trim()) {
         const q = String(search).trim();
         where.OR = [
@@ -55,7 +65,7 @@ export class SaleController {
         take,
         orderBy: { createdAt: "desc" },
         include: {
-          store: { select: { id: true, name: true, code: true } },
+          store: { select: { id: true, name: true, code: true, address: true, phone: true, whatsapp: true } },
           customer: true,
           cashier: {
             select: { id: true, name: true, email: true, avatar: true }
@@ -111,7 +121,7 @@ export class SaleController {
 
       if (requestedChannel === "POS") {
         // Reuse authoritative POS checkout (enforces open cash register session)
-        const result = await posService.checkout(companyId, cashierId, parsed);
+        const result = await posService.checkout(companyId, cashierId, parsed, req.user!.role);
         res.status(201).json({ success: true, data: result });
         return;
       }
@@ -178,7 +188,15 @@ export class SaleController {
             select: { id: true, name: true, email: true, avatar: true }
           },
           store: {
-            select: { id: true, name: true }
+            select: {
+              id: true,
+              name: true,
+              code: true,
+              address: true,
+              phone: true,
+              whatsapp: true,
+              invoiceSetting: true,
+            }
           },
           registerSession: {
             select: { id: true, status: true }
@@ -424,7 +442,13 @@ export class SaleController {
           ) || "";
       const cashierId = req.user!.id;
 
-      const result = await saleService.processReturn(companyId, storeId, req.body, cashierId);
+      const result = await saleService.processReturn(
+        companyId,
+        storeId,
+        req.body,
+        cashierId,
+        req.user!.role
+      );
       res.status(201).json({ success: true, data: result });
     } catch (err) {
       next(err);

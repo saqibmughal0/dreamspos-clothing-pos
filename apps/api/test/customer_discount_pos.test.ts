@@ -161,7 +161,7 @@ describe("Customer-Based Automatic Discount System (API & POS Checkout)", () => 
         findFirst: vi.fn().mockResolvedValue({ id: "wh-1" }),
       },
       product: {
-        findFirst: vi.fn().mockResolvedValue({ id: "prod-1", name: "Lawn Suit" }),
+        findFirst: vi.fn().mockResolvedValue({ id: "prod-1", name: "Lawn Suit", sellingPrice: 10000, costPrice: 5000 }),
       },
       stockBalance: {
         updateMany: vi.fn().mockResolvedValue({ count: 1 }),

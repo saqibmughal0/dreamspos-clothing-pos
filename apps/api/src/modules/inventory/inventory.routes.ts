@@ -70,7 +70,11 @@ inventoryRouter.post("/transfers/draft", requireRoles(adjustmentWriteRoles), sto
 inventoryRouter.post("/transfers/dispatch-new", requireRoles(adjustmentWriteRoles), stockLifecycleController.createAndDispatchTransfer);
 inventoryRouter.post("/transfers/:id/dispatch", requireRoles(adjustmentWriteRoles), stockLifecycleController.dispatchTransfer);
 inventoryRouter.post("/transfers/:id/receive", requireRoles(adjustmentWriteRoles), stockLifecycleController.receiveTransfer);
-inventoryRouter.post("/transfers/:id/resolve-discrepancy", requireRoles(adjustmentReverseRoles), stockLifecycleController.resolveDiscrepancy);
+inventoryRouter.post(
+  "/transfers/:id/resolve-discrepancy",
+  requireRoles([...adjustmentReverseRoles, UserRole.CASHIER]),
+  stockLifecycleController.resolveDiscrepancy
+);
 inventoryRouter.get("/receiving", stockLifecycleController.listReceiving);
 
 // Physical Stock Count / Audit
@@ -84,6 +88,24 @@ inventoryRouter.post("/counts/:id/reject", requireRoles(adjustmentReverseRoles),
 inventoryRouter.get("/damaged", stockLifecycleController.listDamaged);
 inventoryRouter.post("/damaged", requireRoles(adjustmentWriteRoles), stockLifecycleController.reportDamaged);
 inventoryRouter.post("/damaged/:id/resolve", requireRoles(adjustmentReverseRoles), stockLifecycleController.resolveDamaged);
+
+// Dedicated Missing Stock Management
+inventoryRouter.get(
+  "/missing-stock",
+  requireRoles([
+    UserRole.SUPER_ADMIN,
+    UserRole.ADMIN,
+    UserRole.STORE_MANAGER,
+    UserRole.CASHIER,
+    UserRole.INVENTORY,
+  ]),
+  stockLifecycleController.listMissingStock
+);
+inventoryRouter.post(
+  "/missing-stock/:id/resolve",
+  requireRoles([UserRole.SUPER_ADMIN, UserRole.ADMIN, UserRole.STORE_MANAGER, UserRole.CASHIER]),
+  stockLifecycleController.resolveMissingStock
+);
 
 // Notification Settings (Admin / Super Admin only)
 inventoryRouter.get("/notification-settings", requireRoles([UserRole.SUPER_ADMIN, UserRole.ADMIN]), stockLifecycleController.getNotificationSettings);

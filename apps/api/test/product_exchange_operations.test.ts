@@ -69,6 +69,7 @@ describe("Product-to-Product Clothing Exchange (Variant-Free, PKR, Credit & Inve
       name: "Embroidered Lawn Suit",
       articleCode: "ART-2026-09",
       sku: "LWN-009",
+      costPrice: 1000,
       sellingPrice: 5000,
       taxRate: 0,
       isActive: true,
@@ -105,12 +106,22 @@ describe("Product-to-Product Clothing Exchange (Variant-Free, PKR, Credit & Inve
     const auditCreateSpy = vi.fn().mockResolvedValue({});
     const customerUpdateSpy = vi.fn().mockResolvedValue({});
 
+    const cashSessionUpdateSpy = vi.fn().mockResolvedValue({ id: "sess-1" });
+    const accountUpdateManySpy = vi.fn().mockResolvedValue({ count: 1 });
     const tx: any = {
       cashRegisterSession: {
         findFirst: vi.fn().mockResolvedValue({
           id: "sess-1",
+          openingFloat: 50000,
+          cashIn: 0,
+          cashOut: 0,
           register: { id: "reg-1", storeId },
+          ...(options.sessionOverrides || {}),
         }),
+        update: cashSessionUpdateSpy,
+      },
+      account: {
+        updateMany: accountUpdateManySpy,
       },
       auditLog: {
         findFirst: vi.fn().mockResolvedValue(options.existingIdempotentAudit || null),
@@ -119,6 +130,7 @@ describe("Product-to-Product Clothing Exchange (Variant-Free, PKR, Credit & Inve
       $queryRaw: vi.fn().mockResolvedValue([]),
       sale: {
         findFirst: vi.fn().mockResolvedValue(origSale),
+        findMany: vi.fn().mockResolvedValue([]),
         update: saleUpdateSpy,
         create: saleCreateSpy,
         count: vi.fn().mockResolvedValue(0),
@@ -166,6 +178,8 @@ describe("Product-to-Product Clothing Exchange (Variant-Free, PKR, Credit & Inve
       ledgerCreateSpy,
       auditCreateSpy,
       customerUpdateSpy,
+      cashSessionUpdateSpy,
+      accountUpdateManySpy,
     };
   }
 
@@ -301,20 +315,139 @@ describe("Product-to-Product Clothing Exchange (Variant-Free, PKR, Credit & Inve
     ).rejects.toThrow(/Insufficient payment for Walk-in Customer/i);
   });
 
-  it("5. Scenario E — Lower-Value Exchange is safely blocked pending client refund/advance policy approval", async () => {
-    buildExchangeTx({
-      repProduct: { sellingPrice: 3000 },
+  it("5. Scenario A — Lower-Value Exchange with Customer Cash Refund (Rs 2,226.43), Bank Transfer Refund, Drawer Validation & Ledger Reconciliation", async () => {
+    // 5a. Exact decimal example: Return adjustment Rs 16,026.43 vs New Bill Rs 13,800.00 => Refund Rs 2,226.43 (CASH)
+    const spiesCash = buildExchangeTx({
+      origSaleOverrides: {
+        subtotal: 16026.43,
+        totalAmount: 16026.43,
+        paidAmount: 16026.43,
+        dueAmount: 0,
+        items: [
+          {
+            id: origItemId,
+            productId: "prod-orig-1",
+            variantId: null,
+            quantity: 1,
+            unitPrice: 16026.43,
+            discountAmount: 0,
+            taxAmount: 0,
+            totalPrice: 16026.43,
+            product: { id: "prod-orig-1", name: "Bridal Suit", articleCode: "ART-BR-01" },
+          },
+        ],
+      },
+      repProduct: { sellingPrice: 13800 },
+      customer: {
+        id: customerId,
+        name: "Amina Boutique",
+        phone: "0300-1234567",
+        address: "Lahore",
+        creditLimit: 50000,
+        currentBalance: 0,
+        advanceBalance: 0,
+        discountType: "PERCENTAGE",
+        discountPercent: 0,
+      },
     });
 
-    // Returned net = Rs 5,000; Replacement = Rs 3,000 => Excess Rs 2,000
+    const cashResult = await saleService.processProductExchange(
+      companyId,
+      storeId,
+      cashierId,
+      UserRole.CASHIER,
+      {
+        originalSaleId: origSaleId,
+        returnItems: [{ saleItemId: origItemId, quantity: 1, isRestocked: true }],
+        replacementItems: [{ productId: repProductId, quantity: 1 }],
+        payments: [],
+        refundMethod: "CASH",
+      }
+    );
+
+    expect(cashResult.previousBillAdjustment).toBe(16026.43);
+    expect(cashResult.newBillTotal).toBe(13800);
+    expect(cashResult.remainingPayable).toBe(0);
+    expect(cashResult.refundToCustomer).toBe(2226.43);
+    expect(cashResult.refundMethod).toBe("CASH");
+    expect(cashResult.dueAmount).toBe(0);
+    expect(cashResult.paymentStatus).toBe("PAID");
+    // Cash drawer cashOut incremented by Rs 2,226.43 (50,000 -> 47,773.57 expected cash)
+    expect(spiesCash.cashSessionUpdateSpy).toHaveBeenCalledWith({
+      where: { id: "sess-1" },
+      data: { cashOut: { increment: 2226.43 } },
+    });
+    // Account 1010 (Cash on Hand) decremented by Rs 2,226.43
+    expect(spiesCash.accountUpdateManySpy).toHaveBeenCalledWith({
+      where: { companyId, accountNumber: "1010" },
+      data: { balance: { decrement: 2226.43 } },
+    });
+    // Customer ledger reconciles cleanly: EXCHANGE_RETURN_CREDIT (-16026.43), SALE_INVOICE (+13800), EXCHANGE_REFUND (+2226.43) => net 0
+    const ledgerTypes = spiesCash.ledgerCreateSpy.mock.calls.map((c: any) => c[0].data.entryType);
+    expect(ledgerTypes).toEqual(["EXCHANGE_RETURN_CREDIT", "SALE_INVOICE", "EXCHANGE_REFUND"]);
+
+    // 5b. Non-cash BANK_TRANSFER refund does NOT affect physical cash drawer (cashOut untouched, Account 1020 decremented)
+    const spiesBank = buildExchangeTx({
+      repProduct: { sellingPrice: 3000 },
+    });
+    const bankResult = await saleService.processProductExchange(
+      companyId,
+      storeId,
+      cashierId,
+      UserRole.CASHIER,
+      {
+        originalSaleId: origSaleId,
+        returnItems: [{ saleItemId: origItemId, quantity: 5, isRestocked: true }],
+        replacementItems: [{ productId: repProductId, quantity: 1 }],
+        payments: [],
+        refundMethod: "BANK_TRANSFER",
+        refundReferenceNumber: "TXN-9988",
+      }
+    );
+    expect(bankResult.refundToCustomer).toBe(2000);
+    expect(bankResult.refundMethod).toBe("BANK_TRANSFER");
+    expect(spiesBank.cashSessionUpdateSpy).not.toHaveBeenCalled();
+    expect(spiesBank.accountUpdateManySpy).toHaveBeenCalledWith({
+      where: { companyId, accountNumber: "1020" },
+      data: { balance: { decrement: 2000 } },
+    });
+
+    // 5c. Rejects missing or unsupported refund method (e.g., silent CARD refund)
+    buildExchangeTx({ repProduct: { sellingPrice: 3000 } });
     await expect(
       saleService.processProductExchange(companyId, storeId, cashierId, UserRole.CASHIER, {
         originalSaleId: origSaleId,
         returnItems: [{ saleItemId: origItemId, quantity: 5, isRestocked: true }],
-        replacementItems: [{ productId: repProductId, quantity: 1, perUnitDiscount: 0 }],
+        replacementItems: [{ productId: repProductId, quantity: 1 }],
         payments: [],
       })
-    ).rejects.toThrow(/Lower-value exchange/i);
+    ).rejects.toThrow(/Refund payment method is required/i);
+
+    buildExchangeTx({ repProduct: { sellingPrice: 3000 } });
+    await expect(
+      saleService.processProductExchange(companyId, storeId, cashierId, UserRole.CASHIER, {
+        originalSaleId: origSaleId,
+        returnItems: [{ saleItemId: origItemId, quantity: 5, isRestocked: true }],
+        replacementItems: [{ productId: repProductId, quantity: 1 }],
+        payments: [],
+        refundMethod: "CARD",
+      })
+    ).rejects.toThrow(/Unsupported refund payment method/i);
+
+    // 5d. Rejects CASH refund when active register drawer has insufficient cash
+    buildExchangeTx({
+      repProduct: { sellingPrice: 3000 },
+      sessionOverrides: { openingFloat: 500, cashIn: 0, cashOut: 0 },
+    });
+    await expect(
+      saleService.processProductExchange(companyId, storeId, cashierId, UserRole.CASHIER, {
+        originalSaleId: origSaleId,
+        returnItems: [{ saleItemId: origItemId, quantity: 5, isRestocked: true }],
+        replacementItems: [{ productId: repProductId, quantity: 1 }],
+        payments: [],
+        refundMethod: "CASH",
+      })
+    ).rejects.toThrow(/Insufficient cash in active register drawer/i);
   });
 
   it("6. Original Unpaid Credit Invoice Reconciliation: reduces original dueAmount first, never treats unpaid debt as cash paid", async () => {
@@ -427,5 +560,61 @@ describe("Product-to-Product Clothing Exchange (Variant-Free, PKR, Credit & Inve
         idempotencyKey: "EXCH-DUP-KEY-001",
       })
     ).rejects.toThrow(/already been processed/i);
+  });
+
+  it("11. Persists optional per-item English/Urdu remarks on sales_return_items and allows empty remarks with default sellable restock", async () => {
+    const spiesWithRemarks = buildExchangeTx({
+      repProduct: { sellingPrice: 5000 },
+    });
+
+    const withRemarks = await saleService.processProductExchange(
+      companyId,
+      storeId,
+      cashierId,
+      UserRole.CASHIER,
+      {
+        originalSaleId: origSaleId,
+        returnItems: [
+          {
+            saleItemId: origItemId,
+            quantity: 5,
+            remarks: "  Size issue — سائز تبدیل کرنا ہے  ",
+          },
+        ],
+        replacementItems: [{ productId: repProductId, quantity: 1 }],
+        payments: [],
+      }
+    );
+
+    expect(withRemarks.returnedItems[0].isRestocked).toBe(true);
+    expect(withRemarks.returnedItems[0].remarks).toBe("Size issue — سائز تبدیل کرنا ہے");
+    const createdReturnItems = spiesWithRemarks.salesReturnCreateSpy.mock.calls[0][0].data.items.create;
+    expect(createdReturnItems[0]).toMatchObject({
+      saleItemId: origItemId,
+      isRestocked: true,
+      remarks: "Size issue — سائز تبدیل کرنا ہے",
+    });
+
+    // Empty / whitespace remarks allowed and omitted cleanly
+    const spiesEmpty = buildExchangeTx({
+      repProduct: { sellingPrice: 5000 },
+    });
+    const withoutRemarks = await saleService.processProductExchange(
+      companyId,
+      storeId,
+      cashierId,
+      UserRole.CASHIER,
+      {
+        originalSaleId: origSaleId,
+        returnItems: [{ saleItemId: origItemId, quantity: 5, remarks: "   " }],
+        replacementItems: [{ productId: repProductId, quantity: 1 }],
+        payments: [],
+      }
+    );
+
+    expect(withoutRemarks.returnedItems[0].isRestocked).toBe(true);
+    expect(withoutRemarks.returnedItems[0].remarks).toBeNull();
+    const emptyReturnItems = spiesEmpty.salesReturnCreateSpy.mock.calls[0][0].data.items.create;
+    expect(emptyReturnItems[0].remarks).toBeUndefined();
   });
 });

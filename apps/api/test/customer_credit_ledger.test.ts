@@ -287,7 +287,7 @@ const mockPrisma: any = {
     findFirst: vi.fn(async () => ({ id: "wh-1", name: "Main Warehouse" })),
   },
   product: {
-    findFirst: vi.fn(async () => ({ id: "22222222-2222-2222-2222-222222222222", name: "Luxury Suit", isActive: true })),
+    findFirst: vi.fn(async () => ({ id: "22222222-2222-2222-2222-222222222222", name: "Luxury Suit", costPrice: 1000, isActive: true })),
   },
   stockBalance: {
     updateMany: vi.fn(async () => ({ count: 1 })),

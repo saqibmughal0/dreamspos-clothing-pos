@@ -189,7 +189,7 @@ describe("Quotation List Operations — API, Search, Company Isolation & Convert
   });
 
   it("6. Add Quotation creates a PENDING quotation with calculated totals", async () => {
-    vi.spyOn(prisma.product, "findMany").mockResolvedValue([{ id: "prod-1" }] as any);
+    vi.spyOn(prisma.product, "findMany").mockResolvedValue([{ id: "prod-1", name: "Silk Fabrics", costPrice: 100, variants: [] }] as any);
     vi.spyOn(prisma.quotation, "findFirst").mockResolvedValue(null);
     const createSpy = vi.spyOn(prisma.quotation, "create").mockResolvedValue({
       id: qtId1,
@@ -250,10 +250,10 @@ describe("Quotation List Operations — API, Search, Company Isolation & Convert
 
   it("8. Creates a multi-article quotation (4 articles), recalculates totals on backend without double-discounting, and never touches stock or sales", async () => {
     vi.spyOn(prisma.product, "findMany").mockResolvedValue([
-      { id: "p-1" },
-      { id: "p-2" },
-      { id: "p-3" },
-      { id: "p-4" },
+      { id: "p-1", name: "Article 1", costPrice: 100, variants: [] },
+      { id: "p-2", name: "Article 2", costPrice: 100, variants: [] },
+      { id: "p-3", name: "Article 3", costPrice: 100, variants: [] },
+      { id: "p-4", name: "Article 4", costPrice: 100, variants: [] },
     ] as any);
     vi.spyOn(prisma.customer, "findFirst").mockResolvedValue({ id: "cust-sw" } as any);
     vi.spyOn(prisma.quotation, "findFirst").mockResolvedValue(null);
@@ -296,7 +296,7 @@ describe("Quotation List Operations — API, Search, Company Isolation & Convert
   });
 
   it("9. Retries quotation number generation safely on P2002 concurrent collision", async () => {
-    vi.spyOn(prisma.product, "findMany").mockResolvedValue([{ id: "p-1" }] as any);
+    vi.spyOn(prisma.product, "findMany").mockResolvedValue([{ id: "p-1", name: "Article 1", costPrice: 100, variants: [] }] as any);
     vi.spyOn(prisma.quotation, "findFirst").mockResolvedValue(null);
 
     let attempts = 0;
@@ -331,7 +331,7 @@ describe("Quotation List Operations — API, Search, Company Isolation & Convert
       convertedSaleId: null,
       items: [],
     } as any);
-    vi.spyOn(prisma.product, "findMany").mockResolvedValue([{ id: "p-1" }, { id: "p-2" }] as any);
+    vi.spyOn(prisma.product, "findMany").mockResolvedValue([{ id: "p-1", name: "Article 1", costPrice: 100, variants: [] }, { id: "p-2", name: "Article 2", costPrice: 100, variants: [] }] as any);
 
     const deleteManyMock = vi.fn().mockResolvedValue({ count: 1 });
     const updateMock = vi.fn().mockImplementation(async (args: any) => ({
