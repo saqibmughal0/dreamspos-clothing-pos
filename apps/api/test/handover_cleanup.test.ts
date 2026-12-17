@@ -22,6 +22,8 @@ function createIsolatedStatefulDb() {
   const state: Record<string, any[]> = {
     company: [{ id: "comp-1", name: "M. Bilal Collections", code: "MBILAL-01", email: "info@bilalofficial.com", currency: "PKR" }],
     store: [{ id: "store-1", companyId: "comp-1", name: "Main Boutique", code: "ST-01", isActive: true }],
+    storeInvoiceSetting: [{ id: "sis-1", companyId: "comp-1", storeId: "store-1", storeAddress: "Main Boutique" }],
+    missingStockCase: [],
     warehouse: [{ id: "wh-1", companyId: "comp-1", name: "Main Warehouse", code: "WH-01" }],
     role: [
       { id: "role-sa", name: "SUPER_ADMIN", description: "Super Admin", isSystem: true },
@@ -310,7 +312,7 @@ describe("Dream POS — Phase 2 Hardened Handover Cleanup Verification", () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it("1. Covers all 74 Prisma models (+ _prisma_migrations = 75 tables) with zero duplicates", () => {
+  it("1. Covers all 76 Prisma models (+ _prisma_migrations = 77 tables) with zero duplicates", () => {
     const allModels = [
       ...PRESERVED_SYSTEM_TABLES.map((t) => t.model),
       ...FK_SAFE_DELETION_PLAN.map((t) => t.model),
@@ -318,8 +320,8 @@ describe("Dream POS — Phase 2 Hardened Handover Cleanup Verification", () => {
       "customer",
       ...AMBIGUOUS_REVIEW_TABLES.map((t) => t.model),
     ];
-    expect(allModels.length).toBe(74);
-    expect(new Set(allModels).size).toBe(74);
+    expect(allModels.length).toBe(76);
+    expect(new Set(allModels).size).toBe(76);
   });
 
   it("2. Safe .env loader handles special characters without Bash source .env errors", () => {
@@ -355,7 +357,7 @@ describe("Dream POS — Phase 2 Hardened Handover Cleanup Verification", () => {
 
     expect(res.executed).toBe(false);
     expect(db.deletionOrderLog.length).toBe(0);
-    expect(res.manifest.summary.totalTablesClassified).toBe(75);
+    expect(res.manifest.summary.totalTablesClassified).toBe(77);
     expect(res.manifest.categoryEPlan.brandsToPreserve.map((b) => b.id)).toEqual(["br-mbilal"]);
     expect(res.manifest.categoryEPlan.brandsToDeleteIds).toEqual(["br-demo"]);
     expect(res.manifest.categoryEPlan.unitsToPreserve.map((u) => u.id)).toEqual(["unit-pcs"]);

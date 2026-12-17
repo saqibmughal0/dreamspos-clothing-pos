@@ -45,8 +45,28 @@ export interface CleanupCliOptions {
   freshSetupMode?: boolean;
   /** Required secondary confirmation flag paired with --fresh-setup. */
   confirmFreshSetup?: boolean;
+  /** Dedicated explicitly authorized production handover mode (restricted strictly to mrbilal_pos or isolated *_test/*_scratch simulation). OFF by default. */
+  productionHandoverMode?: boolean;
+  /** Must explicitly match "mrbilal_pos" (or isolated *_test/*_scratch simulation DB) when --production-handover is enabled. */
+  authorizeProductionDb?: string;
+  /** Email of the single existing Super Admin account to preserve in --production-handover mode. */
+  superAdminEmail?: string;
   /** Test-only hook for failure-injection rollback verification. */
   injectFailureAfterTable?: string;
+}
+
+export interface ProductionHandoverPlan {
+  enabled: boolean;
+  authorizedDatabase: string;
+  superAdminUserId: string;
+  superAdminEmail: string;
+  superAdminName: string;
+  superAdminRoleId: string;
+  usersToDeleteIds: string[];
+  rolesToDeleteIds: string[];
+  rolesToDeleteNames: string[];
+  storeInvoiceSettingsToDeleteCount: number;
+  superAdminCredentialFingerprintSha256: string;
 }
 
 export interface FreshSetupCleanupPlan {
@@ -142,6 +162,7 @@ export interface SchemaVerificationReport {
   tableCount: number;
   migrationCount: number;
   nonTransactionalTables: string[];
+  unclassifiedTables?: string[];
   schemaFingerprintSha256: string;
 }
 
@@ -186,6 +207,7 @@ export interface CleanupManifest {
   categoryEPlan: CategoryEResolutionPlan;
   inactiveUserPlan?: InactiveUserCleanupPlan;
   freshSetupPlan?: FreshSetupCleanupPlan;
+  productionHandoverPlan?: ProductionHandoverPlan;
   unresolvedDependencies: string[];
   summary: {
     totalTablesClassified: number;
@@ -220,6 +242,7 @@ export interface CleanupResult {
   postCleanupConfigFingerprint?: ProtectedConfigFingerprint;
   postCleanupProtectedUsersFingerprintSha256?: string;
   postCleanupFreshSetupUserIdentityFingerprintSha256?: string;
+  postCleanupSuperAdminFingerprintSha256?: string;
   auditLogRecorded?: boolean;
 }
 
@@ -249,15 +272,15 @@ export function loadEnvFileSafe(envFilePath: string): Record<string, string> {
 }
 
 /**
- * Exact FK-safe child-to-parent deletion order for Category B (39 tables) + Category C (12 tables).
- * Verified against database/prisma/schema.prisma and all 11 MySQL migrations (75 tables total).
+ * Exact FK-safe child-to-parent deletion order for Category B (40 tables) + Category C (12 tables).
+ * Verified against database/prisma/schema.prisma and all 18 MySQL migrations (77 tables total).
  */
 export const FK_SAFE_DELETION_PLAN: Array<{
   model: string;
   table: string;
   category: "B_TRANSACTION" | "C_TESTING_MASTER";
 }> = [
-  // --- Category B: Business Transaction Data (39 tables) ---
+  // --- Category B: Business Transaction Data (40 tables) ---
   { model: "appNotification", table: "app_notifications", category: "B_TRANSACTION" },
   { model: "salesOrderFulfillment", table: "sales_order_fulfillments", category: "B_TRANSACTION" },
   { model: "salesOrderItem", table: "sales_order_items", category: "B_TRANSACTION" },
@@ -283,6 +306,7 @@ export const FK_SAFE_DELETION_PLAN: Array<{
   { model: "stockCount", table: "stock_counts", category: "B_TRANSACTION" },
   { model: "stockAdjustmentItem", table: "stock_adjustment_items", category: "B_TRANSACTION" },
   { model: "stockAdjustment", table: "stock_adjustments", category: "B_TRANSACTION" },
+  { model: "missingStockCase", table: "missing_stock_cases", category: "B_TRANSACTION" },
   { model: "stockTransferReceiptItem", table: "stock_transfer_receipt_items", category: "B_TRANSACTION" },
   { model: "stockTransferReceipt", table: "stock_transfer_receipts", category: "B_TRANSACTION" },
   { model: "stockTransferItem", table: "stock_transfer_items", category: "B_TRANSACTION" },
@@ -323,6 +347,7 @@ export const PRESERVED_SYSTEM_TABLES: Array<{ model: string; table: string; note
   { model: "rolePermission", table: "role_permissions", notes: "Role-to-permission assignments" },
   { model: "refreshToken", table: "refresh_tokens", notes: "Active auth refresh tokens" },
   { model: "cashRegister", table: "cash_registers", notes: "Cash register master records for fresh shifts" },
+  { model: "storeInvoiceSetting", table: "store_invoice_settings", notes: "Store-specific invoice settings (cleared when stores are removed in fresh-setup/production handover)" },
   { model: "setting", table: "settings", notes: "Company settings, M. Bilal Collection branding, receipt templates" },
 ];
 
@@ -363,8 +388,17 @@ export function isObsoleteFreshSetupSetting(setting: {
   return false;
 }
 
+export const AUTHORIZED_PRODUCTION_HANDOVER_DATABASE = "mrbilal_pos";
+
 export const FORBIDDEN_CLEANUP_DATABASES = new Set([
   "mrbilal_pos",
+  "mysql",
+  "sys",
+  "information_schema",
+  "performance_schema",
+]);
+
+export const ALWAYS_FORBIDDEN_SYSTEM_DATABASES = new Set([
   "mysql",
   "sys",
   "information_schema",
@@ -380,6 +414,65 @@ export function isApprovedLocalCleanupDatabase(databaseName: string): boolean {
   const lower = String(databaseName || "").trim().toLowerCase();
   if (!lower || FORBIDDEN_CLEANUP_DATABASES.has(lower)) return false;
   return lower === "dreamspos" || lower.endsWith("_test") || lower.endsWith("_scratch");
+}
+
+/**
+ * Strictly authorizes production handover mode ONLY for exact database `mrbilal_pos`
+ * (or isolated `*_test` / `*_scratch` local test databases for automated verification).
+ * Never permits system databases or arbitrary production database names.
+ */
+export function isAuthorizedProductionHandoverTarget(
+  databaseName: string,
+  authorizeProductionDb?: string
+): boolean {
+  const lower = String(databaseName || "").trim().toLowerCase();
+  const auth = String(authorizeProductionDb || "").trim().toLowerCase();
+  if (!lower || !auth || lower !== auth || ALWAYS_FORBIDDEN_SYSTEM_DATABASES.has(lower)) {
+    return false;
+  }
+  return (
+    lower === AUTHORIZED_PRODUCTION_HANDOVER_DATABASE ||
+    lower.endsWith("_test") ||
+    lower.endsWith("_scratch")
+  );
+}
+
+export async function computeSuperAdminCredentialFingerprint(
+  db: any,
+  superAdminUserId: string
+): Promise<string> {
+  const user = await db.user.findUnique({
+    where: { id: superAdminUserId },
+    select: {
+      id: true,
+      companyId: true,
+      name: true,
+      email: true,
+      passwordHash: true,
+      avatar: true,
+      phone: true,
+      emailVerified: true,
+      googleId: true,
+      pendingEmail: true,
+      isActive: true,
+    },
+  });
+  if (!user) return "";
+  return sha256(
+    JSON.stringify({
+      id: user.id,
+      companyId: user.companyId,
+      name: user.name,
+      email: user.email,
+      passwordDigest: sha256(String(user.passwordHash || "")),
+      avatar: user.avatar || null,
+      phone: user.phone || null,
+      emailVerified: Boolean(user.emailVerified),
+      googleIdDigest: user.googleId ? sha256(String(user.googleId)) : null,
+      pendingEmail: user.pendingEmail || null,
+      isActive: Boolean(user.isActive),
+    })
+  );
 }
 
 export function parseSanitizedDatabaseUrl(databaseUrl: string): { host: string; database: string } {
@@ -744,10 +837,24 @@ export async function inspectSchemaAndEngines(db: any, databaseName: string): Pr
     ORDER BY migration_name ASC
   `;
 
+  const allClassifiedTables = new Set([
+    ...PRESERVED_SYSTEM_TABLES.map((t) => t.table),
+    ...FK_SAFE_DELETION_PLAN.map((t) => t.table),
+    "accounts",
+    "customers",
+    ...AMBIGUOUS_REVIEW_TABLES.map((t) => t.table),
+    "_prisma_migrations",
+  ]);
+
+  const unclassifiedTables = tables
+    .map((t) => t.TABLE_NAME)
+    .filter((name) => !allClassifiedTables.has(name));
+
   const modifiedTableSet = new Set([
     ...FK_SAFE_DELETION_PLAN.map((t) => t.table),
     "accounts",
     "customers",
+    "store_invoice_settings",
     ...AMBIGUOUS_REVIEW_TABLES.map((t) => t.table),
   ]);
 
@@ -768,6 +875,7 @@ export async function inspectSchemaAndEngines(db: any, databaseName: string): Pr
     tableCount: tables.length,
     migrationCount: migrations.length,
     nonTransactionalTables,
+    unclassifiedTables,
     schemaFingerprintSha256,
   };
 }
@@ -815,6 +923,7 @@ export function computeManifestHash(payload: {
   categoryEPlan: CategoryEResolutionPlan;
   inactiveUserPlan?: InactiveUserCleanupPlan;
   freshSetupPlan?: FreshSetupCleanupPlan;
+  productionHandoverPlan?: ProductionHandoverPlan;
 }): string {
   return sha256(
     JSON.stringify({
@@ -834,6 +943,12 @@ export function computeManifestHash(payload: {
       freshSetupWarehouseIds: payload.freshSetupPlan?.warehousesToDeleteIds || [],
       freshSetupRegisterIds: payload.freshSetupPlan?.cashRegistersToDeleteIds || [],
       freshSetupObsoleteSettingIds: payload.freshSetupPlan?.obsoleteSettingIdsToDelete || [],
+      productionHandoverMode: Boolean(payload.productionHandoverPlan?.enabled),
+      productionAuthorizedDb: payload.productionHandoverPlan?.authorizedDatabase || "",
+      productionSuperAdminUserId: payload.productionHandoverPlan?.superAdminUserId || "",
+      productionSuperAdminRoleId: payload.productionHandoverPlan?.superAdminRoleId || "",
+      productionUsersToDeleteIds: payload.productionHandoverPlan?.usersToDeleteIds || [],
+      productionRolesToDeleteIds: payload.productionHandoverPlan?.rolesToDeleteIds || [],
       counts: payload.tableClassification.map((t) => ({
         table: t.table,
         action: t.action,
@@ -861,19 +976,43 @@ export async function buildCleanupManifest(
     | "protectedUserIds"
     | "freshSetupMode"
     | "confirmFreshSetup"
+    | "productionHandoverMode"
+    | "authorizeProductionDb"
+    | "superAdminEmail"
   > = {}
 ): Promise<CleanupManifest> {
   const { host, database } = parseSanitizedDatabaseUrl(databaseUrl);
   const blockers: string[] = [];
   const unresolvedDependencies: string[] = [];
+  const productionHandoverMode = Boolean(options.productionHandoverMode);
 
-  if (!isLocalCleanupHost(host)) {
-    blockers.push(`Remote database host "${host}" is strictly refused. Only localhost or 127.0.0.1 is permitted.`);
-  }
-  if (!isApprovedLocalCleanupDatabase(database)) {
-    blockers.push(
-      `Database target "${database}" is strictly refused. Only authorized local "dreamspos" or isolated *_test/*_scratch targets are permitted.`
-    );
+  if (productionHandoverMode) {
+    if (!isAuthorizedProductionHandoverTarget(database, options.authorizeProductionDb)) {
+      blockers.push(
+        `Production handover mode is strictly restricted to authorized database "${AUTHORIZED_PRODUCTION_HANDOVER_DATABASE}" (or isolated *_test/*_scratch simulation). Received target="${database}", --authorize-production-db="${options.authorizeProductionDb || ""}".`
+      );
+    }
+    if (!options.freshSetupMode || !options.confirmFreshSetup) {
+      blockers.push("--production-handover requires both --fresh-setup and --confirm-fresh-setup.");
+    }
+    if (!options.applyCategoryE) {
+      blockers.push("--production-handover requires --apply-category-e.");
+    }
+    if (!options.superAdminEmail || !options.superAdminEmail.trim()) {
+      blockers.push("--production-handover requires --super-admin-email <email> to explicitly identify the single preserved Super Admin.");
+    }
+  } else {
+    if (options.authorizeProductionDb) {
+      blockers.push("--authorize-production-db cannot be used without --production-handover.");
+    }
+    if (!isLocalCleanupHost(host)) {
+      blockers.push(`Remote database host "${host}" is strictly refused. Only localhost or 127.0.0.1 is permitted.`);
+    }
+    if (!isApprovedLocalCleanupDatabase(database)) {
+      blockers.push(
+        `Database target "${database}" is strictly refused. Only authorized local "dreamspos" or isolated *_test/*_scratch targets are permitted.`
+      );
+    }
   }
 
   const [userRbacFingerprint, protectedConfigFingerprint, schemaVerification, datasetIdentitySha256] =
@@ -883,6 +1022,12 @@ export async function buildCleanupManifest(
       inspectSchemaAndEngines(db, database),
       computeDatasetIdentityFingerprint(db),
     ]);
+
+  if (schemaVerification.unclassifiedTables && schemaVerification.unclassifiedTables.length > 0) {
+    blockers.push(
+      `Unclassified table(s) detected in database schema: ${schemaVerification.unclassifiedTables.join(", ")}. Audit and classify every table in handoverCleanup.ts before executing cleanup.`
+    );
+  }
 
   if (userRbacFingerprint.userCount === 0) {
     blockers.push("No existing users found in target database — aborting to prevent operating on an uninitialized target.");
@@ -1154,10 +1299,56 @@ export async function buildCleanupManifest(
     preservedCompaniesAndSettingsFingerprintSha256,
   };
 
+  // Resolve optional dedicated Production Handover plan (preserves ONLY 1 explicit Super Admin + SUPER_ADMIN role)
+  let productionHandoverPlan: ProductionHandoverPlan | undefined;
+  if (productionHandoverMode) {
+    const targetEmail = String(options.superAdminEmail || "").trim().toLowerCase();
+    const matchedSuperAdmin = allUsers.find((u) => (u.email || "").trim().toLowerCase() === targetEmail);
+    const allRoles: Array<{ id: string; name: string }> = await db.role.findMany({
+      select: { id: true, name: true },
+      orderBy: { id: "asc" },
+    });
+    const superAdminRole = allRoles.find((r) => String(r.name || "").toUpperCase() === "SUPER_ADMIN");
+    const storeInvoiceSettingCount = await db.storeInvoiceSetting.count();
+
+    if (!matchedSuperAdmin) {
+      blockers.push(`Super Admin user with email "${options.superAdminEmail || ""}" was not found in target database.`);
+    } else if (!matchedSuperAdmin.isActive) {
+      blockers.push(`Super Admin user "${matchedSuperAdmin.email}" is inactive — refusing to execute handover cleanup.`);
+    }
+    if (!superAdminRole) {
+      blockers.push('Required "SUPER_ADMIN" role was not found in target database.');
+    }
+
+    const saId = matchedSuperAdmin?.id || "";
+    const saRoleId = superAdminRole?.id || "";
+    const usersToDeleteIds = allUsers.filter((u) => u.id !== saId).map((u) => u.id);
+    const rolesToDelete = allRoles.filter((r) => r.id !== saRoleId);
+    const superAdminCredentialFingerprintSha256 = saId
+      ? await computeSuperAdminCredentialFingerprint(db, saId)
+      : "";
+
+    productionHandoverPlan = {
+      enabled: true,
+      authorizedDatabase: database,
+      superAdminUserId: saId,
+      superAdminEmail: matchedSuperAdmin?.email || targetEmail,
+      superAdminName: matchedSuperAdmin?.name || "",
+      superAdminRoleId: saRoleId,
+      usersToDeleteIds,
+      rolesToDeleteIds: rolesToDelete.map((r) => r.id),
+      rolesToDeleteNames: rolesToDelete.map((r) => r.name),
+      storeInvoiceSettingsToDeleteCount: storeInvoiceSettingCount,
+      superAdminCredentialFingerprintSha256,
+    };
+  }
+
   // Resolve surviving user emails to protect any user-linked employee records & their HRM dependencies
-  const survivingUsers = removeInactiveUsers
-    ? allUsers.filter((u) => !approvedInactiveSet.has(u.id))
-    : allUsers;
+  const survivingUsers = productionHandoverMode
+    ? [] // In production handover mode, remove all testing HRM employee records cleanly
+    : removeInactiveUsers
+      ? allUsers.filter((u) => !approvedInactiveSet.has(u.id))
+      : allUsers;
   const userEmailSet = new Set(survivingUsers.map((u) => (u.email || "").toLowerCase()));
   const allEmployees: Array<{
     id: string;
@@ -1175,10 +1366,78 @@ export async function buildCleanupManifest(
 
   const tableClassification: TablePlanEntry[] = [];
 
-  // Category A: Preserved System Tables (10 Prisma models + _prisma_migrations)
+  // Category A: Preserved System Tables (11 Prisma models + _prisma_migrations)
   for (const item of PRESERVED_SYSTEM_TABLES) {
     const count = await db[item.model].count();
-    if (removeInactiveUsers && item.model === "user") {
+    if (productionHandoverMode && productionHandoverPlan && item.model === "user") {
+      const delCount = productionHandoverPlan.usersToDeleteIds.length;
+      const keepCount = Math.max(0, count - delCount);
+      tableClassification.push({
+        model: item.model,
+        table: item.table,
+        category: "A_PRESERVE",
+        action: delCount > 0 ? "SELECTIVE_CLEANUP" : "PRESERVE",
+        currentCount: count,
+        proposedDeleteCount: delCount,
+        proposedPreserveCount: keepCount,
+        proposedResetCount: 1,
+        expectedPostCleanupCount: keepCount,
+        preservedRecords: productionHandoverPlan.superAdminUserId
+          ? [{
+              id: productionHandoverPlan.superAdminUserId,
+              label: `${productionHandoverPlan.superAdminName} (${productionHandoverPlan.superAdminEmail})`,
+              reason: "Explicitly preserved Super Admin account (linked to SUPER_ADMIN, storeId cleared to null)",
+            }]
+          : [],
+        proposedDeleteIds: productionHandoverPlan.usersToDeleteIds,
+        notes: "Production Handover: preserve ONLY the explicitly identified Super Admin; remove all other active & inactive testing users",
+      });
+    } else if (productionHandoverMode && productionHandoverPlan && item.model === "role") {
+      const delCount = productionHandoverPlan.rolesToDeleteIds.length;
+      const keepCount = Math.max(0, count - delCount);
+      tableClassification.push({
+        model: item.model,
+        table: item.table,
+        category: "A_PRESERVE",
+        action: delCount > 0 ? "SELECTIVE_CLEANUP" : "PRESERVE",
+        currentCount: count,
+        proposedDeleteCount: delCount,
+        proposedPreserveCount: keepCount,
+        proposedResetCount: 0,
+        expectedPostCleanupCount: keepCount,
+        preservedRecords: productionHandoverPlan.superAdminRoleId
+          ? [{ id: productionHandoverPlan.superAdminRoleId, label: "SUPER_ADMIN", reason: "Preserved Super Admin role" }]
+          : [],
+        proposedDeleteIds: productionHandoverPlan.rolesToDeleteIds,
+        notes: "Production Handover: preserve ONLY SUPER_ADMIN role; remove all non-Super-Admin testing roles",
+      });
+    } else if (productionHandoverMode && item.model === "refreshToken") {
+      tableClassification.push({
+        model: item.model,
+        table: item.table,
+        category: "A_PRESERVE",
+        action: "DELETE_ALL",
+        currentCount: count,
+        proposedDeleteCount: count,
+        proposedPreserveCount: 0,
+        proposedResetCount: 0,
+        expectedPostCleanupCount: 0,
+        notes: "Production Handover: clear all existing refresh tokens so client starts with clean sessions",
+      });
+    } else if ((freshSetupMode || productionHandoverMode) && item.model === "storeInvoiceSetting") {
+      tableClassification.push({
+        model: item.model,
+        table: item.table,
+        category: "A_PRESERVE",
+        action: "DELETE_ALL",
+        currentCount: count,
+        proposedDeleteCount: count,
+        proposedPreserveCount: 0,
+        proposedResetCount: 0,
+        expectedPostCleanupCount: 0,
+        notes: "Fresh-Setup / Production Handover: remove testing store-specific invoice settings before removing stores",
+      });
+    } else if (removeInactiveUsers && item.model === "user") {
       const delCount = approvedInactiveUserIds.filter((id) => allUsers.some((u) => u.id === id)).length;
       const keepCount = count - delCount;
       tableClassification.push({
@@ -1630,11 +1889,12 @@ export async function buildCleanupManifest(
     categoryEPlan,
     inactiveUserPlan,
     freshSetupPlan,
+    productionHandoverPlan,
   });
 
   const deletionOrder = [
     ...FK_SAFE_DELETION_PLAN.map((t) => t.table),
-    "customers (non-walkin only; reset walk-in balances)",
+    productionHandoverMode ? "customers (all — production handover)" : "customers (non-walkin only; reset walk-in balances)",
     "accounts (reset balance to 0.0000)",
     ...(applyCategoryE
       ? [
@@ -1650,18 +1910,26 @@ export async function buildCleanupManifest(
           "leave_types (selective)",
         ]
       : []),
-    ...(pruneBusinessAuditLogs ? ["audit_logs (testing business logs only; auth/RBAC preserved)"] : []),
-    ...(removeInactiveUsers
+    ...(productionHandoverMode
+      ? ["audit_logs (all testing logs — production handover)", "refresh_tokens (all — production handover)"]
+      : pruneBusinessAuditLogs
+        ? ["audit_logs (testing business logs only; auth/RBAC preserved)"]
+        : []),
+    ...(removeInactiveUsers && !productionHandoverMode
       ? [
           "refresh_tokens (allowlisted inactive users only)",
           "settings (allowlisted inactive user-scoped settings only)",
           "users (explicitly allowlisted inactive users only)",
         ]
       : []),
-    ...(freshSetupMode
+    ...(freshSetupMode || productionHandoverMode
       ? [
           "settings (obsolete USER_REGISTER_ASSIGNMENT & template placeholders only)",
-          "users (set store_id = NULL on preserved active users)",
+          "store_invoice_settings (all — fresh-setup/production handover)",
+          productionHandoverMode
+            ? "users (re-link Super Admin to SUPER_ADMIN, store_id = NULL; delete all other active & inactive users)"
+            : "users (set store_id = NULL on preserved active users)",
+          ...(productionHandoverMode ? ["role_permissions (non-SUPER_ADMIN)", "roles (delete all except SUPER_ADMIN)"] : []),
           "cash_registers (all — fresh-setup mode)",
           "stores (all — fresh-setup mode)",
           "warehouses (all — fresh-setup mode)",
@@ -1670,7 +1938,7 @@ export async function buildCleanupManifest(
   ];
 
   return {
-    version: "2.2.0",
+    version: "3.0.0",
     generatedAt: new Date().toISOString(),
     targetHost: host,
     targetDatabase: database,
@@ -1683,6 +1951,7 @@ export async function buildCleanupManifest(
     categoryEPlan,
     inactiveUserPlan,
     freshSetupPlan,
+    productionHandoverPlan,
     unresolvedDependencies,
     summary: {
       totalTablesClassified: tableClassification.length + 1, // + _prisma_migrations
@@ -1742,7 +2011,9 @@ export async function runHandoverCleanup(
       `Target database confirmation mismatch. Expected --target-db "${liveManifest.targetDatabase}", received "${options.targetDb || ""}".`
     );
   }
-  const expectedToken = `CLEANUP-HANDOVER-${liveManifest.targetDatabase}`;
+  const expectedToken = liveManifest.productionHandoverPlan?.enabled
+    ? `CLEANUP-PRODUCTION-HANDOVER-${liveManifest.targetDatabase}`
+    : `CLEANUP-HANDOVER-${liveManifest.targetDatabase}`;
   if (!options.confirmToken || options.confirmToken !== expectedToken) {
     throw new Error(`Invalid or missing --confirm-token. Expected "${expectedToken}".`);
   }
@@ -1817,10 +2088,13 @@ export async function runHandoverCleanup(
   let postConfigFingerprint: ProtectedConfigFingerprint | undefined;
   let postProtectedUsersFingerprintSha256: string | undefined;
   let postFreshSetupUserIdentityFingerprintSha256: string | undefined;
+  let postSuperAdminFingerprintSha256: string | undefined;
   const inactivePlan = liveManifest.inactiveUserPlan;
   const inactiveRemovalEnabled = Boolean(inactivePlan?.enabled);
   const freshPlan = liveManifest.freshSetupPlan;
   const freshSetupEnabled = Boolean(freshPlan?.enabled);
+  const prodPlan = liveManifest.productionHandoverPlan;
+  const productionHandoverEnabled = Boolean(prodPlan?.enabled);
 
   // --- SINGLE ATOMIC TRANSACTIONAL CLEANUP ---
   await prismaClient.$transaction(
@@ -1832,6 +2106,13 @@ export async function runHandoverCleanup(
       }
       if (preTxConfigFp.fingerprintSha256 !== liveManifest.protectedConfigFingerprint.fingerprintSha256) {
         throw new Error("Protected system config changed immediately before transaction start. Aborting.");
+      }
+
+      const preTxSuperAdminFp = productionHandoverEnabled
+        ? await computeSuperAdminCredentialFingerprint(tx, prodPlan!.superAdminUserId)
+        : undefined;
+      if (productionHandoverEnabled && preTxSuperAdminFp !== prodPlan!.superAdminCredentialFingerprintSha256) {
+        throw new Error("Protected Super Admin credentials changed immediately before transaction start. Aborting.");
       }
 
       const preTxProtectedUsersFp = inactiveRemovalEnabled
@@ -1852,7 +2133,7 @@ export async function runHandoverCleanup(
 
       // 1. Delete Category B + C in strict FK-safe order
       for (const item of FK_SAFE_DELETION_PLAN) {
-        if (item.model === "employee") {
+        if (item.model === "employee" && !productionHandoverEnabled) {
           const allTxUsers: Array<{ id: string; email: string }> = await tx.user.findMany({
             select: { id: true, email: true },
           });
@@ -1877,24 +2158,28 @@ export async function runHandoverCleanup(
       }
 
       // 2. Category D — Customers
-      const allCustomers: Array<{ id: string; name: string }> = await tx.customer.findMany({
-        select: { id: true, name: true },
-      });
-      const walkInIds = allCustomers.filter(isWalkInCustomer).map((c) => c.id);
-      const testingCustomerIds = allCustomers.filter((c) => !isWalkInCustomer(c)).map((c) => c.id);
+      if (productionHandoverEnabled) {
+        deletedCounts["customers"] = (await tx.customer.deleteMany({})).count;
+      } else {
+        const allCustomers: Array<{ id: string; name: string }> = await tx.customer.findMany({
+          select: { id: true, name: true },
+        });
+        const walkInIds = allCustomers.filter(isWalkInCustomer).map((c) => c.id);
+        const testingCustomerIds = allCustomers.filter((c) => !isWalkInCustomer(c)).map((c) => c.id);
 
-      deletedCounts["customers"] =
-        testingCustomerIds.length > 0
-          ? (await tx.customer.deleteMany({ where: { id: { in: testingCustomerIds } } })).count
-          : 0;
+        deletedCounts["customers"] =
+          testingCustomerIds.length > 0
+            ? (await tx.customer.deleteMany({ where: { id: { in: testingCustomerIds } } })).count
+            : 0;
 
-      if (walkInIds.length > 0) {
-        walkInCustomersReset = (
-          await tx.customer.updateMany({
-            where: { id: { in: walkInIds } },
-            data: { openingBalance: 0, currentBalance: 0, advanceBalance: 0, loyaltyPoints: 0, discountPercent: 0 },
-          })
-        ).count;
+        if (walkInIds.length > 0) {
+          walkInCustomersReset = (
+            await tx.customer.updateMany({
+              where: { id: { in: walkInIds } },
+              data: { openingBalance: 0, currentBalance: 0, advanceBalance: 0, loyaltyPoints: 0, discountPercent: 0 },
+            })
+          ).count;
+        }
       }
 
       // 3. Category D — Chart of Accounts balance reset
@@ -1921,14 +2206,17 @@ export async function runHandoverCleanup(
         }
       }
 
-      if (catE.pruneBusinessAuditLogs && catE.testingBusinessAuditLogIds.length > 0) {
+      if (productionHandoverEnabled) {
+        deletedCounts["audit_logs"] = (await tx.auditLog.deleteMany({})).count;
+        deletedCounts["refresh_tokens"] = (await tx.refreshToken.deleteMany({})).count;
+      } else if (catE.pruneBusinessAuditLogs && catE.testingBusinessAuditLogIds.length > 0) {
         deletedCounts["audit_logs"] = (
           await tx.auditLog.deleteMany({ where: { id: { in: catE.testingBusinessAuditLogIds } } })
         ).count;
       }
 
-      // 4b. Explicit Approved Inactive User Cleanup (STRICT allowlist only — never runs by default)
-      if (inactiveRemovalEnabled && inactivePlan) {
+      // 4b. Explicit Approved Inactive User Cleanup (STRICT allowlist only — skipped when productionHandover handles full user cleanup)
+      if (!productionHandoverEnabled && inactiveRemovalEnabled && inactivePlan) {
         const targetInactiveIds = inactivePlan.approvedInactiveUserIds;
         const activeConflictCount = await tx.user.count({
           where: { id: { in: targetInactiveIds }, isActive: true },
@@ -1970,7 +2258,7 @@ export async function runHandoverCleanup(
         }
       }
 
-      // 4c. Explicit Complete Fresh-Setup Cleanup (ONLY with --fresh-setup --confirm-fresh-setup)
+      // 4c. Explicit Complete Fresh-Setup / Production Handover Cleanup
       if (freshSetupEnabled && freshPlan) {
         if (freshPlan.obsoleteSettingIdsToDelete.length > 0) {
           const prevDel = deletedCounts["settings"] || 0;
@@ -1980,12 +2268,56 @@ export async function runHandoverCleanup(
           deletedCounts["settings"] = prevDel + setDel.count;
         }
 
-        // Unassign obsolete storeId on surviving active users BEFORE deleting stores (never deletes users!)
-        const unassignRes = await tx.user.updateMany({
-          where: { storeId: { not: null } },
-          data: { storeId: null },
-        });
-        usersUnassignedStoreCount = unassignRes.count;
+        // Remove store-specific invoice settings before deleting stores & users
+        deletedCounts["store_invoice_settings"] = (await tx.storeInvoiceSetting.deleteMany({})).count;
+
+        if (productionHandoverEnabled && prodPlan) {
+          // Re-link explicitly protected Super Admin to SUPER_ADMIN role & clear storeId
+          await tx.user.update({
+            where: { id: prodPlan.superAdminUserId },
+            data: { roleId: prodPlan.superAdminRoleId, storeId: null },
+          });
+          usersUnassignedStoreCount = 1;
+
+          // Remove all other users (active & inactive)
+          deletedCounts["users"] = (
+            await tx.user.deleteMany({ where: { id: { not: prodPlan.superAdminUserId } } })
+          ).count;
+
+          // Remove non-SUPER_ADMIN role-permission links and roles
+          if (prodPlan.rolesToDeleteIds.length > 0) {
+            deletedCounts["role_permissions"] = (
+              await tx.rolePermission.deleteMany({ where: { roleId: { in: prodPlan.rolesToDeleteIds } } })
+            ).count;
+          }
+          deletedCounts["roles"] = (
+            await tx.role.deleteMany({ where: { id: { not: prodPlan.superAdminRoleId } } })
+          ).count;
+
+          // Neutralize any testing branch address in global receipt headerMessage
+          const receiptSetting = await tx.setting.findFirst({ where: { key: "receipt" } });
+          if (receiptSetting) {
+            try {
+              const parsed = JSON.parse(receiptSetting.value);
+              if (parsed && typeof parsed === "object" && parsed.headerMessage) {
+                parsed.headerMessage = "";
+                await tx.setting.update({
+                  where: { id: receiptSetting.id },
+                  data: { value: JSON.stringify(parsed) },
+                });
+              }
+            } catch {
+              // preserve as-is if non-JSON
+            }
+          }
+        } else {
+          // Unassign obsolete storeId on surviving active users BEFORE deleting stores (never deletes users!)
+          const unassignRes = await tx.user.updateMany({
+            where: { storeId: { not: null } },
+            data: { storeId: null },
+          });
+          usersUnassignedStoreCount = unassignRes.count;
+        }
 
         deletedCounts["cash_registers"] = (await tx.cashRegister.deleteMany({})).count;
         if (options.injectFailureAfterTable === "cash_registers") {
@@ -2007,7 +2339,48 @@ export async function runHandoverCleanup(
       postUserFingerprint = await computeUserRbacFingerprint(tx);
       postConfigFingerprint = await computeProtectedConfigFingerprint(tx);
 
-      if (freshSetupEnabled && freshPlan) {
+      if (productionHandoverEnabled && prodPlan) {
+        postSuperAdminFingerprintSha256 = await computeSuperAdminCredentialFingerprint(tx, prodPlan.superAdminUserId);
+        if (postSuperAdminFingerprintSha256 !== preTxSuperAdminFp) {
+          throw new Error(
+            "CRITICAL INTEGRITY FAILURE: Protected Super Admin credentials or profile changed during production handover! Rolling back."
+          );
+        }
+        const survivingSuperAdmin = await tx.user.findUnique({
+          where: { id: prodPlan.superAdminUserId },
+          select: { id: true, storeId: true, isActive: true, role: { select: { name: true } } },
+        });
+        if (
+          !survivingSuperAdmin ||
+          !survivingSuperAdmin.isActive ||
+          survivingSuperAdmin.storeId !== null ||
+          survivingSuperAdmin.role?.name !== "SUPER_ADMIN"
+        ) {
+          throw new Error("CRITICAL INTEGRITY FAILURE: Surviving Super Admin role/status verification failed! Rolling back.");
+        }
+        if (postUserFingerprint.userCount !== 1 || postUserFingerprint.roleCount !== 1) {
+          throw new Error(
+            `CRITICAL INTEGRITY FAILURE: Production handover requires exactly 1 user and 1 SUPER_ADMIN role, found users=${postUserFingerprint.userCount}, roles=${postUserFingerprint.roleCount}.`
+          );
+        }
+        const remainingInvoiceSettings = await tx.storeInvoiceSetting.count();
+        const remainingCustomers = await tx.customer.count();
+        const remainingEmployees = await tx.employee.count();
+        const nonZeroAccountCount = await tx.account.count({ where: { balance: { not: 0 } } });
+        if (
+          postConfigFingerprint.storeCount !== 0 ||
+          postConfigFingerprint.warehouseCount !== 0 ||
+          postConfigFingerprint.cashRegisterCount !== 0 ||
+          remainingInvoiceSettings !== 0 ||
+          remainingCustomers !== 0 ||
+          remainingEmployees !== 0 ||
+          nonZeroAccountCount !== 0
+        ) {
+          throw new Error(
+            `CRITICAL INTEGRITY FAILURE: Post-handover residual records detected (stores=${postConfigFingerprint.storeCount}, warehouses=${postConfigFingerprint.warehouseCount}, registers=${postConfigFingerprint.cashRegisterCount}, invoiceSettings=${remainingInvoiceSettings}, customers=${remainingCustomers}, employees=${remainingEmployees}, nonZeroAccounts=${nonZeroAccountCount}).`
+          );
+        }
+      } else if (freshSetupEnabled && freshPlan) {
         postFreshSetupUserIdentityFingerprintSha256 = await computeFreshSetupUserIdentityFingerprint(tx);
         if (postFreshSetupUserIdentityFingerprintSha256 !== preTxFreshUserIdFp) {
           throw new Error(
@@ -2124,6 +2497,7 @@ export async function runHandoverCleanup(
     postCleanupConfigFingerprint: postConfigFingerprint,
     postCleanupProtectedUsersFingerprintSha256: postProtectedUsersFingerprintSha256,
     postCleanupFreshSetupUserIdentityFingerprintSha256: postFreshSetupUserIdentityFingerprintSha256,
+    postCleanupSuperAdminFingerprintSha256: postSuperAdminFingerprintSha256,
     auditLogRecorded: true,
   };
 }
@@ -2154,6 +2528,9 @@ export function parseCleanupArgs(argv: string[]): CleanupCliOptions {
     else if (arg === "--protected-user-ids") opts.protectedUserIds = (argv[++i] || "").split(",").map((s) => s.trim()).filter(Boolean);
     else if (arg === "--fresh-setup") opts.freshSetupMode = true;
     else if (arg === "--confirm-fresh-setup") opts.confirmFreshSetup = true;
+    else if (arg === "--production-handover") opts.productionHandoverMode = true;
+    else if (arg === "--authorize-production-db") opts.authorizeProductionDb = argv[++i];
+    else if (arg === "--super-admin-email") opts.superAdminEmail = argv[++i];
     else if (arg.startsWith("--")) {
       throw new Error(`Unsupported CLI option: "${arg}"`);
     }
