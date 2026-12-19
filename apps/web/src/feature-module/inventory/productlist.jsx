@@ -78,6 +78,9 @@ const ProductList = () => {
 
   const [showImportModal, setShowImportModal] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deletePreview, setDeletePreview] = useState(null);
+  const [deletePreviewLoading, setDeletePreviewLoading] = useState(false);
+  const [deletePreviewError, setDeletePreviewError] = useState("");
   const [deleting, setDeleting] = useState(false);
   const deletingRef = useRef(false);
 
@@ -234,8 +237,34 @@ const ProductList = () => {
     }
   };
 
+  const handleCloseDeleteModal = () => {
+    if (deleting) return;
+    setDeleteTarget(null);
+    setDeletePreview(null);
+    setDeletePreviewError("");
+    setDeletePreviewLoading(false);
+  };
+
+  const handleOpenDeleteModal = async (record) => {
+    setDeleteTarget(record);
+    setDeletePreview(null);
+    setDeletePreviewError("");
+    setDeletePreviewLoading(true);
+    try {
+      const res = await apiClient.get(`/products/${record.id}/delete-preview`);
+      setDeletePreview(res.data?.data || null);
+    } catch (err) {
+      setDeletePreviewError(
+        extractApiError(err, "Unable to verify product stock and transaction history.")
+      );
+    } finally {
+      setDeletePreviewLoading(false);
+    }
+  };
+
   const handleConfirmDelete = async () => {
-    if (!deleteTarget || deletingRef.current || deleting) return;
+    if (!deleteTarget || deletingRef.current || deleting || deletePreviewLoading) return;
+    if (deletePreview?.status === "BLOCKED") return;
     deletingRef.current = true;
     setDeleting(true);
 
@@ -246,10 +275,14 @@ const ProductList = () => {
         res.data?.data?.message ||
         `"${deleteTarget.product}" was removed.`;
       setDeleteTarget(null);
+      setDeletePreview(null);
+      setDeletePreviewError("");
       showNotice("success", msg);
       await fetchProducts({ silent: true });
     } catch (err) {
-      showNotice("danger", extractApiError(err, "Failed to delete product."));
+      const errMsg = extractApiError(err, "Failed to delete product.");
+      setDeletePreviewError(errMsg);
+      showNotice("danger", errMsg);
     } finally {
       deletingRef.current = false;
       setDeleting(false);
@@ -338,7 +371,7 @@ const ProductList = () => {
                 type="button"
                 className="btn btn-link confirm-text p-2 text-danger border-0"
                 title="Delete Product"
-                onClick={() => setDeleteTarget(record)}
+                onClick={() => handleOpenDeleteModal(record)}
               >
                 <Trash2 className="feather-trash-2" />
               </button>
@@ -580,7 +613,7 @@ const ProductList = () => {
         }}
       />
 
-      {/* Safe Product Delete Confirmation Modal */}
+      {/* Safe Product Delete / Archive Confirmation Modal */}
       {deleteTarget && (
         <div
           className="modal fade show d-block"
@@ -592,36 +625,132 @@ const ProductList = () => {
           <div className="modal-dialog modal-dialog-centered">
             <div className="modal-content p-3">
               <div className="modal-body text-center">
-                <span className="rounded-circle d-inline-flex p-2 bg-danger-transparent mb-2">
-                  <i className="ti ti-trash fs-24 text-danger" />
-                </span>
-                <h4 className="fs-20 text-gray-9 fw-bold mb-2 mt-1">Delete Product</h4>
-                <p className="text-gray-6 mb-2 fs-15">
-                  Are you sure you want to remove{" "}
-                  <strong>{deleteTarget.product}</strong> (SKU: <code>{deleteTarget.sku}</code>)?
-                </p>
-                <p className="text-muted fs-12 mb-3">
-                  Products with existing sales, purchases, or stock movements are safely archived to
-                  preserve transaction history.
-                </p>
-                <div className="d-flex justify-content-center gap-2 mt-3">
-                  <button
-                    type="button"
-                    className="btn btn-secondary"
-                    onClick={() => setDeleteTarget(null)}
-                    disabled={deleting}
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-danger"
-                    onClick={handleConfirmDelete}
-                    disabled={deleting}
-                  >
-                    {deleting ? "Removing..." : "Yes, Remove Product"}
-                  </button>
-                </div>
+                {deletePreviewLoading ? (
+                  <>
+                    <div className="spinner-border text-primary mb-3" role="status" />
+                    <h4 className="fs-18 text-gray-9 fw-bold mb-2">Checking Product Eligibility</h4>
+                    <p className="text-muted fs-14 mb-3">
+                      Checking stock and transaction history across all branches for{" "}
+                      <strong>{deleteTarget.product}</strong>...
+                    </p>
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={handleCloseDeleteModal}
+                    >
+                      Cancel
+                    </button>
+                  </>
+                ) : deletePreviewError ? (
+                  <>
+                    <span className="rounded-circle d-inline-flex p-2 bg-danger-transparent mb-2">
+                      <i className="ti ti-alert-circle fs-24 text-danger" />
+                    </span>
+                    <h4 className="fs-20 text-gray-9 fw-bold mb-2 mt-1">Cannot Delete Product</h4>
+                    <div className="alert alert-danger text-start fs-13 mb-3">
+                      {deletePreviewError}
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={handleCloseDeleteModal}
+                    >
+                      Close
+                    </button>
+                  </>
+                ) : deletePreview?.status === "BLOCKED" ? (
+                  <>
+                    <span className="rounded-circle d-inline-flex p-2 bg-warning-transparent mb-2">
+                      <i className="ti ti-package fs-24 text-warning" />
+                    </span>
+                    <h4 className="fs-20 text-gray-9 fw-bold mb-2 mt-1">Cannot Delete Product</h4>
+                    <p className="text-gray-6 mb-2 fs-14">
+                      <strong>{deleteTarget.product}</strong> (SKU: <code>{deleteTarget.sku}</code>)
+                    </p>
+                    <div className="alert alert-warning text-start fs-13 mb-3">
+                      {deletePreview.message}
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={handleCloseDeleteModal}
+                    >
+                      Close
+                    </button>
+                  </>
+                ) : deletePreview?.status === "ARCHIVE" ? (
+                  <>
+                    <span className="rounded-circle d-inline-flex p-2 bg-warning-transparent mb-2">
+                      <i className="ti ti-archive fs-24 text-warning" />
+                    </span>
+                    <h4 className="fs-20 text-gray-9 fw-bold mb-2 mt-1">Archive Product</h4>
+                    <p className="text-gray-6 mb-2 fs-15">
+                      <strong>{deleteTarget.product}</strong> (SKU: <code>{deleteTarget.sku}</code>)
+                    </p>
+                    <p className="text-gray-6 mb-2 fs-14">
+                      This product cannot be permanently deleted because it has transaction history.
+                      Archiving it will remove it from active lists and prevent it from appearing in
+                      new sales or purchases while preserving historical invoices and reports.
+                    </p>
+                    {Array.isArray(deletePreview.reasons) && deletePreview.reasons.length > 0 && (
+                      <p className="text-muted fs-12 mb-3">
+                        Linked history: {deletePreview.reasons.join(", ")}
+                      </p>
+                    )}
+                    <div className="d-flex justify-content-center gap-2 mt-3">
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        onClick={handleCloseDeleteModal}
+                        disabled={deleting}
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-warning"
+                        onClick={handleConfirmDelete}
+                        disabled={deleting}
+                      >
+                        {deleting ? "Archiving..." : "Yes, Archive Product"}
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <span className="rounded-circle d-inline-flex p-2 bg-danger-transparent mb-2">
+                      <i className="ti ti-trash fs-24 text-danger" />
+                    </span>
+                    <h4 className="fs-20 text-gray-9 fw-bold mb-2 mt-1">
+                      Permanently Delete Product
+                    </h4>
+                    <p className="text-gray-6 mb-2 fs-15">
+                      <strong>{deleteTarget.product}</strong> (SKU: <code>{deleteTarget.sku}</code>)
+                    </p>
+                    <p className="text-gray-6 mb-3 fs-14">
+                      Are you sure you want to permanently delete this product? This action cannot
+                      be undone. You will be able to reuse its SKU and Barcode after deletion.
+                    </p>
+                    <div className="d-flex justify-content-center gap-2 mt-3">
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        onClick={handleCloseDeleteModal}
+                        disabled={deleting}
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-danger"
+                        onClick={handleConfirmDelete}
+                        disabled={deleting}
+                      >
+                        {deleting ? "Deleting..." : "Yes, Permanently Delete"}
+                      </button>
+                    </div>
+                  </>
+                )}
               </div>
             </div>
           </div>

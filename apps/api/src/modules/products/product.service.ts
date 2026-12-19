@@ -1,6 +1,6 @@
 import { prisma } from "@dreamspos/database";
 import { ProductCreateInput } from "@dreamspos/shared";
-import { BadRequestError, NotFoundError } from "../../utils/errors";
+import { BadRequestError, ConflictError, NotFoundError } from "../../utils/errors";
 import { resolveWarehouseForStore } from "../../utils/branchScope";
 import { computeCashierDiscountMeta } from "../pos/posDiscountProtection";
 import { assertProductSellingPriceNotBelowCost } from "../../utils/minSellingPrice";
@@ -570,6 +570,313 @@ export class ProductService {
     };
   }
 
+  private async assertUniqueProductIdentifiers(
+    tx: any,
+    params: {
+      sku?: string | null;
+      barcode?: string | null;
+      variants?: Array<{ id?: string; sku?: string | null; barcode?: string | null }>;
+      excludeProductId?: string;
+    }
+  ) {
+    const normalizedSku = typeof params.sku === "string" ? params.sku.trim() : "";
+    const normalizedBarcode = typeof params.barcode === "string" ? params.barcode.trim() : "";
+
+    if (normalizedSku && typeof tx.product?.findFirst === "function") {
+      const existingBySku = await tx.product.findFirst({
+        where: {
+          sku: normalizedSku,
+          ...(params.excludeProductId ? { id: { not: params.excludeProductId } } : {})
+        },
+        select: { id: true, name: true, isActive: true }
+      });
+      if (existingBySku) {
+        if (!existingBySku.isActive) {
+          throw new ConflictError("This SKU belongs to an archived product.");
+        }
+        throw new ConflictError("A product with this SKU already exists.");
+      }
+    }
+
+    if (normalizedBarcode && typeof tx.product?.findFirst === "function") {
+      const existingByBarcode = await tx.product.findFirst({
+        where: {
+          barcode: normalizedBarcode,
+          ...(params.excludeProductId ? { id: { not: params.excludeProductId } } : {})
+        },
+        select: { id: true, name: true, isActive: true }
+      });
+      if (existingByBarcode) {
+        if (!existingByBarcode.isActive) {
+          throw new ConflictError("This barcode belongs to an archived product.");
+        }
+        throw new ConflictError("This barcode is already assigned to another product.");
+      }
+    }
+
+    if (Array.isArray(params.variants) && params.variants.length > 0 && typeof tx.productVariant?.findFirst === "function") {
+      const seenVariantSkus = new Set<string>();
+      const seenVariantBarcodes = new Set<string>();
+
+      for (const variant of params.variants) {
+        const vSku = typeof variant.sku === "string" ? variant.sku.trim() : "";
+        const vBarcode = typeof variant.barcode === "string" && variant.barcode.trim() ? variant.barcode.trim() : vSku;
+
+        if (vSku) {
+          const skuKey = vSku.toLowerCase();
+          if (seenVariantSkus.has(skuKey)) {
+            throw new ConflictError(`Duplicate variant SKU "${vSku}" in the submitted product.`);
+          }
+          seenVariantSkus.add(skuKey);
+
+          const existingVarSku = await tx.productVariant.findFirst({
+            where: {
+              sku: vSku,
+              ...(variant.id ? { id: { not: variant.id } } : {})
+            },
+            select: { id: true, isActive: true, product: { select: { isActive: true } } }
+          });
+          if (existingVarSku) {
+            const archived = !existingVarSku.isActive || existingVarSku.product?.isActive === false;
+            throw new ConflictError(
+              archived
+                ? "This variant SKU belongs to an archived product."
+                : "A product variant with this SKU already exists."
+            );
+          }
+        }
+
+        if (vBarcode) {
+          const bcKey = vBarcode.toLowerCase();
+          if (seenVariantBarcodes.has(bcKey)) {
+            throw new ConflictError(`Duplicate variant barcode "${vBarcode}" in the submitted product.`);
+          }
+          seenVariantBarcodes.add(bcKey);
+
+          const existingVarBarcode = await tx.productVariant.findFirst({
+            where: {
+              barcode: vBarcode,
+              ...(variant.id ? { id: { not: variant.id } } : {})
+            },
+            select: { id: true, isActive: true, product: { select: { isActive: true } } }
+          });
+          if (existingVarBarcode) {
+            const archived = !existingVarBarcode.isActive || existingVarBarcode.product?.isActive === false;
+            throw new ConflictError(
+              archived
+                ? "This barcode belongs to an archived product."
+                : "This barcode is already assigned to another product."
+            );
+          }
+        }
+      }
+    }
+  }
+
+  private async evaluateProductDeletion(tx: any, companyId: string, id: string) {
+    const existing = await tx.product.findFirst({
+      where: { id, companyId },
+      select: {
+        id: true,
+        name: true,
+        sku: true,
+        barcode: true,
+        articleCode: true,
+        isActive: true
+      }
+    });
+    if (!existing) {
+      throw new NotFoundError("Product not found for your company.");
+    }
+
+    const safeCount = async (model: any, where: any): Promise<number> => {
+      if (!model || typeof model.count !== "function") return 0;
+      return Number(await model.count({ where })) || 0;
+    };
+
+    const [stockBalances, variants] = await Promise.all([
+      typeof tx.stockBalance?.findMany === "function"
+        ? tx.stockBalance.findMany({
+            where: { productId: id },
+            select: {
+              warehouseId: true,
+              quantity: true,
+              reservedQuantity: true,
+              warehouse: { select: { name: true } }
+            }
+          })
+        : Promise.resolve([]),
+      typeof tx.productVariant?.findMany === "function"
+        ? tx.productVariant.findMany({
+            where: { productId: id },
+            select: { id: true, sku: true, stockQty: true, isActive: true }
+          })
+        : Promise.resolve([])
+    ]);
+
+    const variantIds = (variants as any[]).map((v) => v.id).filter(Boolean);
+    const productOrVariantWhere =
+      variantIds.length > 0
+        ? { OR: [{ productId: id }, { variantId: { in: variantIds } }] }
+        : { productId: id };
+
+    const [
+      saleItems,
+      salesReturnItems,
+      purchaseItems,
+      purchaseReturnItems,
+      stockMovements,
+      stockAdjustmentItems,
+      stockTransferItems,
+      stockTransferReceiptItems,
+      stockCountItems,
+      damagedStocks,
+      missingStockCases,
+      salesOrderItems,
+      quotationItems
+    ] = await Promise.all([
+      safeCount(tx.saleItem, productOrVariantWhere),
+      safeCount(tx.salesReturnItem, productOrVariantWhere),
+      safeCount(tx.purchaseItem, productOrVariantWhere),
+      safeCount(tx.purchaseReturnItem, productOrVariantWhere),
+      safeCount(tx.stockMovement, { productId: id }),
+      safeCount(tx.stockAdjustmentItem, productOrVariantWhere),
+      safeCount(tx.stockTransferItem, productOrVariantWhere),
+      safeCount(tx.stockTransferReceiptItem, { productId: id }),
+      safeCount(tx.stockCountItem, { productId: id }),
+      safeCount(tx.damagedStock, { productId: id }),
+      safeCount(tx.missingStockCase, { productId: id }),
+      safeCount(tx.salesOrderItem, { productId: id }),
+      safeCount(tx.quotationItem, productOrVariantWhere)
+    ]);
+
+    let totalAvailableStock = 0;
+    let totalReservedStock = 0;
+    const branchesWithStock: Array<{ warehouseId: string; warehouseName: string; quantity: number; reservedQuantity: number }> = [];
+
+    for (const b of stockBalances as any[]) {
+      const qty = Number(b.quantity || 0);
+      const reserved = Number(b.reservedQuantity || 0);
+      if (qty > 0) totalAvailableStock += qty;
+      if (reserved > 0) totalReservedStock += reserved;
+      if (qty > 0 || reserved > 0) {
+        branchesWithStock.push({
+          warehouseId: b.warehouseId,
+          warehouseName: b.warehouse?.name || "Warehouse",
+          quantity: qty,
+          reservedQuantity: reserved
+        });
+      }
+    }
+
+    const totalVariantStock = (variants as any[]).reduce(
+      (sum, v) => sum + Math.max(0, Number(v.stockQty || 0)),
+      0
+    );
+
+    const hasStockOrReservation =
+      totalAvailableStock > 0 || totalReservedStock > 0 || totalVariantStock > 0;
+
+    const dependencies = {
+      saleItems,
+      salesReturnItems,
+      purchaseItems,
+      purchaseReturnItems,
+      stockMovements,
+      stockAdjustmentItems,
+      stockTransferItems,
+      stockTransferReceiptItems,
+      stockCountItems,
+      damagedStocks,
+      missingStockCases,
+      salesOrderItems,
+      quotationItems
+    };
+
+    const reasons: string[] = [];
+    if (saleItems > 0) reasons.push(`${saleItems} sale record(s)`);
+    if (salesReturnItems > 0) reasons.push(`${salesReturnItems} sales return(s)`);
+    if (purchaseItems > 0) reasons.push(`${purchaseItems} purchase record(s)`);
+    if (purchaseReturnItems > 0) reasons.push(`${purchaseReturnItems} purchase return(s)`);
+    if (stockMovements > 0) reasons.push(`${stockMovements} stock movement(s)`);
+    if (stockAdjustmentItems > 0) reasons.push(`${stockAdjustmentItems} stock adjustment(s)`);
+    if (stockTransferItems > 0 || stockTransferReceiptItems > 0) {
+      reasons.push(`${stockTransferItems + stockTransferReceiptItems} stock transfer record(s)`);
+    }
+    if (stockCountItems > 0) reasons.push(`${stockCountItems} stock count record(s)`);
+    if (damagedStocks > 0) reasons.push(`${damagedStocks} damaged stock record(s)`);
+    if (missingStockCases > 0) reasons.push(`${missingStockCases} missing stock case(s)`);
+    if (salesOrderItems > 0) reasons.push(`${salesOrderItems} sales order item(s)`);
+    if (quotationItems > 0) reasons.push(`${quotationItems} quotation item(s)`);
+
+    const totalReferences = Object.values(dependencies).reduce((sum, n) => sum + n, 0);
+
+    if (hasStockOrReservation) {
+      const effectiveStock = Math.max(totalAvailableStock, totalVariantStock);
+      const branchNames = branchesWithStock.map(b => b.warehouseName).filter(Boolean);
+      const branchSummary =
+        branchNames.length > 0 ? ` across ${branchNames.join(", ")}` : "";
+      const reservedNote =
+        totalReservedStock > 0 ? ` (${totalReservedStock} reserved)` : "";
+      return {
+        status: "BLOCKED" as const,
+        canPermanentlyDelete: false,
+        canArchive: false,
+        blockedByStock: true,
+        product: existing,
+        stockSummary: {
+          totalAvailableStock,
+          totalReservedStock,
+          totalVariantStock,
+          branchesWithStock
+        },
+        dependencies,
+        reasons,
+        message: `Cannot delete "${existing.name}" because it still has ${effectiveStock} unit(s) in stock${reservedNote}${branchSummary}. Transfer, sell, or adjust all stock to 0 across all branches before deleting.`
+      };
+    }
+
+    if (totalReferences > 0) {
+      return {
+        status: "ARCHIVE" as const,
+        canPermanentlyDelete: false,
+        canArchive: true,
+        blockedByStock: false,
+        product: existing,
+        stockSummary: {
+          totalAvailableStock: 0,
+          totalReservedStock: 0,
+          totalVariantStock: 0,
+          branchesWithStock: []
+        },
+        dependencies,
+        reasons,
+        message: `This product cannot be permanently deleted because it has transaction history (${reasons.join(", ")}). It will be archived to preserve historical invoices and reports.`
+      };
+    }
+
+    return {
+      status: "DELETE" as const,
+      canPermanentlyDelete: true,
+      canArchive: false,
+      blockedByStock: false,
+      product: existing,
+      stockSummary: {
+        totalAvailableStock: 0,
+        totalReservedStock: 0,
+        totalVariantStock: 0,
+        branchesWithStock: []
+      },
+      dependencies,
+      reasons: [],
+      message: `"${existing.name}" has no stock or transaction history and can be permanently deleted. You will be able to reuse its SKU and Barcode after deletion.`
+    };
+  }
+
+  async getDeletePreview(companyId: string, id: string) {
+    return await this.evaluateProductDeletion(prisma, companyId, id);
+  }
+
   async create(companyId: string, input: ProductCreateInput, userId?: string) {
     // Global minimum selling price protection (applies to ALL roles including Admin & Super Admin)
     assertProductSellingPriceNotBelowCost(input.sellingPrice, input.costPrice, input.name);
@@ -586,18 +893,28 @@ export class ProductService {
     }
 
     return await prisma.$transaction(async tx => {
+      const normalizedSku = typeof input.sku === "string" ? input.sku.trim() : input.sku;
+      const normalizedBarcode =
+        typeof input.barcode === "string" && input.barcode.trim() ? input.barcode.trim() : null;
+
+      await this.assertUniqueProductIdentifiers(tx, {
+        sku: normalizedSku,
+        barcode: normalizedBarcode,
+        variants: input.variants
+      });
+
       const imagesJson = input.images ? JSON.stringify(input.images) : input.image ? JSON.stringify([input.image]) : null;
 
       const product = await tx.product.create({
         data: {
           companyId,
           name: input.name,
-          sku: input.sku,
+          sku: normalizedSku,
           articleCode: input.articleCode,
           season: input.season,
           fabric: input.fabric,
           gender: input.gender,
-          barcode: input.barcode,
+          barcode: normalizedBarcode,
           categoryId: input.categoryId,
           brandId: input.brandId,
           unitId: input.unitId,
@@ -720,12 +1037,23 @@ export class ProductService {
 
       const updateData: any = {};
       if (input.name !== undefined) updateData.name = input.name;
-      if (input.sku !== undefined) updateData.sku = input.sku;
+      if (input.sku !== undefined) updateData.sku = typeof input.sku === "string" ? input.sku.trim() : input.sku;
       if (input.articleCode !== undefined) updateData.articleCode = input.articleCode;
       if (input.season !== undefined) updateData.season = input.season;
       if (input.fabric !== undefined) updateData.fabric = input.fabric;
       if (input.gender !== undefined) updateData.gender = input.gender;
-      if (input.barcode !== undefined) updateData.barcode = input.barcode;
+      if (input.barcode !== undefined) {
+        updateData.barcode = typeof input.barcode === "string" && input.barcode.trim() ? input.barcode.trim() : null;
+      }
+
+      if (input.sku !== undefined || input.barcode !== undefined || (input.variants && input.variants.length > 0)) {
+        await this.assertUniqueProductIdentifiers(tx, {
+          sku: updateData.sku,
+          barcode: updateData.barcode,
+          variants: input.variants,
+          excludeProductId: id
+        });
+      }
       if (input.categoryId !== undefined) updateData.categoryId = input.categoryId;
       if (input.brandId !== undefined) updateData.brandId = input.brandId;
       if (input.unitId !== undefined) updateData.unitId = input.unitId;
@@ -930,71 +1258,99 @@ export class ProductService {
     });
   }
 
-  async delete(companyId: string, id: string) {
+  async delete(companyId: string, id: string, userId?: string) {
     return await prisma.$transaction(async tx => {
-      const existing = await tx.product.findFirst({
-        where: { id, companyId },
-        select: { id: true, name: true, isActive: true }
-      });
-      if (!existing) {
-        throw new NotFoundError("Product not found for your company.");
+      // Acquire InnoDB row-level write locks BEFORE evaluating stock & transaction dependencies
+      // so concurrent POS sales, stock transfers, or stock adjustments on this product serialize cleanly.
+      if (typeof (tx as any).$queryRaw === "function") {
+        await (tx as any)
+          .$queryRaw`SELECT id FROM products WHERE id = ${id} AND company_id = ${companyId} FOR UPDATE`;
+        await (tx as any)
+          .$queryRaw`SELECT id FROM stock_balances WHERE product_id = ${id} FOR UPDATE`;
+        await (tx as any)
+          .$queryRaw`SELECT id FROM product_variants WHERE product_id = ${id} FOR UPDATE`;
       }
 
-      // Check all dependent transaction tables to prevent breaking historical records
-      const [
-        saleItems,
-        salesReturnItems,
-        purchaseItems,
-        purchaseReturnItems,
-        stockMovements,
-        stockAdjustmentItems,
-        stockTransferItems
-      ] = await Promise.all([
-        tx.saleItem.count({ where: { productId: id } }),
-        tx.salesReturnItem.count({ where: { productId: id } }),
-        tx.purchaseItem.count({ where: { productId: id } }),
-        tx.purchaseReturnItem.count({ where: { productId: id } }),
-        tx.stockMovement.count({ where: { productId: id } }),
-        tx.stockAdjustmentItem.count({ where: { productId: id } }),
-        tx.stockTransferItem.count({ where: { productId: id } })
-      ]);
+      const evaluation = await this.evaluateProductDeletion(tx, companyId, id);
+      const existing = evaluation.product;
 
-      const totalReferences =
-        saleItems +
-        salesReturnItems +
-        purchaseItems +
-        purchaseReturnItems +
-        stockMovements +
-        stockAdjustmentItems +
-        stockTransferItems;
+      if (evaluation.status === "BLOCKED") {
+        throw new ConflictError(evaluation.message);
+      }
 
-      if (totalReferences > 0) {
-        await tx.productVariant.updateMany({
-          where: { productId: id },
-          data: { isActive: false }
-        });
+      if (evaluation.status === "ARCHIVE") {
+        if (typeof tx.productVariant?.updateMany === "function") {
+          await tx.productVariant.updateMany({
+            where: { productId: id },
+            data: { isActive: false }
+          });
+        }
         await tx.product.update({
           where: { id },
           data: { isActive: false }
         });
+
+        if (userId && (tx as any).auditLog?.create) {
+          await (tx as any).auditLog.create({
+            data: {
+              userId,
+              action: "PRODUCT_ARCHIVE",
+              entityType: "PRODUCT",
+              entityId: id,
+              oldValues: JSON.stringify({
+                name: existing.name,
+                sku: existing.sku,
+                barcode: existing.barcode,
+                isActive: existing.isActive
+              }),
+              newValues: JSON.stringify({
+                isActive: false,
+                dependencies: evaluation.dependencies
+              })
+            }
+          });
+        }
+
         return {
           action: "ARCHIVED" as const,
           id: existing.id,
           name: existing.name,
-          message: `"${existing.name}" has existing transaction history and was safely archived.`
+          sku: existing.sku,
+          barcode: existing.barcode,
+          dependencies: evaluation.dependencies,
+          message: `This product cannot be permanently deleted because it has transaction history (${evaluation.reasons.join(", ")}). "${existing.name}" was safely archived.`
         };
       }
 
-      // Safe permanent deletion only when product has zero dependent transaction history
+      // Safe permanent deletion only when product has zero stock across all branches and zero transaction history
       await tx.stockBalance.deleteMany({ where: { productId: id } });
       await tx.productVariant.deleteMany({ where: { productId: id } });
       await tx.product.delete({ where: { id } });
+
+      if (userId && (tx as any).auditLog?.create) {
+        await (tx as any).auditLog.create({
+          data: {
+            userId,
+            action: "PRODUCT_DELETE",
+            entityType: "PRODUCT",
+            entityId: id,
+            oldValues: JSON.stringify({
+              name: existing.name,
+              sku: existing.sku,
+              barcode: existing.barcode,
+              articleCode: existing.articleCode
+            })
+          }
+        });
+      }
 
       return {
         action: "DELETED" as const,
         id: existing.id,
         name: existing.name,
-        message: `"${existing.name}" was permanently deleted.`
+        sku: existing.sku,
+        barcode: existing.barcode,
+        message: `"${existing.name}" was permanently deleted. You can now reuse its SKU and Barcode.`
       };
     });
   }

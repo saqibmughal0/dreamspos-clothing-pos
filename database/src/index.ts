@@ -14,3 +14,4 @@ export const prisma =
 global.prisma = prisma;
 
 export * from "@prisma/client";
+export * from "./archivedProductCleanup";

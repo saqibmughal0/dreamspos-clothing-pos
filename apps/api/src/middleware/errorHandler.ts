@@ -61,9 +61,23 @@ export const errorHandler = (
   if (isPrismaError) {
     logger.error(`Database error [${prismaCode || err.name}] at ${req.method} ${req.originalUrl}:`, err.stack || err.message);
     if (prismaCode === "P2002") {
+      const rawTarget = (err as any)?.meta?.target;
+      const targetStr = Array.isArray(rawTarget)
+        ? rawTarget.join(",").toLowerCase()
+        : String(rawTarget || "").toLowerCase();
+
+      let message = "A duplicate record already exists. Please check your input and try again.";
+      if (targetStr.includes("barcode")) {
+        message = "This barcode is already assigned to another product.";
+      } else if (targetStr.includes("sku")) {
+        message = "A product with this SKU already exists.";
+      } else if (targetStr.includes("email")) {
+        message = "A record with this email address already exists.";
+      }
+
       res.status(409).json({
         success: false,
-        message: "A duplicate record already exists. Please check your input and try again."
+        message
       });
       return;
     }

@@ -124,11 +124,22 @@ export class ProductController {
     }
   }
 
+  async getDeletePreview(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const companyId = req.user!.companyId;
+      const id = req.params.id as string;
+      const preview = await productService.getDeletePreview(companyId, id);
+      res.status(200).json({ success: true, data: preview });
+    } catch (err) {
+      next(err);
+    }
+  }
+
   async delete(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const companyId = req.user!.companyId;
       const id = req.params.id as string;
-      const result = await productService.delete(companyId, id);
+      const result = await productService.delete(companyId, id, req.user?.id);
       res.status(200).json({ success: true, data: result, message: result.message });
     } catch (err) {
       next(err);
