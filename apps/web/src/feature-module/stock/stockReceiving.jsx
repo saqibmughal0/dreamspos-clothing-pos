@@ -2,6 +2,8 @@ import React, { useState, useEffect, useCallback, useRef, useMemo } from "react"
 import { useSearchParams } from "react-router-dom";
 import { apiClient } from "../../core/apiClient";
 import CommonFooter from "../../core/common/footer/commonFooter";
+import StockReceivingSlipModal from "./StockReceivingSlipModal";
+import { extractApiError } from "../../core/utils/businessSettings";
 import {
   formatDateFilterLabel,
   formatDateKeyDDMMYYYY,
@@ -64,9 +66,15 @@ const StockReceiving = () => {
 
   const [transfers, setTransfers] = useState([]);
   const [warehouses, setWarehouses] = useState([]);
+  const [businessSettings, setBusinessSettings] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+
+  // Receiving Slip modal state
+  const [slipModalData, setSlipModalData] = useState(null);
+  const [slipAutoPrint, setSlipAutoPrint] = useState(false);
+  const [slipLoadingId, setSlipLoadingId] = useState(null);
 
   // Filters: Search, Date Range (Asia/Karachi), Status, Source, Destination
   const [search, setSearch] = useState("");
@@ -146,13 +154,17 @@ const StockReceiving = () => {
       if (toWhFilter) params.toWarehouseId = toWhFilter;
       if (search.trim()) params.search = search.trim();
 
-      const [rcvRes, whRes] = await Promise.all([
+      const [rcvRes, whRes, settingsRes] = await Promise.all([
         apiClient.get("/inventory/receiving", { params }),
         apiClient.get("/catalog/warehouses"),
+        apiClient.get("/settings").catch(() => ({ data: { data: null } })),
       ]);
       const list = rcvRes.data?.data?.items || [];
       setTransfers(list);
       setWarehouses(whRes.data?.data?.items || []);
+      if (settingsRes.data?.data) {
+        setBusinessSettings(settingsRes.data.data);
+      }
 
       const targetId = searchParams.get("transferId");
       if (targetId) {
@@ -241,6 +253,25 @@ const StockReceiving = () => {
       setError(err?.response?.data?.message || "Failed to record stock receipt.");
     } finally {
       setSubmittingReceive(false);
+    }
+  };
+
+  const handleOpenReceivingSlip = async (tr, { printImmediately = false } = {}) => {
+    if (!tr?.id || !Array.isArray(tr.receipts) || tr.receipts.length === 0) return;
+    setSlipLoadingId(tr.id);
+    setError("");
+    try {
+      const res = await apiClient.get(`/inventory/receiving/${tr.id}/slip`);
+      if (res.data?.success && res.data.data) {
+        setSlipAutoPrint(Boolean(printImmediately));
+        setSlipModalData(res.data.data);
+      } else {
+        setError(res.data?.message || "Unable to load stock receiving slip.");
+      }
+    } catch (err) {
+      setError(extractApiError(err, "Unable to load stock receiving slip."));
+    } finally {
+      setSlipLoadingId(null);
     }
   };
 
@@ -600,7 +631,31 @@ const StockReceiving = () => {
                               </span>
                             </td>
                             <td className="text-end">
-                              <div className="d-inline-flex gap-1">
+                              <div className="d-inline-flex align-items-center gap-1">
+                                {Array.isArray(tr.receipts) && tr.receipts.length > 0 && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      className="btn btn-sm btn-outline-primary"
+                                      title="View Receiving Slip"
+                                      aria-label="View Receiving Slip"
+                                      disabled={slipLoadingId === tr.id}
+                                      onClick={() => handleOpenReceivingSlip(tr, { printImmediately: false })}
+                                    >
+                                      <i className="ti ti-eye" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="btn btn-sm btn-outline-secondary"
+                                      title="Print Receiving Slip"
+                                      aria-label="Print Receiving Slip"
+                                      disabled={slipLoadingId === tr.id}
+                                      onClick={() => handleOpenReceivingSlip(tr, { printImmediately: true })}
+                                    >
+                                      <i className="ti ti-printer" />
+                                    </button>
+                                  </>
+                                )}
                                 {tr.status === "DRAFT" && (
                                   <button
                                     type="button"
@@ -798,6 +853,18 @@ const StockReceiving = () => {
               </div>
             </div>
           </div>
+        )}
+        {/* Read-Only A4 Stock Receiving Slip Modal */}
+        {slipModalData && (
+          <StockReceivingSlipModal
+            slipData={slipModalData}
+            businessSettings={businessSettings}
+            autoPrint={slipAutoPrint}
+            onClose={() => {
+              setSlipModalData(null);
+              setSlipAutoPrint(false);
+            }}
+          />
         )}
       </div>
     </>

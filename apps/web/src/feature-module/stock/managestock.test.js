@@ -7,6 +7,8 @@ import {
   formatStoreOptionLabel,
   getAuthorizedStores,
   getWarehousesForStore,
+  isCentralInventoryUser,
+  isMultiBranchUser,
   resolveWarehouseAfterStoreChange,
 } from "./manageStockFilters";
 
@@ -182,5 +184,31 @@ describe("Manage Stock Store-Wise Filter Helpers", () => {
     expect(
       filterManageStockRows(rows, { selectedStore: "store-old" })
     ).toEqual([]);
+  });
+
+  it("grants multi-branch store/warehouse access to Central Inventory users while keeping unassigned Inventory and Cashier users restricted", () => {
+    const centralInv = { role: "INVENTORY", branchScope: "CENTRAL", storeId: null };
+    const unassignedInv = { role: "INVENTORY", branchScope: "SINGLE_STORE", storeId: null };
+    const singleStoreCashier = { role: "CASHIER", branchScope: "SINGLE_STORE", storeId: "store-azam" };
+    const spoofedCashier = { role: "CASHIER", branchScope: "CENTRAL", storeId: null };
+
+    expect(isCentralInventoryUser(centralInv)).toBe(true);
+    expect(isMultiBranchUser(centralInv)).toBe(true);
+    expect(getAuthorizedStores(stores, centralInv).map((s) => s.id)).toEqual([
+      "store-azam",
+      "store-canal",
+      "store-old",
+    ]);
+
+    expect(isCentralInventoryUser(unassignedInv)).toBe(false);
+    expect(isMultiBranchUser(unassignedInv)).toBe(false);
+    expect(getAuthorizedStores(stores, unassignedInv)).toEqual([]);
+
+    expect(isMultiBranchUser(singleStoreCashier)).toBe(false);
+    expect(getAuthorizedStores(stores, singleStoreCashier).map((s) => s.id)).toEqual(["store-azam"]);
+
+    // Non-INVENTORY role with spoofed CENTRAL flag is still rejected
+    expect(isCentralInventoryUser(spoofedCashier)).toBe(false);
+    expect(isMultiBranchUser(spoofedCashier)).toBe(false);
   });
 });

@@ -51,6 +51,21 @@ export function canDeleteOperationalRecords(user) {
   return role === "SUPER_ADMIN" || role === "ADMIN" || role === "STORE_MANAGER";
 }
 
+export function canEditSales(user) {
+  const role = getEffectiveRole(user);
+  return (
+    role === "SUPER_ADMIN" ||
+    role === "ADMIN" ||
+    role === "STORE_MANAGER" ||
+    role === "CASHIER"
+  );
+}
+
+export function canDeleteOrVoidSales(user) {
+  const role = getEffectiveRole(user);
+  return role === "SUPER_ADMIN" || role === "ADMIN";
+}
+
 /**
  * Default-deny route allowlist for CASHIER role.
  * Any route NOT explicitly listed here is blocked for CASHIER.
@@ -61,7 +76,6 @@ export const CASHIER_ALLOWED_PATHS = new Set([
   "/index",
   // Stock
   "/manage-stocks",
-  "/stock-adjustment",
   "/stock-transfer",
   "/stock-receiving",
   "/stock-count",
@@ -128,14 +142,10 @@ export const ACCOUNTANT_ALLOWED_PATHS = new Set([
   "/index",
   // Sales
   "/sales-list",
-  "/create-sale",
-  "/sales-orders",
   "/customer-credit",
   "/invoice",
   "/invoice-details",
   "/sales-returns",
-  "/quotation-list",
-  "/cash-register-shifts",
   "/online-orders",
   "/pos-orders",
   // Purchases
@@ -225,7 +235,6 @@ export const INVENTORY_ALLOWED_PATHS = new Set([
   "/qrcode",
   // Stock
   "/manage-stocks",
-  "/stock-adjustment",
   "/stock-transfer",
   "/stock-receiving",
   "/stock-count",

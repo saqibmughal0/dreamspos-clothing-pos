@@ -8,6 +8,7 @@ import CommonFooter from "../../core/common/footer/commonFooter";
 import { all_routes } from "../../Router/all_routes";
 import { apiClient } from "../../core/apiClient";
 import { extractApiError } from "../../core/utils/businessSettings";
+import { canDeleteOrVoidSales, getCurrentUser } from "../../core/utils/rbac";
 import {
   exportInvoicesToExcel,
   exportInvoicesToPdf,
@@ -62,6 +63,7 @@ const Invoice = () => {
   const [voiding, setVoiding] = useState(false);
   const [voidError, setVoidError] = useState("");
   const voidingRef = useRef(false);
+  const canVoidSale = canDeleteOrVoidSales(getCurrentUser());
 
   const showNotice = (type, text) => {
     setNotice({ type, text });
@@ -392,21 +394,23 @@ const Invoice = () => {
             >
               <i className="ti ti-printer fs-15" />
             </button>
-            <button
-              type="button"
-              className={`btn btn-link p-2 d-flex align-items-center justify-content-center border rounded bg-transparent ${
-                canVoid ? "text-danger" : "text-muted opacity-50"
-              }`}
-              title={voidTooltip}
-              disabled={!canVoid}
-              onClick={() => {
-                setVoidError("");
-                setVoidReason("");
-                setVoidTarget(record);
-              }}
-            >
-              <i className="ti ti-ban fs-15" />
-            </button>
+            {canVoidSale && (
+              <button
+                type="button"
+                className={`btn btn-link p-2 d-flex align-items-center justify-content-center border rounded bg-transparent ${
+                  canVoid ? "text-danger" : "text-muted opacity-50"
+                }`}
+                title={voidTooltip}
+                disabled={!canVoid}
+                onClick={() => {
+                  setVoidError("");
+                  setVoidReason("");
+                  setVoidTarget(record);
+                }}
+              >
+                <i className="ti ti-ban fs-15" />
+              </button>
+            )}
           </div>
         );
       },
@@ -574,7 +578,7 @@ const Invoice = () => {
       </div>
 
       {/* Safe Void / Cancel Invoice Confirmation Modal */}
-      {voidTarget && (
+      {canVoidSale && voidTarget && (
         <div
           className="modal fade show d-block"
           tabIndex={-1}

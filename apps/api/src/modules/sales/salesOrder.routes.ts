@@ -5,12 +5,18 @@ import { salesOrderController } from "./salesOrder.controller";
 
 export const salesOrderRouter = Router();
 
+const orderAccessRoles = [
+  UserRole.SUPER_ADMIN,
+  UserRole.ADMIN,
+  UserRole.STORE_MANAGER,
+  UserRole.CASHIER,
+];
+
 const orderWriteRoles = [
   UserRole.SUPER_ADMIN,
   UserRole.ADMIN,
   UserRole.STORE_MANAGER,
   UserRole.CASHIER,
-  UserRole.ACCOUNTANT,
 ];
 
 const orderManageRoles = [
@@ -18,6 +24,8 @@ const orderManageRoles = [
   UserRole.ADMIN,
   UserRole.STORE_MANAGER,
 ];
+
+salesOrderRouter.use(requireRoles(orderAccessRoles));
 
 salesOrderRouter.get("/", salesOrderController.list);
 salesOrderRouter.post("/", requireRoles(orderWriteRoles), salesOrderController.create);

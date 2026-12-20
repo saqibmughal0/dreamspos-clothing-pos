@@ -3,7 +3,7 @@ import { prisma } from "@dreamspos/database";
 import { UserRole } from "@dreamspos/shared";
 import { requireRoles } from "../../middleware/auth";
 import { AppError } from "../../utils/errors";
-import { resolveAuthorizedStoreScope, isMultiBranchRole } from "../../utils/branchScope";
+import { resolveReadOnlyStoreScope, hasMultiBranchReadAccess } from "../../utils/branchScope";
 import { storeInvoiceSettingsService } from "../settings/storeInvoiceSettings.service";
 import { settingsService } from "../settings/settings.service";
 
@@ -184,7 +184,7 @@ reportsMuazzamRouter.get(
       const companyId = req.user!.companyId;
       const role = req.user!.role;
       const showFinancials = canViewSensitiveFinancials(role);
-      const storeId = resolveAuthorizedStoreScope(
+      const storeId = resolveReadOnlyStoreScope(
         role,
         req.user!.storeId,
         req.query.storeId ? String(req.query.storeId) : undefined,
@@ -235,7 +235,7 @@ reportsMuazzamRouter.get(
           },
         }),
         prisma.store.findMany({
-          where: { companyId, isActive: true, ...(!isMultiBranchRole(role) && storeId ? { id: storeId } : {}) },
+          where: { companyId, isActive: true, ...(!hasMultiBranchReadAccess(role, req.user?.storeId, req.user?.branchScope) && storeId ? { id: storeId } : {}) },
           select: { id: true, name: true },
           orderBy: { name: "asc" },
         }),
@@ -426,7 +426,7 @@ reportsMuazzamRouter.get(
     try {
       const companyId = req.user!.companyId;
       const role = req.user!.role;
-      const storeId = resolveAuthorizedStoreScope(
+      const storeId = resolveReadOnlyStoreScope(
         role,
         req.user!.storeId,
         req.query.storeId ? String(req.query.storeId) : undefined,
@@ -507,7 +507,7 @@ reportsMuazzamRouter.get(
             select: { id: true, totalAmount: true, paidAmount: true, dueAmount: true, paymentStatus: true },
           }),
           prisma.store.findMany({
-            where: { companyId, isActive: true, ...(!isMultiBranchRole(role) && storeId ? { id: storeId } : {}) },
+            where: { companyId, isActive: true, ...(!hasMultiBranchReadAccess(role, req.user?.storeId, req.user?.branchScope) && storeId ? { id: storeId } : {}) },
             select: { id: true, name: true },
             orderBy: { name: "asc" },
           }),
@@ -697,7 +697,7 @@ reportsMuazzamRouter.get(
     try {
       const companyId = req.user!.companyId;
       const role = req.user!.role;
-      const storeId = resolveAuthorizedStoreScope(
+      const storeId = resolveReadOnlyStoreScope(
         role,
         req.user!.storeId,
         req.query.storeId ? String(req.query.storeId) : undefined,
@@ -737,7 +737,7 @@ reportsMuazzamRouter.get(
           },
         }),
         prisma.store.findMany({
-          where: { companyId, isActive: true, ...(!isMultiBranchRole(role) && storeId ? { id: storeId } : {}) },
+          where: { companyId, isActive: true, ...(!hasMultiBranchReadAccess(role, req.user?.storeId, req.user?.branchScope) && storeId ? { id: storeId } : {}) },
           select: { id: true, name: true },
           orderBy: { name: "asc" },
         }),
@@ -889,7 +889,7 @@ reportsMuazzamRouter.get(
     try {
       const companyId = req.user!.companyId;
       const role = req.user!.role;
-      const storeId = resolveAuthorizedStoreScope(
+      const storeId = resolveReadOnlyStoreScope(
         role,
         req.user!.storeId,
         req.query.storeId ? String(req.query.storeId) : undefined,
@@ -929,7 +929,7 @@ reportsMuazzamRouter.get(
           },
         }),
         prisma.store.findMany({
-          where: { companyId, isActive: true, ...(!isMultiBranchRole(role) && storeId ? { id: storeId } : {}) },
+          where: { companyId, isActive: true, ...(!hasMultiBranchReadAccess(role, req.user?.storeId, req.user?.branchScope) && storeId ? { id: storeId } : {}) },
           select: { id: true, name: true },
           orderBy: { name: "asc" },
         }),
@@ -1078,11 +1078,12 @@ reportsMuazzamRouter.get(
       const companyId = req.user!.companyId;
       const role = req.user!.role;
       const showCost = canViewSensitiveFinancials(role);
-      const storeId = resolveAuthorizedStoreScope(
+      const storeId = resolveReadOnlyStoreScope(
         role,
         req.user!.storeId,
         req.query.storeId ? String(req.query.storeId) : undefined,
-        "Forbidden: You cannot view inventory reports for another store/branch."
+        "Forbidden: You cannot view inventory reports for another store/branch.",
+        req.user!.branchScope
       );
       const { start, end, period, startDateStr, endDateStr } = resolveReportDateBounds(req.query);
       const productIdFilter = req.query.productId ? String(req.query.productId).trim() : "";
@@ -1091,7 +1092,7 @@ reportsMuazzamRouter.get(
       // Strictly store-linked warehouses ONLY (never mix central warehouse stock with store stock)
       const [stores, storeWarehouses, products, reportBranding] = await Promise.all([
         prisma.store.findMany({
-          where: { companyId, isActive: true, ...(!isMultiBranchRole(role) && storeId ? { id: storeId } : {}) },
+          where: { companyId, isActive: true, ...(!hasMultiBranchReadAccess(role, req.user?.storeId, req.user?.branchScope) && storeId ? { id: storeId } : {}) },
           select: { id: true, name: true },
           orderBy: { name: "asc" },
         }),
@@ -1341,11 +1342,12 @@ reportsMuazzamRouter.get(
       const companyId = req.user!.companyId;
       const role = req.user!.role;
       const showCost = canViewSensitiveFinancials(role);
-      const storeId = resolveAuthorizedStoreScope(
+      const storeId = resolveReadOnlyStoreScope(
         role,
         req.user!.storeId,
         req.query.storeId ? String(req.query.storeId) : undefined,
-        "Forbidden: You cannot view stock audit reports for another store/branch."
+        "Forbidden: You cannot view stock audit reports for another store/branch.",
+        req.user!.branchScope
       );
       const { start, end, period, startDateStr, endDateStr } = resolveReportDateBounds(req.query);
       const statusFilter = req.query.status ? String(req.query.status).trim().toUpperCase() : "";
@@ -1370,7 +1372,7 @@ reportsMuazzamRouter.get(
           },
         }),
         prisma.store.findMany({
-          where: { companyId, isActive: true, ...(!isMultiBranchRole(role) && storeId ? { id: storeId } : {}) },
+          where: { companyId, isActive: true, ...(!hasMultiBranchReadAccess(role, req.user?.storeId, req.user?.branchScope) && storeId ? { id: storeId } : {}) },
           select: { id: true, name: true },
           orderBy: { name: "asc" },
         }),

@@ -10,9 +10,18 @@ export function getCurrentUserFromStorage() {
   }
 }
 
+export function isCentralInventoryUser(user) {
+  if (!user || !user.role) return false;
+  return (
+    String(user.role).trim().toUpperCase() === "INVENTORY" &&
+    String(user.branchScope || "").trim().toUpperCase() === "CENTRAL"
+  );
+}
+
 export function isMultiBranchUser(user) {
   if (!user || !user.role) return true;
-  return MULTI_BRANCH_ROLES.has(String(user.role).toUpperCase());
+  if (MULTI_BRANCH_ROLES.has(String(user.role).toUpperCase())) return true;
+  return isCentralInventoryUser(user);
 }
 
 export function formatStoreOptionLabel(store) {

@@ -21,8 +21,12 @@ import {
   verifyOtpHash
 } from "../../utils/security";
 import {
+  CENTRAL_ASSIGNABLE_ROLES,
+  CENTRAL_BRANCH_SCOPE,
+  SINGLE_STORE_BRANCH_SCOPE,
   USER_REGISTER_SETTING_GROUP,
   formatRegisterDisplay,
+  normalizeUserBranchScope,
   setUserAssignedRegisterId,
 } from "../../utils/branchScope";
 
@@ -50,6 +54,8 @@ export class UserService {
       throw new NotFoundError("User not found");
     }
 
+    const effectiveRole = resolveEffectiveRole(user.email, user.role.name as UserRole);
+    const branchScope = normalizeUserBranchScope(effectiveRole, (user as any).branchScope);
     return {
       id: user.id,
       name: user.name,
@@ -57,11 +63,12 @@ export class UserService {
       pendingEmail: user.pendingEmail,
       phone: user.phone || "",
       avatar: user.avatar,
-      role: resolveEffectiveRole(user.email, user.role.name as UserRole),
+      role: effectiveRole,
       companyId: user.companyId,
       companyName: user.company?.name || "M. BILAL",
-      storeId: user.storeId,
-      storeName: user.store?.name || "Main Store",
+      storeId: branchScope === CENTRAL_BRANCH_SCOPE ? null : user.storeId,
+      branchScope,
+      storeName: branchScope === CENTRAL_BRANCH_SCOPE ? "Central (All Stores)" : (user.store?.name || "Main Store"),
       emailVerified: user.emailVerified,
       googleLinked: !!user.googleId,
       isActive: user.isActive,
@@ -545,7 +552,9 @@ export class UserService {
     assignedRegister?: { id: string; name: string; terminalId: string; storeId: string } | null
   ) {
     const effectiveRole = resolveEffectiveRole(u.email, u.role?.name as UserRole);
-    const regDisplay = assignedRegister ? formatRegisterDisplay(assignedRegister) : null;
+    const branchScope = normalizeUserBranchScope(effectiveRole, u.branchScope);
+    const isCentral = branchScope === CENTRAL_BRANCH_SCOPE;
+    const regDisplay = !isCentral && assignedRegister ? formatRegisterDisplay(assignedRegister) : null;
     return {
       id: u.id,
       name: u.name,
@@ -558,9 +567,10 @@ export class UserService {
       isActive: u.isActive,
       status: u.isActive ? "Active" : "Inactive",
       emailVerified: u.emailVerified,
-      storeId: u.storeId || null,
-      storeName: u.store?.name || "—",
-      registerId: assignedRegister?.id || null,
+      storeId: isCentral ? null : (u.storeId || null),
+      branchScope,
+      storeName: isCentral ? "Central (All Stores)" : (u.store?.name || "—"),
+      registerId: isCentral ? null : (assignedRegister?.id || null),
       registerName: regDisplay?.registerName || null,
       registerNumber: regDisplay?.registerNumber || null,
       registerReference: regDisplay?.registerReference || null,
@@ -689,6 +699,7 @@ export class UserService {
       password?: string;
       description?: string;
       storeId?: string;
+      branchScope?: string;
       registerId?: string;
     },
     avatarFile?: { buffer: Buffer; originalname: string }
@@ -774,15 +785,33 @@ export class UserService {
       });
     }
 
+    // Resolve explicit Central vs Single-Store assignment (Central is strictly INVENTORY and ACCOUNTANT roles only)
+    const rawStoreId = typeof input.storeId === "string" ? input.storeId.trim() : "";
+    const rawBranchScope = typeof input.branchScope === "string" ? input.branchScope.trim().toUpperCase() : "";
+    const requestedCentral =
+      rawBranchScope === CENTRAL_BRANCH_SCOPE || rawStoreId.toUpperCase() === CENTRAL_BRANCH_SCOPE;
+
+    if (requestedCentral && !CENTRAL_ASSIGNABLE_ROLES.has(requestedRole)) {
+      throw new BadRequestError(
+        "Central (All Stores) assignment is only available for Inventory and Accountant roles."
+      );
+    }
+
+    const branchScope: "CENTRAL" | "SINGLE_STORE" = requestedCentral
+      ? CENTRAL_BRANCH_SCOPE
+      : SINGLE_STORE_BRANCH_SCOPE;
+
     // Resolve store assignment (validate company ownership)
     let storeId: string | null = null;
-    if (input.storeId && String(input.storeId).trim()) {
+    if (requestedCentral) {
+      storeId = null;
+    } else if (rawStoreId) {
       const store = await prisma.store.findFirst({
-        where: { id: String(input.storeId).trim(), companyId },
+        where: { id: rawStoreId, companyId },
       });
       if (!store) throw new BadRequestError("Selected store was not found for this company.");
       storeId = store.id;
-    } else {
+    } else if (input.storeId === undefined && !CENTRAL_ASSIGNABLE_ROLES.has(requestedRole)) {
       const firstStore = await prisma.store.findFirst({
         where: { companyId },
         orderBy: { createdAt: "asc" },
@@ -790,9 +819,9 @@ export class UserService {
       storeId = firstStore?.id || null;
     }
 
-    // Validate optional registerId strictly against assigned storeId (prevent cross-branch register assignment)
+    // Validate optional registerId strictly against assigned storeId (never assigned for Central users)
     let resolvedRegister: any = null;
-    if (input.registerId && String(input.registerId).trim()) {
+    if (!requestedCentral && input.registerId && String(input.registerId).trim()) {
       const reg = await prisma.cashRegister.findFirst({
         where: { id: String(input.registerId).trim(), isActive: true, store: { companyId } },
       });
@@ -866,6 +895,7 @@ export class UserService {
           id: tempUserId,
           companyId,
           storeId,
+          branchScope,
           roleId: roleRecord.id,
           name,
           email,
@@ -903,6 +933,8 @@ export class UserService {
             email: createdUser.email,
             phone: createdUser.phone,
             role: requestedRole,
+            storeId,
+            branchScope,
             isActive: true,
           }),
         },
@@ -935,6 +967,7 @@ export class UserService {
       isActive?: boolean | string;
       description?: string;
       storeId?: string | null;
+      branchScope?: string | null;
       registerId?: string | null;
     },
     avatarFile?: { buffer: Buffer; originalname: string }
@@ -1051,29 +1084,91 @@ export class UserService {
       nextDescription = desc;
     }
 
-    // Validate optional store / branch reassignment
+    // Determine final effective role after any role change
+    const nextEffectiveRole =
+      input.role !== undefined && String(input.role).trim() !== ""
+        ? (String(input.role).trim().toUpperCase() as UserRole)
+        : currentEffectiveRole;
+
+    const prevBranchScope = normalizeUserBranchScope(currentEffectiveRole, (target as any).branchScope);
+
+    // Validate explicit Central vs Single-Store branch assignment
+    const rawUpdateStoreId =
+      input.storeId !== undefined && input.storeId !== null ? String(input.storeId).trim() : undefined;
+    const rawUpdateScope =
+      input.branchScope !== undefined && input.branchScope !== null
+        ? String(input.branchScope).trim().toUpperCase()
+        : undefined;
+
+    const requestedCentralUpdate =
+      rawUpdateScope === CENTRAL_BRANCH_SCOPE ||
+      (rawUpdateStoreId !== undefined && rawUpdateStoreId.toUpperCase() === CENTRAL_BRANCH_SCOPE);
+
+    if (requestedCentralUpdate && !CENTRAL_ASSIGNABLE_ROLES.has(nextEffectiveRole)) {
+      throw new BadRequestError(
+        "Central (All Stores) assignment is only available for Inventory and Accountant roles."
+      );
+    }
+
+    let nextBranchScope: "CENTRAL" | "SINGLE_STORE" = prevBranchScope;
     let effectiveStoreId: string | null = target.storeId || null;
-    if (input.storeId !== undefined) {
-      const cleanStoreId = input.storeId ? String(input.storeId).trim() : "";
-      if (cleanStoreId) {
-        const store = await prisma.store.findFirst({
-          where: { id: cleanStoreId, companyId },
-        });
-        if (!store) {
-          throw new BadRequestError("Selected store/branch was not found for this company.");
+
+    if (requestedCentralUpdate) {
+      nextBranchScope = CENTRAL_BRANCH_SCOPE;
+      updateData.branchScope = CENTRAL_BRANCH_SCOPE;
+      updateData.storeId = null;
+      effectiveStoreId = null;
+    } else if (!CENTRAL_ASSIGNABLE_ROLES.has(nextEffectiveRole)) {
+      // Role is not INVENTORY/ACCOUNTANT (or changed away from them) -> automatically revoke CENTRAL scope
+      if (prevBranchScope === CENTRAL_BRANCH_SCOPE || rawUpdateScope === SINGLE_STORE_BRANCH_SCOPE) {
+        nextBranchScope = SINGLE_STORE_BRANCH_SCOPE;
+        updateData.branchScope = SINGLE_STORE_BRANCH_SCOPE;
+      }
+      if (input.storeId !== undefined) {
+        const cleanStoreId = rawUpdateStoreId || "";
+        if (cleanStoreId) {
+          const store = await prisma.store.findFirst({
+            where: { id: cleanStoreId, companyId },
+          });
+          if (!store) {
+            throw new BadRequestError("Selected store/branch was not found for this company.");
+          }
+          updateData.storeId = store.id;
+          effectiveStoreId = store.id;
+        } else {
+          updateData.storeId = null;
+          effectiveStoreId = null;
         }
-        updateData.storeId = store.id;
-        effectiveStoreId = store.id;
-      } else {
-        updateData.storeId = null;
-        effectiveStoreId = null;
+      }
+    } else {
+      // INVENTORY role explicitly switching to Unassigned or a single store
+      if (rawUpdateScope === SINGLE_STORE_BRANCH_SCOPE || input.storeId !== undefined) {
+        nextBranchScope = SINGLE_STORE_BRANCH_SCOPE;
+        updateData.branchScope = SINGLE_STORE_BRANCH_SCOPE;
+        const cleanStoreId = rawUpdateStoreId || "";
+        if (cleanStoreId) {
+          const store = await prisma.store.findFirst({
+            where: { id: cleanStoreId, companyId },
+          });
+          if (!store) {
+            throw new BadRequestError("Selected store/branch was not found for this company.");
+          }
+          updateData.storeId = store.id;
+          effectiveStoreId = store.id;
+        } else {
+          updateData.storeId = null;
+          effectiveStoreId = null;
+        }
       }
     }
 
-    // Validate optional register reassignment strictly against effectiveStoreId
+    // Validate optional register reassignment strictly against effectiveStoreId (cleared for Central users)
     let resolvedRegister: any = null;
     let shouldUpdateRegisterPref = false;
-    if (input.registerId !== undefined) {
+    if (nextBranchScope === CENTRAL_BRANCH_SCOPE) {
+      shouldUpdateRegisterPref = true;
+      resolvedRegister = null;
+    } else if (input.registerId !== undefined) {
       shouldUpdateRegisterPref = true;
       const cleanRegId = input.registerId ? String(input.registerId).trim() : "";
       if (cleanRegId) {
@@ -1121,11 +1216,21 @@ export class UserService {
       await setUserAssignedRegisterId(prisma, companyId, target.id, resolvedRegister?.id || null);
     }
 
+    const assignmentChanged =
+      nextEffectiveRole !== currentEffectiveRole ||
+      nextBranchScope !== prevBranchScope ||
+      effectiveStoreId !== (target.storeId || null);
+
     if (nextActive === false) {
       await prisma.refreshToken.deleteMany({ where: { userId: target.id } });
       markUserDeactivated(target.id);
     } else if (nextActive === true) {
       markUserActivated(target.id);
+    }
+
+    // Revoke refresh tokens whenever role, store, or Central branchScope changes so stale sessions refresh
+    if (assignmentChanged && nextActive !== false && prisma.refreshToken?.deleteMany) {
+      await prisma.refreshToken.deleteMany({ where: { userId: target.id } });
     }
 
     if (nextDescription !== undefined) {
@@ -1150,12 +1255,16 @@ export class UserService {
           name: target.name,
           phone: target.phone,
           role: currentEffectiveRole,
+          storeId: target.storeId || null,
+          branchScope: prevBranchScope,
           isActive: target.isActive,
         }),
         newValues: JSON.stringify({
           name: updated.name,
           phone: updated.phone,
           role: resolveEffectiveRole(updated.email, updated.role.name as UserRole),
+          storeId: updated.storeId || null,
+          branchScope: nextBranchScope,
           isActive: updated.isActive,
         }),
       },

@@ -118,7 +118,6 @@ import Customers from "../feature-module/people/customers";
 import Suppliers from "../feature-module/people/suppliers";
 import StoreList from "../core/modals/peoples/storelist";
 import Managestock from "../feature-module/stock/managestock";
-import StockAdjustment from "../feature-module/stock/stockAdjustment";
 import StockTransfer from "../feature-module/stock/stockTransfer";
 import StockReceiving from "../feature-module/stock/stockReceiving";
 import StockCount from "../feature-module/stock/stockCount";
@@ -1200,7 +1199,7 @@ export const publicRoutes = [
     id: 88,
     path: routes.stockadjustment,
     name: "stockadjustment",
-    element: <StockAdjustment />,
+    element: <Navigate to={routes.managestock} replace />,
     route: Route,
   },
   {

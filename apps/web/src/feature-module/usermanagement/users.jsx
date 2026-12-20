@@ -8,6 +8,10 @@ import CollapesIcon from "../../core/common/tooltip-content/collapes";
 import CommonFooter from "../../core/common/footer/commonFooter";
 import { apiClient } from "../../core/apiClient";
 
+const CENTRAL_ELIGIBLE_ROLES = new Set(["INVENTORY", "ACCOUNTANT"]);
+const isCentralEligibleRole = (role) =>
+  CENTRAL_ELIGIBLE_ROLES.has(String(role || "").trim().toUpperCase());
+
 const ASSIGNABLE_ROLE_OPTIONS = [
   { value: "ADMIN", label: "Admin" },
   { value: "CASHIER", label: "Cashier" },
@@ -270,8 +274,11 @@ const Users = () => {
       fd.append("phone", addForm.phone.trim());
       fd.append("email", addForm.email.trim().toLowerCase());
       fd.append("role", addForm.role.value);
-      if (addForm.storeId) fd.append("storeId", addForm.storeId);
-      if (addForm.registerId) fd.append("registerId", addForm.registerId);
+      const isCentralAdd =
+        isCentralEligibleRole(addForm.role.value) && addForm.storeId === "CENTRAL";
+      fd.append("branchScope", isCentralAdd ? "CENTRAL" : "SINGLE_STORE");
+      fd.append("storeId", isCentralAdd ? "" : addForm.storeId || "");
+      if (!isCentralAdd && addForm.registerId) fd.append("registerId", addForm.registerId);
       fd.append("password", addForm.password);
       fd.append("description", addForm.description.trim());
 
@@ -294,9 +301,11 @@ const Users = () => {
 
   const handleOpenEditModal = (record) => {
     setEditUser(record);
-    const storeRegs = record.storeId ? getRegistersForStore(record.storeId) : [];
-    const autoRegId =
-      record.registerId || (storeRegs.length === 1 ? storeRegs[0].id : "");
+    const isCentralRecord = isCentralEligibleRole(record.role) && record.branchScope === "CENTRAL";
+    const storeRegs = !isCentralRecord && record.storeId ? getRegistersForStore(record.storeId) : [];
+    const autoRegId = isCentralRecord
+      ? ""
+      : record.registerId || (storeRegs.length === 1 ? storeRegs[0].id : "");
     setEditForm({
       name: record.name || "",
       phone: record.phone || "",
@@ -305,7 +314,7 @@ const Users = () => {
           value: record.role,
           label: formatRoleLabel(record.role),
         },
-      storeId: record.storeId || "",
+      storeId: isCentralRecord ? "CENTRAL" : (record.storeId || ""),
       registerId: autoRegId,
       isActive: Boolean(record.isActive),
       description: record.description || "",
@@ -343,8 +352,11 @@ const Users = () => {
       fd.append("name", editForm.name.trim());
       fd.append("phone", editForm.phone.trim());
       fd.append("description", editForm.description.trim());
-      fd.append("storeId", editForm.storeId || "");
-      fd.append("registerId", editForm.registerId || "");
+      const effectiveEditRole = editForm.role?.value || editUser.role;
+      const isCentralEdit = isCentralEligibleRole(effectiveEditRole) && editForm.storeId === "CENTRAL";
+      fd.append("branchScope", isCentralEdit ? "CENTRAL" : "SINGLE_STORE");
+      fd.append("storeId", isCentralEdit ? "" : editForm.storeId || "");
+      fd.append("registerId", isCentralEdit ? "" : editForm.registerId || "");
       if (!editUser.isPrimarySuperAdmin && editUser.role !== "SUPER_ADMIN") {
         if (editForm.role?.value) fd.append("role", editForm.role.value);
         fd.append("isActive", String(editForm.isActive));
@@ -432,14 +444,26 @@ const Users = () => {
     {
       title: "Branch / Register",
       dataIndex: "storeName",
-      render: (_text, record) => (
-        <div>
-          <span className="fw-medium text-dark fs-13">
-            {record.storeName || "—"}
-            {record.registerReference ? ` — ${record.registerReference}` : ""}
-          </span>
-        </div>
-      ),
+      render: (_text, record) => {
+        const isCentral = isCentralEligibleRole(record.role) && record.branchScope === "CENTRAL";
+        return (
+          <div>
+            {isCentral ? (
+              <div className="d-flex flex-column align-items-start gap-1">
+                <span className="badge bg-info-subtle text-info border border-info-subtle fs-12">
+                  Central (All Stores)
+                </span>
+                <small className="text-muted fs-11">Register: Not Required</small>
+              </div>
+            ) : (
+              <span className="fw-medium text-dark fs-13">
+                {record.storeName || "—"}
+                {record.registerReference ? ` — ${record.registerReference}` : ""}
+              </span>
+            )}
+          </div>
+        );
+      },
       sorter: (a, b) => (a.storeName || "").localeCompare(b.storeName || ""),
     },
     {
@@ -715,7 +739,17 @@ const Users = () => {
                         classNamePrefix="react-select"
                         options={ASSIGNABLE_ROLE_OPTIONS}
                         value={addForm.role}
-                        onChange={(opt) => setAddForm({ ...addForm, role: opt })}
+                        onChange={(opt) => {
+                          const nextRoleVal = opt?.value || "";
+                          const shouldResetCentral =
+                            addForm.storeId === "CENTRAL" && !isCentralEligibleRole(nextRoleVal);
+                          setAddForm({
+                            ...addForm,
+                            role: opt,
+                            storeId: shouldResetCentral ? "" : addForm.storeId,
+                            registerId: shouldResetCentral ? "" : addForm.registerId,
+                          });
+                        }}
                         placeholder="Select Role"
                         {...portalProps}
                       />
@@ -724,13 +758,21 @@ const Users = () => {
 
                     <div className="col-md-6">
                       <label className="form-label fw-medium">
-                        Assigned Store / Branch <span className="text-danger">*</span>
+                        Assigned Store / Branch
                       </label>
                       <select
                         className="form-select"
                         value={addForm.storeId}
                         onChange={(e) => {
                           const nextStoreId = e.target.value;
+                          if (nextStoreId === "CENTRAL") {
+                            setAddForm({
+                              ...addForm,
+                              storeId: "CENTRAL",
+                              registerId: "",
+                            });
+                            return;
+                          }
                           const regs = getRegistersForStore(nextStoreId);
                           setAddForm({
                             ...addForm,
@@ -739,7 +781,10 @@ const Users = () => {
                           });
                         }}
                       >
-                        <option value="">Select Store / Branch</option>
+                        <option value="">Unassigned</option>
+                        {isCentralEligibleRole(addForm.role?.value) && (
+                          <option value="CENTRAL">Central (All Stores)</option>
+                        )}
                         {stores.map((st) => (
                           <option key={st.id} value={st.id}>
                             {st.name}
@@ -752,18 +797,24 @@ const Users = () => {
                       <label className="form-label fw-medium">Assigned Cash Register</label>
                       <select
                         className="form-select"
-                        value={addForm.registerId}
+                        value={addForm.storeId === "CENTRAL" ? "" : addForm.registerId}
                         onChange={(e) => setAddForm({ ...addForm, registerId: e.target.value })}
-                        disabled={!addForm.storeId}
+                        disabled={!addForm.storeId || addForm.storeId === "CENTRAL"}
                       >
-                        <option value="">Auto-select branch register</option>
-                        {getRegistersForStore(addForm.storeId).map((reg) => (
-                          <option key={reg.id} value={reg.id}>
-                            {reg.name} ({reg.terminalId})
-                          </option>
-                        ))}
+                        {addForm.storeId === "CENTRAL" ? (
+                          <option value="">Not Required — Central User</option>
+                        ) : (
+                          <>
+                            <option value="">Auto-select branch register</option>
+                            {getRegistersForStore(addForm.storeId).map((reg) => (
+                              <option key={reg.id} value={reg.id}>
+                                {reg.name} ({reg.terminalId})
+                              </option>
+                            ))}
+                          </>
+                        )}
                       </select>
-                      {addForm.storeId && getRegistersForStore(addForm.storeId).length === 0 && (
+                      {addForm.storeId && addForm.storeId !== "CENTRAL" && getRegistersForStore(addForm.storeId).length === 0 && (
                         <small className="text-warning d-block mt-1">
                           No active cash register configured for this branch yet. Configure one in Settings → App Settings → POS.
                         </small>
@@ -904,10 +955,24 @@ const Users = () => {
                     <tr>
                       <th>Branch / Store</th>
                       <td>
-                        {viewUser.storeName || "—"}
-                        {viewUser.registerReference ? ` (${viewUser.registerReference})` : ""}
+                        {isCentralEligibleRole(viewUser.role) && viewUser.branchScope === "CENTRAL" ? (
+                          <span className="badge bg-info-subtle text-info border border-info-subtle">
+                            Central (All Stores)
+                          </span>
+                        ) : (
+                          <>
+                            {viewUser.storeName || "—"}
+                            {viewUser.registerReference ? ` (${viewUser.registerReference})` : ""}
+                          </>
+                        )}
                       </td>
                     </tr>
+                    {isCentralEligibleRole(viewUser.role) && viewUser.branchScope === "CENTRAL" && (
+                      <tr>
+                        <th>Cash Register</th>
+                        <td className="text-muted">Not Required — Central User</td>
+                      </tr>
+                    )}
                     <tr>
                       <th>Status</th>
                       <td>{viewUser.status}</td>
@@ -1005,7 +1070,17 @@ const Users = () => {
                         classNamePrefix="react-select"
                         options={ASSIGNABLE_ROLE_OPTIONS}
                         value={editForm.role}
-                        onChange={(opt) => setEditForm({ ...editForm, role: opt })}
+                        onChange={(opt) => {
+                          const nextRoleVal = opt?.value || "";
+                          const shouldResetCentral =
+                            editForm.storeId === "CENTRAL" && !isCentralEligibleRole(nextRoleVal);
+                          setEditForm({
+                            ...editForm,
+                            role: opt,
+                            storeId: shouldResetCentral ? "" : editForm.storeId,
+                            registerId: shouldResetCentral ? "" : editForm.registerId,
+                          });
+                        }}
                         isDisabled={editUser.isPrimarySuperAdmin || editUser.role === "SUPER_ADMIN"}
                         {...portalProps}
                       />
@@ -1038,6 +1113,14 @@ const Users = () => {
                         value={editForm.storeId}
                         onChange={(e) => {
                           const nextStoreId = e.target.value;
+                          if (nextStoreId === "CENTRAL") {
+                            setEditForm({
+                              ...editForm,
+                              storeId: "CENTRAL",
+                              registerId: "",
+                            });
+                            return;
+                          }
                           const regs = getRegistersForStore(nextStoreId);
                           setEditForm({
                             ...editForm,
@@ -1047,6 +1130,9 @@ const Users = () => {
                         }}
                       >
                         <option value="">Unassigned</option>
+                        {isCentralEligibleRole(editForm.role?.value) && (
+                          <option value="CENTRAL">Central (All Stores)</option>
+                        )}
                         {stores.map((st) => (
                           <option key={st.id} value={st.id}>
                             {st.name}
@@ -1059,18 +1145,24 @@ const Users = () => {
                       <label className="form-label fw-medium">Assigned Cash Register</label>
                       <select
                         className="form-select"
-                        value={editForm.registerId}
+                        value={editForm.storeId === "CENTRAL" ? "" : editForm.registerId}
                         onChange={(e) => setEditForm({ ...editForm, registerId: e.target.value })}
-                        disabled={!editForm.storeId}
+                        disabled={!editForm.storeId || editForm.storeId === "CENTRAL"}
                       >
-                        <option value="">Auto-select branch register</option>
-                        {getRegistersForStore(editForm.storeId).map((reg) => (
-                          <option key={reg.id} value={reg.id}>
-                            {reg.name} ({reg.terminalId})
-                          </option>
-                        ))}
+                        {editForm.storeId === "CENTRAL" ? (
+                          <option value="">Not Required — Central User</option>
+                        ) : (
+                          <>
+                            <option value="">Auto-select branch register</option>
+                            {getRegistersForStore(editForm.storeId).map((reg) => (
+                              <option key={reg.id} value={reg.id}>
+                                {reg.name} ({reg.terminalId})
+                              </option>
+                            ))}
+                          </>
+                        )}
                       </select>
-                      {editForm.storeId && getRegistersForStore(editForm.storeId).length === 0 && (
+                      {editForm.storeId && editForm.storeId !== "CENTRAL" && getRegistersForStore(editForm.storeId).length === 0 && (
                         <small className="text-warning d-block mt-1">
                           No active cash register configured for this branch yet. Configure one in Settings → App Settings → POS.
                         </small>

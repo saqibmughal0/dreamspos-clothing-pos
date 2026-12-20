@@ -3,6 +3,7 @@ import jwt from "jsonwebtoken";
 import { prisma } from "@dreamspos/database";
 import { config } from "../config";
 import { UserRole, hasPermission } from "@dreamspos/shared";
+import { normalizeUserBranchScope } from "../utils/branchScope";
 
 export const PRIMARY_SUPER_ADMIN_EMAIL = "hmsaqibmughal@gmail.com";
 
@@ -31,6 +32,7 @@ export interface AuthenticatedUser {
   id: string;
   companyId: string;
   storeId?: string | null;
+  branchScope?: "CENTRAL" | "SINGLE_STORE" | string | null;
   role: UserRole;
   email: string;
 }
@@ -63,20 +65,23 @@ export const authenticate = async (req: Request, res: Response, next: NextFuncti
       try {
         const dbUser = await prisma.user.findUnique({
           where: { id: payload.id },
-          select: { isActive: true, email: true, storeId: true, role: { select: { name: true } } },
+          select: { isActive: true, email: true, storeId: true, branchScope: true, role: { select: { name: true } } },
         });
         if (!dbUser || !dbUser.isActive) {
           res.status(401).json({ success: false, message: "Unauthorized: Account is inactive" });
           return;
         }
         payload.role = resolveEffectiveRole(dbUser.email, dbUser.role.name as UserRole);
-        payload.storeId = dbUser.storeId ?? null;
+        payload.branchScope = normalizeUserBranchScope(payload.role, (dbUser as any).branchScope);
+        payload.storeId = payload.branchScope === "CENTRAL" ? null : (dbUser.storeId ?? null);
       } catch {
         // Fallback to token claims if DB lookup is temporarily unavailable
         payload.role = resolveEffectiveRole(payload.email, payload.role);
+        payload.branchScope = normalizeUserBranchScope(payload.role, payload.branchScope);
       }
     } else {
       payload.role = resolveEffectiveRole(payload.email, payload.role);
+      payload.branchScope = normalizeUserBranchScope(payload.role, payload.branchScope);
     }
 
     req.user = payload;

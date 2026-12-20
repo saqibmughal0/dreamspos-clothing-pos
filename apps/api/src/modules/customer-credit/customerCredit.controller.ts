@@ -1,6 +1,10 @@
 import { Request, Response, NextFunction } from "express";
 import { hasPermission } from "@dreamspos/shared";
-import { UNASSIGNED_STORE_SETUP_MESSAGE } from "../../utils/branchScope";
+import {
+  isCentralAccountantUser,
+  resolveReadOnlyStoreScope,
+  UNASSIGNED_STORE_SETUP_MESSAGE,
+} from "../../utils/branchScope";
 import { customerCreditService } from "./customerCredit.service";
 
 export class CustomerCreditController {
@@ -55,27 +59,20 @@ export class CustomerCreditController {
       const customerId = String(req.params.customerId);
       const { preset, startDate, endDate, storeId, entryType, paymentMethod, invoiceNumber, receiptNumber } = req.query;
 
-      // Enforce branch isolation if user lacks cross-branch permission
-      const canCrossBranch = hasPermission(req.user!.role, "customers.credit.cross_branch");
-      if (!canCrossBranch && !req.user!.storeId) {
-        res.status(403).json({
-          success: false,
-          message: UNASSIGNED_STORE_SETUP_MESSAGE,
-        });
-        return;
-      }
-      if (!canCrossBranch && typeof storeId === "string" && storeId && storeId !== req.user!.storeId) {
-        res.status(403).json({
-          success: false,
-          message: "Forbidden: You cannot view customer ledger for another store/branch.",
-        });
-        return;
-      }
+      // Enforce branch isolation for read-only ledger viewing without blocking company-wide Accountant users
+      const canCrossBranch =
+        hasPermission(req.user!.role, "customers.credit.cross_branch") ||
+        isCentralAccountantUser(req.user!.role, req.user!.branchScope);
       const effectiveStoreId = canCrossBranch
         ? typeof storeId === "string" && storeId
           ? storeId
           : undefined
-        : req.user!.storeId || undefined;
+        : resolveReadOnlyStoreScope(
+            req.user!.role,
+            req.user!.storeId,
+            typeof storeId === "string" ? storeId : undefined,
+            "Forbidden: You cannot view customer ledger for another store/branch."
+          );
 
       const data = await customerCreditService.getCustomerLedger(companyId, customerId, {
         preset: typeof preset === "string" ? (preset as any) : "ALL_TIME",
@@ -109,7 +106,9 @@ export class CustomerCreditController {
     try {
       const companyId = req.user!.companyId;
       const userId = req.user!.id;
-      const canCrossBranch = hasPermission(req.user!.role, "customers.credit.cross_branch");
+      const canCrossBranch =
+        hasPermission(req.user!.role, "customers.credit.cross_branch") ||
+        isCentralAccountantUser(req.user!.role, req.user!.branchScope);
       if (!canCrossBranch && !req.user!.storeId) {
         res.status(403).json({
           success: false,
@@ -190,7 +189,9 @@ export class CustomerCreditController {
     try {
       const companyId = req.user!.companyId;
       const userId = req.user!.id;
-      const canCrossBranch = hasPermission(req.user!.role, "customers.credit.cross_branch");
+      const canCrossBranch =
+        hasPermission(req.user!.role, "customers.credit.cross_branch") ||
+        isCentralAccountantUser(req.user!.role, req.user!.branchScope);
       if (!canCrossBranch && !req.user!.storeId) {
         res.status(403).json({
           success: false,
@@ -222,7 +223,9 @@ export class CustomerCreditController {
     try {
       const companyId = req.user!.companyId;
       const userId = req.user!.id;
-      const canCrossBranch = hasPermission(req.user!.role, "customers.credit.cross_branch");
+      const canCrossBranch =
+        hasPermission(req.user!.role, "customers.credit.cross_branch") ||
+        isCentralAccountantUser(req.user!.role, req.user!.branchScope);
       if (!canCrossBranch && !req.user!.storeId) {
         res.status(403).json({
           success: false,

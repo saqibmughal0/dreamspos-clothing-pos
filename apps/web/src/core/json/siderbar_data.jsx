@@ -98,13 +98,6 @@ export const SidebarData = [
         submenu: false,
       },
       {
-        label: "Stock Adjustment",
-        link: "/stock-adjustment",
-        icon: 'stairs-up',
-        showSubRoute: false,
-        submenu: false,
-      },
-      {
         label: "Stock Transfer",
         link: "/stock-transfer",
         icon: 'stack-pop',
@@ -172,7 +165,6 @@ export const SidebarData = [
           { label: "Create Sale", link: "/create-sale", showSubRoute: false },
           { label: "Sales Orders", link: "/sales-orders", showSubRoute: false },
           { label: "Credit Sales", link: "/customer-credit?tab=receivables", showSubRoute: false },
-          { label: "Customer Payments", link: "/customer-credit?tab=payments", showSubRoute: false },
         ],
       },
       {

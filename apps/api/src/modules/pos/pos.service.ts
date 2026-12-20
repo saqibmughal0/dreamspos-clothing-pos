@@ -13,6 +13,7 @@ import {
   isMultiBranchRole,
   resolveAuthorizedRegisterForOpen,
   resolveAuthorizedStoreScope,
+  resolveReadOnlyStoreScope,
   resolveWarehouseForStore,
   UNASSIGNED_STORE_SETUP_MESSAGE,
 } from "../../utils/branchScope";
@@ -1577,11 +1578,14 @@ export class PosService {
     });
 
     if (!sale) return null;
-    if (authScope?.role && !isMultiBranchRole(authScope.role)) {
-      if (!authScope.userStoreId) {
-        throw new ForbiddenError(UNASSIGNED_STORE_SETUP_MESSAGE);
-      }
-      if (sale.storeId !== authScope.userStoreId) {
+    if (authScope?.role) {
+      const authorizedStore = resolveReadOnlyStoreScope(
+        authScope.role,
+        authScope.userStoreId,
+        sale.storeId,
+        "You are not authorized to view receipts from another store/branch."
+      );
+      if (authorizedStore && sale.storeId !== authorizedStore) {
         throw new ForbiddenError("You are not authorized to view receipts from another store/branch.");
       }
     }

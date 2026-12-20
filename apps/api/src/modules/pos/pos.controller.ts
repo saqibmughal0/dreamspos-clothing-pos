@@ -1,7 +1,7 @@
 import { Request, Response, NextFunction } from "express";
 import { posService } from "./pos.service";
 import { BadRequestError, ForbiddenError } from "../../utils/errors";
-import { isMultiBranchRole, resolveAuthorizedStoreScope } from "../../utils/branchScope";
+import { isMultiBranchRole, resolveReadOnlyStoreScope } from "../../utils/branchScope";
 
 function parseNonNegativeNumber(raw: any, fieldLabel: string): number {
   if (raw === undefined || raw === null || raw === "") {
@@ -166,7 +166,7 @@ export class PosController {
     try {
       const companyId = req.user!.companyId;
       const { startDate, endDate, storeId, cashierId, registerId } = req.query as Record<string, string | undefined>;
-      const effectiveStoreId = resolveAuthorizedStoreScope(
+      const effectiveStoreId = resolveReadOnlyStoreScope(
         req.user!.role,
         req.user!.storeId,
         storeId,

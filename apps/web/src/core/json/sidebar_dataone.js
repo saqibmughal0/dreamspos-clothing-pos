@@ -105,13 +105,6 @@ export const SidebarData1 = [
             subRoutes: [],
           },
           {
-            tittle: 'Stock Adjustment',
-            hasSubRoute: false,
-            showSubRoute: false,
-            route: "/stock-adjustment",
-            subRoutes: [],
-          },
-          {
             tittle: 'Stock Transfer',
             hasSubRoute: false,
             showSubRoute: false,

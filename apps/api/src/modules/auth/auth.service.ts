@@ -6,6 +6,7 @@ import { prisma } from "@dreamspos/database";
 import { config } from "../../config";
 import { LoginInput, UserRole } from "@dreamspos/shared";
 import { resolveEffectiveRole } from "../../middleware/auth";
+import { normalizeUserBranchScope } from "../../utils/branchScope";
 import { UnauthorizedError, BadRequestError, NotFoundError } from "../../utils/errors";
 import { emailService } from "../email/email.service";
 import {
@@ -38,10 +39,13 @@ export class AuthService {
 
   private async createSession(user: any) {
     const roleName = resolveEffectiveRole(user.email, user.role.name as UserRole);
+    const branchScope = normalizeUserBranchScope(roleName, user.branchScope);
+    const effectiveStoreId = branchScope === "CENTRAL" ? null : user.storeId;
     const tokenPayload = {
       id: user.id,
       companyId: user.companyId,
-      storeId: user.storeId,
+      storeId: effectiveStoreId,
+      branchScope,
       role: roleName,
       email: user.email
     };
@@ -76,8 +80,9 @@ export class AuthService {
         id: user.id,
         companyId: user.companyId,
         companyName: user.company?.name || "M. BILAL",
-        storeId: user.storeId,
-        storeName: user.store?.name || null,
+        storeId: effectiveStoreId,
+        branchScope,
+        storeName: branchScope === "CENTRAL" ? "Central (All Stores)" : (user.store?.name || null),
         name: user.name,
         email: user.email,
         phone: user.phone || "",

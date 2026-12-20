@@ -15,7 +15,6 @@ describe("Stock Receiving Page UI, Date Filters & Destination-Based Cashier Perm
   it("grants every CASHIER access to all Stock pages including Missing Stock while blocking edit and delete", () => {
     const requiredStockPaths = [
       "/manage-stocks",
-      "/stock-adjustment",
       "/stock-transfer",
       "/stock-receiving",
       "/stock-count",
@@ -27,6 +26,7 @@ describe("Stock Receiving Page UI, Date Filters & Destination-Based Cashier Perm
     for (const p of requiredStockPaths) {
       expect(CASHIER_ALLOWED_PATHS.has(p)).toBe(true);
     }
+    expect(CASHIER_ALLOWED_PATHS.has("/stock-adjustment")).toBe(false);
     const newCashier = { id: "new-cashier-99", role: "CASHIER", storeId: "store-azam", isActive: true };
     expect(canEditOperationalRecords(newCashier)).toBe(false);
     expect(canDeleteOperationalRecords(newCashier)).toBe(false);

@@ -41,6 +41,7 @@ async function main() {
         "  --fresh-setup                     Opt-in complete Fresh-Setup mode (clears stores, warehouses, registers, brands, units, obsolete settings; unassigns users.storeId)",
         "  --confirm-fresh-setup             Required secondary confirmation flag paired with --fresh-setup",
         "  --production-handover             Dedicated explicitly authorized production handover mode (restricted to mrbilal_pos)",
+        "  --local-handover                  Dedicated local client handover mode (restricted to local dreamspos; preserves 1 Super Admin, built-in system roles, and security audit logs)",
         "  --authorize-production-db <name>  Explicit production database authorization (must match mrbilal_pos)",
         "  --super-admin-email <email>       Email of the single existing Super Admin user to preserve in production handover mode",
       ].join("\n")

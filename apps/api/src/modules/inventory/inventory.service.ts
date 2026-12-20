@@ -1,8 +1,9 @@
 import { prisma } from "@dreamspos/database";
 import { StockAdjustmentCreateInput, StockTransferCreateInput } from "@dreamspos/shared";
-import { AppError, ForbiddenError } from "../../utils/errors";
+import { AppError, BadRequestError, ForbiddenError, NotFoundError } from "../../utils/errors";
 import {
   deductAvailableSellableStockTx,
+  isMultiBranchInventoryActor,
   isMultiBranchRole,
   UNASSIGNED_STORE_SETUP_MESSAGE,
 } from "../../utils/branchScope";
@@ -1009,7 +1010,7 @@ export class InventoryService {
       page?: number;
       limit?: number;
     },
-    actor?: { id?: string; role?: string; storeId?: string | null }
+    actor?: { id?: string; role?: string; storeId?: string | null; branchScope?: string | null }
   ) {
     const page = Math.max(1, options.page || 1);
     const limit = Math.min(200, Math.max(1, options.limit || 50));
@@ -1023,7 +1024,7 @@ export class InventoryService {
     if (options.fromStoreId) andClauses.push({ fromWarehouse: { storeId: options.fromStoreId } });
     if (options.toStoreId) andClauses.push({ toWarehouse: { storeId: options.toStoreId } });
 
-    if (actor && !isMultiBranchRole(actor.role)) {
+    if (actor && !isMultiBranchInventoryActor(actor.role, actor.branchScope)) {
       const assignedStoreId = actor.storeId ? String(actor.storeId).trim() : "";
       if (!assignedStoreId) {
         throw new ForbiddenError(UNASSIGNED_STORE_SETUP_MESSAGE);
@@ -1581,6 +1582,214 @@ export class InventoryService {
         totalPages: Math.ceil(total / limit)
       }
     };
+  }
+  /**
+   * Atomically allocates stock across multiple stores/warehouses for a single product.
+   * Each branch receives ONLY its explicitly allocated quantity (never duplicated across branches).
+   * Enforces multi-branch authorization (SUPER_ADMIN, ADMIN, or explicit Central INVENTORY).
+   */
+  async allocateStockAcrossWarehouses(
+    companyId: string,
+    input: {
+      productId: string;
+      variantId?: string | null;
+      actionType?: "ADD" | "SUBTRACT";
+      reason?: string;
+      allocations: Array<{ warehouseId: string; quantity: number }>;
+    },
+    actor: { id?: string; role?: string; storeId?: string | null; branchScope?: string | null }
+  ) {
+    const productId = String(input?.productId || "").trim();
+    if (!productId) {
+      throw new BadRequestError("Product is required for stock allocation.");
+    }
+
+    const rawAllocations = Array.isArray(input?.allocations) ? input.allocations : [];
+    const normalizedAllocations: Array<{ warehouseId: string; quantity: number }> = [];
+    const seenWarehouses = new Set<string>();
+
+    for (const row of rawAllocations) {
+      const whId = String(row?.warehouseId || "").trim();
+      const qty = Number(row?.quantity);
+      if (!whId) continue;
+      if (!Number.isFinite(qty) || !Number.isInteger(qty) || qty < 0) {
+        throw new BadRequestError("Allocated quantity for each store/warehouse must be a non-negative whole number.");
+      }
+      if (qty === 0) continue;
+      if (seenWarehouses.has(whId)) {
+        throw new BadRequestError("Duplicate store/warehouse entry detected in stock allocation.");
+      }
+      seenWarehouses.add(whId);
+      normalizedAllocations.push({ warehouseId: whId, quantity: qty });
+    }
+
+    if (normalizedAllocations.length === 0) {
+      throw new BadRequestError("At least one store/warehouse must have a positive quantity to allocate.");
+    }
+
+    const actionType: "ADD" | "SUBTRACT" =
+      String(input?.actionType || "ADD").trim().toUpperCase() === "SUBTRACT" ? "SUBTRACT" : "ADD";
+    const reason =
+      String(input?.reason || "").trim() ||
+      (actionType === "ADD" ? "Central multi-branch stock allocation" : "Central multi-branch stock deduction");
+
+    const multiBranch = isMultiBranchInventoryActor(actor.role, actor.branchScope);
+    if (!multiBranch && normalizedAllocations.length > 1) {
+      throw new ForbiddenError(
+        "Multi-branch stock allocation is only permitted for Central Inventory or Administrator accounts."
+      );
+    }
+
+    return await prisma.$transaction(async (tx) => {
+      const product = await tx.product.findFirst({
+        where: { id: productId, companyId, isActive: true },
+        select: { id: true, name: true, sku: true, costPrice: true }
+      });
+      if (!product) {
+        throw new NotFoundError("Product not found for your company.");
+      }
+
+      const warehouseIds = normalizedAllocations.map((a) => a.warehouseId);
+      const warehouses = await tx.warehouse.findMany({
+        where: { id: { in: warehouseIds }, companyId },
+        select: { id: true, name: true, storeId: true }
+      });
+      const whMap = new Map(warehouses.map((w) => [w.id, w]));
+
+      for (const alloc of normalizedAllocations) {
+        const wh = whMap.get(alloc.warehouseId);
+        if (!wh) {
+          throw new BadRequestError("One or more selected warehouses were not found for your company.");
+        }
+        if (!multiBranch) {
+          const assignedStore = actor.storeId ? String(actor.storeId).trim() : "";
+          if (!assignedStore) {
+            throw new ForbiddenError(UNASSIGNED_STORE_SETUP_MESSAGE);
+          }
+          if (wh.storeId !== assignedStore) {
+            throw new ForbiddenError(
+              "Forbidden: You can only adjust stock in your assigned store/branch."
+            );
+          }
+        }
+      }
+
+      const unitCost = Number(product.costPrice || 0);
+      const results: Array<{ warehouseId: string; warehouseName: string; quantity: number; adjustmentId: string }> = [];
+      let totalAllocated = 0;
+
+      for (let i = 0; i < normalizedAllocations.length; i++) {
+        const alloc = normalizedAllocations[i];
+        const wh = whMap.get(alloc.warehouseId)!;
+        const signedQty = actionType === "ADD" ? alloc.quantity : -alloc.quantity;
+
+        if (actionType === "SUBTRACT") {
+          const bal = await tx.stockBalance.findUnique({
+            where: { productId_warehouseId: { productId, warehouseId: alloc.warehouseId } },
+            select: { quantity: true, reservedQuantity: true }
+          });
+          const available = Math.max(
+            0,
+            Number(bal?.quantity || 0) - Number((bal as any)?.reservedQuantity || 0)
+          );
+          if (available < alloc.quantity) {
+            throw new BadRequestError(
+              `Insufficient available stock in "${wh.name}" (available: ${available}, requested deduction: ${alloc.quantity}).`
+            );
+          }
+        }
+
+        const adjustmentNumber = `ADJ-${Date.now()}-${i + 1}-${Math.floor(Math.random() * 1000)}`;
+        const adjustment = await tx.stockAdjustment.create({
+          data: {
+            companyId,
+            warehouseId: alloc.warehouseId,
+            adjustmentNumber,
+            type: actionType === "ADD" ? "ADDITION" : "SUBTRACTION",
+            reason,
+            totalAmount: Math.round(alloc.quantity * unitCost * 100) / 100,
+            status: "COMPLETED",
+            items: {
+              create: {
+                productId,
+                variantId: input.variantId || null,
+                type: actionType,
+                quantity: alloc.quantity,
+                unitCost
+              }
+            }
+          }
+        });
+
+        await tx.stockBalance.upsert({
+          where: { productId_warehouseId: { productId, warehouseId: alloc.warehouseId } },
+          create: {
+            productId,
+            warehouseId: alloc.warehouseId,
+            quantity: Math.max(0, signedQty)
+          },
+          update: {
+            quantity: actionType === "ADD" ? { increment: alloc.quantity } : { decrement: alloc.quantity }
+          }
+        });
+
+        if (input.variantId) {
+          await tx.productVariant.update({
+            where: { id: input.variantId },
+            data: {
+              stockQty: actionType === "ADD" ? { increment: alloc.quantity } : { decrement: alloc.quantity }
+            }
+          });
+        }
+
+        await tx.stockMovement.create({
+          data: {
+            productId,
+            warehouseId: alloc.warehouseId,
+            type: actionType === "ADD" ? "ADJUSTMENT_ADD" : "ADJUSTMENT_SUB",
+            quantity: signedQty,
+            referenceType: "STOCK_ADJUSTMENT",
+            referenceId: adjustment.id,
+            notes: reason
+          }
+        });
+
+        totalAllocated += alloc.quantity;
+        results.push({
+          warehouseId: alloc.warehouseId,
+          warehouseName: wh.name,
+          quantity: alloc.quantity,
+          adjustmentId: adjustment.id
+        });
+      }
+
+      if (actor.id && (tx as any).auditLog?.create) {
+        await (tx as any).auditLog.create({
+          data: {
+            userId: actor.id,
+            action: "STOCK_MULTI_BRANCH_ALLOCATION",
+            entityType: "PRODUCT",
+            entityId: productId,
+            newValues: JSON.stringify({
+              productName: product.name,
+              sku: product.sku,
+              actionType,
+              totalAllocated,
+              allocations: results,
+              reason
+            })
+          }
+        });
+      }
+
+      return {
+        productId,
+        productName: product.name,
+        actionType,
+        totalAllocated,
+        allocations: results
+      };
+    });
   }
 }
 

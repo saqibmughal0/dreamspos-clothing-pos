@@ -1,21 +1,22 @@
 import { Request, Response, NextFunction } from "express";
 import { productService } from "./product.service";
 import { storageService } from "../storage/storage.service";
-import { isMultiBranchRole, resolveAuthorizedStoreScope } from "../../utils/branchScope";
+import { isMultiBranchInventoryActor, resolveAuthorizedStoreScope } from "../../utils/branchScope";
 
 export class ProductController {
   async list(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const companyId = req.user?.companyId || "default-company-id";
       const { page, limit, search, categoryId, brandId, season, gender, storeId, warehouseId, inStockOnly } = req.query;
-      const multiBranch = isMultiBranchRole(req.user?.role);
+      const multiBranch = isMultiBranchInventoryActor(req.user?.role, req.user?.branchScope);
       const requestedStoreId = typeof storeId === "string" && storeId.trim() ? storeId.trim() : undefined;
       const effectiveStoreId = req.user?.role
         ? resolveAuthorizedStoreScope(
             req.user.role,
             req.user.storeId,
             requestedStoreId,
-            "Forbidden: You cannot access inventory for another store/branch."
+            "Forbidden: You cannot access inventory for another store/branch.",
+            req.user.branchScope
           )
         : requestedStoreId;
 
@@ -82,7 +83,8 @@ export class ProductController {
             req.user.role,
             req.user.storeId,
             requestedStoreId,
-            "Forbidden: You cannot scan or access inventory for another store/branch."
+            "Forbidden: You cannot scan or access inventory for another store/branch.",
+            req.user.branchScope
           )
         : requestedStoreId;
 

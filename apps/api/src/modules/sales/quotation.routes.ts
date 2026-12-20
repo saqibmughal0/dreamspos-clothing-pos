@@ -10,6 +10,7 @@ import {
   deductAvailableSellableStockTx,
   isMultiBranchRole,
   resolveAuthorizedStoreScope,
+  resolveReadOnlyStoreScope,
   resolveWarehouseForStore,
 } from "../../utils/branchScope";
 import { BadRequestError, ForbiddenError } from "../../utils/errors";
@@ -17,19 +18,24 @@ import { assertLinesNotBelowCostPrice } from "../../utils/minSellingPrice";
 
 export const quotationRouter = Router();
 
+const quotationAccessRoles = [
+  UserRole.SUPER_ADMIN,
+  UserRole.ADMIN,
+  UserRole.STORE_MANAGER,
+  UserRole.CASHIER,
+];
+
 const quotationWriteRoles = [
   UserRole.SUPER_ADMIN,
   UserRole.ADMIN,
   UserRole.STORE_MANAGER,
   UserRole.CASHIER,
-  UserRole.ACCOUNTANT,
 ];
 
 const quotationEditRoles = [
   UserRole.SUPER_ADMIN,
   UserRole.ADMIN,
   UserRole.STORE_MANAGER,
-  UserRole.ACCOUNTANT,
 ];
 
 const quotationDeleteRoles = [
@@ -37,6 +43,8 @@ const quotationDeleteRoles = [
   UserRole.ADMIN,
   UserRole.STORE_MANAGER,
 ];
+
+quotationRouter.use(requireRoles(quotationAccessRoles));
 
 const round2 = (n: number): number =>
   Math.round((Number(n || 0) + Number.EPSILON) * 100) / 100;
@@ -285,7 +293,7 @@ async function enforceQuotationMinSellingPrice(
 quotationRouter.get("/", async (req: Request, res: Response, next: NextFunction) => {
   try {
     const companyId = req.user!.companyId;
-    const effectiveStoreId = resolveAuthorizedStoreScope(
+    const effectiveStoreId = resolveReadOnlyStoreScope(
       req.user!.role,
       req.user!.storeId,
       typeof req.query.storeId === "string" ? req.query.storeId : undefined,
@@ -350,7 +358,7 @@ quotationRouter.get("/:id", async (req: Request, res: Response, next: NextFuncti
       res.status(404).json({ success: false, message: "Quotation not found" });
       return;
     }
-    resolveAuthorizedStoreScope(
+    resolveReadOnlyStoreScope(
       req.user!.role,
       req.user!.storeId,
       quotation.storeId,

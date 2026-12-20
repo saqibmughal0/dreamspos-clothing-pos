@@ -2,8 +2,66 @@ import { UserRole } from "@dreamspos/shared";
 import { AppError, BadRequestError, ForbiddenError, NotFoundError } from "./errors";
 
 export const USER_REGISTER_SETTING_GROUP = "USER_REGISTER_ASSIGNMENT";
+export const CENTRAL_BRANCH_SCOPE = "CENTRAL";
+export const SINGLE_STORE_BRANCH_SCOPE = "SINGLE_STORE";
 export const UNASSIGNED_STORE_SETUP_MESSAGE =
   "Your account has not been assigned a store or cash register. Please contact your administrator to complete your POS configuration.";
+
+export const CENTRAL_ASSIGNABLE_ROLES: ReadonlySet<string> = new Set([
+  UserRole.INVENTORY,
+  UserRole.ACCOUNTANT,
+]);
+
+/**
+ * Normalizes and validates user branchScope:
+ * - "CENTRAL" is strictly permitted ONLY for INVENTORY and ACCOUNTANT roles.
+ * - All other roles (CASHIER, ADMIN, SUPER_ADMIN, SUPERVISOR, STORE_MANAGER) normalize to "SINGLE_STORE".
+ */
+export function normalizeUserBranchScope(
+  role?: UserRole | string | null,
+  branchScope?: string | null
+): "CENTRAL" | "SINGLE_STORE" {
+  const cleanRole = String(role || "").trim().toUpperCase();
+  const cleanScope = String(branchScope || "").trim().toUpperCase();
+  if (CENTRAL_ASSIGNABLE_ROLES.has(cleanRole) && cleanScope === CENTRAL_BRANCH_SCOPE) {
+    return CENTRAL_BRANCH_SCOPE;
+  }
+  return SINGLE_STORE_BRANCH_SCOPE;
+}
+
+export function isCentralBranchUser(
+  role?: UserRole | string | null,
+  branchScope?: string | null
+): boolean {
+  return normalizeUserBranchScope(role, branchScope) === CENTRAL_BRANCH_SCOPE;
+}
+
+export function isCentralInventoryUser(
+  role?: UserRole | string | null,
+  branchScope?: string | null
+): boolean {
+  return (
+    String(role || "").trim().toUpperCase() === UserRole.INVENTORY &&
+    normalizeUserBranchScope(role, branchScope) === CENTRAL_BRANCH_SCOPE
+  );
+}
+
+export function isCentralAccountantUser(
+  role?: UserRole | string | null,
+  branchScope?: string | null
+): boolean {
+  return (
+    String(role || "").trim().toUpperCase() === UserRole.ACCOUNTANT &&
+    normalizeUserBranchScope(role, branchScope) === CENTRAL_BRANCH_SCOPE
+  );
+}
+
+export function isMultiBranchInventoryActor(
+  role?: UserRole | string | null,
+  branchScope?: string | null
+): boolean {
+  return isMultiBranchRole(role) || isCentralInventoryUser(role, branchScope);
+}
 
 /**
  * Shared grouped physical sellable stock aggregation per warehouse (single GROUP BY query — zero N+1).
@@ -39,20 +97,88 @@ export async function aggregatePhysicalStockByWarehouse(
   return stockByWarehouse;
 }
 
+export function isCompanyWideReadRole(role?: UserRole | string | null): boolean {
+  const clean = String(role || "").trim().toUpperCase();
+  return (
+    clean === UserRole.SUPER_ADMIN ||
+    clean === UserRole.ADMIN ||
+    clean === UserRole.ACCOUNTANT ||
+    clean === UserRole.SUPERVISOR
+  );
+}
+
 /**
- * Enforces store assignment for non-multi-branch roles (CASHIER, INVENTORY_CLERK, STORE_MANAGER).
- * - Multi-branch admins (SUPER_ADMIN, ADMIN) return requestedStoreId (or undefined for all-branch scope).
+ * Returns true when a user can view/filter across all stores in their company for read-only views:
+ * - SUPER_ADMIN / ADMIN: always multi-branch.
+ * - ACCOUNTANT / SUPERVISOR: multi-branch ONLY when not restricted to a specific assigned storeId.
+ * - Single-branch operational roles (CASHIER, STORE_MANAGER, INVENTORY_CLERK, etc.): never multi-branch.
+ */
+export function hasMultiBranchReadAccess(
+  role?: UserRole | string | null,
+  userStoreId?: string | null,
+  branchScope?: string | null
+): boolean {
+  if (isMultiBranchRole(role) || isCentralBranchUser(role, branchScope)) return true;
+  const clean = String(role || "").trim().toUpperCase();
+  if (clean === UserRole.ACCOUNTANT || clean === UserRole.SUPERVISOR) {
+    const assigned = typeof userStoreId === "string" && userStoreId.trim() ? userStoreId.trim() : "";
+    return !assigned;
+  }
+  return false;
+}
+
+/**
+ * Resolves store scope for READ-ONLY accounting, sales viewing, ledger, and reporting operations.
+ * Separates POS store/register requirements from authorized read-only accounting access:
+ * - SUPER_ADMIN / ADMIN: may view all stores or filter by requestedStoreId.
+ * - Central INVENTORY (branchScope === "CENTRAL"): may view all stores or filter by requestedStoreId.
+ * - ACCOUNTANT / SUPERVISOR:
+ *   - If assigned a specific storeId (branch-restricted), strictly locked to that branch (403 on cross-branch).
+ *   - If unassigned (company-wide), may view all stores within their company or filter by requestedStoreId.
+ * - All other roles (CASHIER, STORE_MANAGER, unassigned/single-store INVENTORY, etc.): fails closed if unassigned.
+ */
+export function resolveReadOnlyStoreScope(
+  role: UserRole | string | undefined,
+  userStoreId?: string | null,
+  requestedStoreId?: string | null,
+  crossBranchMessage = "Forbidden: You are not authorized to access data for another store/branch.",
+  branchScope?: string | null
+): string | undefined {
+  const reqTrimmed =
+    typeof requestedStoreId === "string" && requestedStoreId.trim() ? requestedStoreId.trim() : undefined;
+  if (isMultiBranchRole(role) || isCentralBranchUser(role, branchScope)) {
+    return reqTrimmed;
+  }
+  const clean = String(role || "").trim().toUpperCase();
+  if (clean === UserRole.ACCOUNTANT || clean === UserRole.SUPERVISOR) {
+    const assigned =
+      typeof userStoreId === "string" && userStoreId.trim() ? userStoreId.trim() : undefined;
+    if (assigned) {
+      if (reqTrimmed && reqTrimmed !== assigned) {
+        throw new ForbiddenError(crossBranchMessage);
+      }
+      return assigned;
+    }
+    return reqTrimmed;
+  }
+  return resolveAuthorizedStoreScope(role, userStoreId, requestedStoreId, crossBranchMessage, branchScope);
+}
+
+/**
+ * Enforces store assignment for non-multi-branch roles (CASHIER, INVENTORY_CLERK, STORE_MANAGER, single-store INVENTORY).
+ * - Multi-branch admins (SUPER_ADMIN, ADMIN) and explicit Central INVENTORY users return requestedStoreId (or undefined for all-branch scope).
  * - Single-branch roles MUST have an assigned storeId; unassigned accounts fail closed with a setup message.
  */
 export function resolveAuthorizedStoreScope(
   role: UserRole | string | undefined,
   userStoreId?: string | null,
   requestedStoreId?: string | null,
-  crossBranchMessage = "Forbidden: You are not authorized to access data for another store/branch."
+  crossBranchMessage = "Forbidden: You are not authorized to access data for another store/branch.",
+  branchScope?: string | null
 ): string | undefined {
   const reqTrimmed =
     typeof requestedStoreId === "string" && requestedStoreId.trim() ? requestedStoreId.trim() : undefined;
-  if (isMultiBranchRole(role)) {
+  if (isMultiBranchRole(role) || isCentralBranchUser(role, branchScope)) {
     return reqTrimmed;
   }
   const assigned =

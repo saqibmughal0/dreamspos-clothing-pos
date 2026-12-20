@@ -1,13 +1,14 @@
 import { Request, Response, NextFunction } from "express";
 import { reportsService } from "./reports.service";
-import { resolveAuthorizedStoreScope } from "../../utils/branchScope";
+import { resolveReadOnlyStoreScope } from "../../utils/branchScope";
 
 function resolveAuthorizedReportStoreId(req: Request, rawStoreId?: unknown): string | undefined {
-  return resolveAuthorizedStoreScope(
+  return resolveReadOnlyStoreScope(
     req.user?.role,
     req.user?.storeId,
     typeof rawStoreId === "string" ? rawStoreId : undefined,
-    "You are not authorized to view reports for another store/branch."
+    "You are not authorized to view reports for another store/branch.",
+    req.user?.branchScope
   );
 }
 

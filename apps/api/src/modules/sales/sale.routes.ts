@@ -22,8 +22,7 @@ const saleCreateRoles = [
   UserRole.ADMIN,
   UserRole.SUPER_ADMIN,
   UserRole.STORE_MANAGER,
-  UserRole.CASHIER,
-  UserRole.ACCOUNTANT
+  UserRole.CASHIER
 ];
 
 const saleVoidRoles = [
@@ -54,6 +53,36 @@ saleRouter.get("/returns/:id", saleController.getReturnById);
 saleRouter.post("/returns", requireRoles(saleReturnCreateRoles), saleController.processReturn);
 saleRouter.post("/returns/:id/reverse", requireRoles(saleReturnReverseRoles), saleController.reverseReturn);
 saleRouter.delete("/returns/:id", requireRoles(saleReturnReverseRoles), saleController.reverseReturn);
+saleRouter.post("/bulk-delete", requireRoles(saleVoidRoles), (_req, res) => {
+  res.status(405).json({
+    success: false,
+    message: "Bulk deletion of sales records is not permitted. Use Void Sale or Sales Return to preserve audit history."
+  });
+});
+saleRouter.delete("/", requireRoles(saleVoidRoles), (_req, res) => {
+  res.status(405).json({
+    success: false,
+    message: "Bulk deletion of sales records is not permitted. Use Void Sale or Sales Return to preserve audit history."
+  });
+});
 saleRouter.get("/:id", saleController.getById);
+saleRouter.put("/:id", requireRoles(saleVoidRoles), (_req, res) => {
+  res.status(405).json({
+    success: false,
+    message: "Completed sales cannot be directly edited. Use Void Sale or Sales Return instead."
+  });
+});
+saleRouter.patch("/:id", requireRoles(saleVoidRoles), (_req, res) => {
+  res.status(405).json({
+    success: false,
+    message: "Completed sales cannot be directly edited. Use Void Sale or Sales Return instead."
+  });
+});
+saleRouter.delete("/:id", requireRoles(saleVoidRoles), (_req, res) => {
+  res.status(405).json({
+    success: false,
+    message: "Direct deletion of sales records is not permitted. Use Void Sale or Sales Return instead."
+  });
+});
 saleRouter.post("/:id/void", requireRoles(saleVoidRoles), saleController.voidSale);
 saleRouter.post("/exchange", requireRoles(saleReturnCreateRoles), saleController.processExchange);

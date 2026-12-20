@@ -9,6 +9,12 @@ import { ThermalReceiptModal } from "../../core/modals/pos-modal/ThermalReceiptM
 import { apiClient } from "../../core/apiClient";
 import { extractApiError } from "../../core/utils/businessSettings";
 import { exportSalesToExcel, exportSalesToPdf } from "../../core/utils/productExport";
+import {
+  canDeleteOrVoidSales,
+  getCurrentUser,
+  getEffectiveRole,
+  isRouteAllowedForRole,
+} from "../../core/utils/rbac";
 
 const formatPkr = (val) =>
   `Rs ${Number(val || 0).toLocaleString("en-US", {
@@ -40,9 +46,20 @@ export const SalesOrdersView = ({
   const navigate = useNavigate();
   const isPosChannel = channel === "POS";
   const isAllChannels = channel === "ALL";
+  const currentUser = getCurrentUser();
+  const effectiveRole = getEffectiveRole(currentUser);
+  const canCreateSale = isPosChannel
+    ? isRouteAllowedForRole("/pos", effectiveRole)
+    : isRouteAllowedForRole("/create-sale", effectiveRole);
+  const canVoidSale = canDeleteOrVoidSales(currentUser);
+  const canFilterByStore =
+    effectiveRole === "SUPER_ADMIN" ||
+    effectiveRole === "ADMIN" ||
+    ((effectiveRole === "ACCOUNTANT" || effectiveRole === "SUPERVISOR") && !currentUser?.storeId);
 
   const [dataSource, setDataSource] = useState([]);
   const [customers, setCustomers] = useState([]);
+  const [stores, setStores] = useState([]);
   const [products, setProducts] = useState([]);
   const [warehouses, setWarehouses] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -52,6 +69,7 @@ export const SalesOrdersView = ({
 
   // Filters
   const [searchTerm, setSearchTerm] = useState("");
+  const [storeFilter, setStoreFilter] = useState("ALL");
   const [customerFilter, setCustomerFilter] = useState("ALL");
   const [statusFilter, setStatusFilter] = useState("ALL");
   const [paymentFilter, setPaymentFilter] = useState("ALL");
@@ -105,20 +123,24 @@ export const SalesOrdersView = ({
       try {
         const salesParams = { limit: 200 };
         if (!isAllChannels && channel) salesParams.channel = channel;
+        if (canFilterByStore && storeFilter !== "ALL") salesParams.storeId = storeFilter;
 
-        const [salesRes, custRes, prodRes, whRes] = await Promise.all([
+        const [salesRes, custRes, prodRes, whRes, storesRes] = await Promise.all([
           apiClient.get("/sales", { params: salesParams }),
           apiClient.get("/customers", { params: { limit: 200 } }).catch(() => ({ data: { data: [] } })),
-          isPosChannel || isAllChannels
+          isPosChannel || isAllChannels || !canCreateSale
             ? Promise.resolve({ data: { data: { items: [] } } })
             : apiClient
                 .get("/inventory/valuation")
                 .catch(() => ({ data: { data: { items: [] } } })),
-          isPosChannel || isAllChannels
+          isPosChannel || isAllChannels || !canCreateSale
             ? Promise.resolve({ data: { data: { items: [] } } })
             : apiClient
                 .get("/catalog/warehouses")
                 .catch(() => ({ data: { data: { items: [] } } })),
+          canFilterByStore
+            ? apiClient.get("/catalog/stores").catch(() => ({ data: { data: { items: [] } } }))
+            : Promise.resolve({ data: { data: { items: [] } } }),
         ]);
 
         const rawCustomers = Array.isArray(custRes.data?.data)
@@ -126,7 +148,14 @@ export const SalesOrdersView = ({
           : custRes.data?.data?.items || [];
         setCustomers(rawCustomers);
 
-        if (!isPosChannel && !isAllChannels) {
+        if (canFilterByStore) {
+          const rawStores = Array.isArray(storesRes.data?.data)
+            ? storesRes.data.data
+            : storesRes.data?.data?.items || [];
+          setStores(rawStores);
+        }
+
+        if (!isPosChannel && !isAllChannels && canCreateSale) {
           setProducts(prodRes.data?.data?.items || []);
           setWarehouses(whRes.data?.data?.items || []);
         }
@@ -179,7 +208,7 @@ export const SalesOrdersView = ({
         setRefreshing(false);
       }
     },
-    [channel, isPosChannel, title]
+    [channel, isAllChannels, isPosChannel, canCreateSale, canFilterByStore, storeFilter, title]
   );
 
   useEffect(() => {
@@ -223,6 +252,7 @@ export const SalesOrdersView = ({
 
   const hasActiveFilters =
     Boolean(searchTerm.trim()) ||
+    (canFilterByStore && storeFilter !== "ALL") ||
     customerFilter !== "ALL" ||
     statusFilter !== "ALL" ||
     paymentFilter !== "ALL" ||
@@ -230,6 +260,7 @@ export const SalesOrdersView = ({
 
   const resetFilters = () => {
     setSearchTerm("");
+    setStoreFilter("ALL");
     setCustomerFilter("ALL");
     setStatusFilter("ALL");
     setPaymentFilter("ALL");
@@ -302,6 +333,7 @@ export const SalesOrdersView = ({
   };
 
   const handleAddSalesClick = async () => {
+    if (!canCreateSale) return;
     if (isPosChannel) {
       navigate("/pos");
       return;
@@ -652,21 +684,23 @@ export const SalesOrdersView = ({
               >
                 <i className="ti ti-printer fs-16" />
               </button>
-              <button
-                type="button"
-                className={`btn btn-link p-2 border-0 bg-transparent ${
-                  canVoid ? "text-danger" : "text-muted opacity-50"
-                }`}
-                title={voidTooltip}
-                disabled={!canVoid}
-                onClick={() => {
-                  setVoidError("");
-                  setVoidReason("");
-                  setVoidTarget(record);
-                }}
-              >
-                <i className="ti ti-ban fs-16" />
-              </button>
+              {canVoidSale && (
+                <button
+                  type="button"
+                  className={`btn btn-link p-2 border-0 bg-transparent ${
+                    canVoid ? "text-danger" : "text-muted opacity-50"
+                  }`}
+                  title={voidTooltip}
+                  disabled={!canVoid}
+                  onClick={() => {
+                    setVoidError("");
+                    setVoidReason("");
+                    setVoidTarget(record);
+                  }}
+                >
+                  <i className="ti ti-ban fs-16" />
+                </button>
+              )}
             </div>
           </div>
         );
@@ -690,12 +724,14 @@ export const SalesOrdersView = ({
               <RefreshIcon onClick={handleRefresh} loading={refreshing} />
               <CollapesIcon />
             </ul>
-            <div className="page-btn">
-              <button type="button" className="btn btn-primary" onClick={handleAddSalesClick}>
-                <i className="ti ti-circle-plus me-1"></i>
-                {isPosChannel ? "New POS Sale" : "Add Sales"}
-              </button>
-            </div>
+            {canCreateSale && (
+              <div className="page-btn">
+                <button type="button" className="btn btn-primary" onClick={handleAddSalesClick}>
+                  <i className="ti ti-circle-plus me-1"></i>
+                  {isPosChannel ? "New POS Sale" : "Add Sales"}
+                </button>
+              </div>
+            )}
           </div>
 
           {notice && (
@@ -743,6 +779,22 @@ export const SalesOrdersView = ({
                     <span className="spinner-border spinner-border-sm me-1 text-primary" />
                     Refreshing...
                   </span>
+                )}
+                {canFilterByStore && stores.length > 0 && (
+                  <select
+                    className="form-select form-select-sm"
+                    style={{ width: "auto", minWidth: 155 }}
+                    value={storeFilter}
+                    onChange={(e) => setStoreFilter(e.target.value)}
+                    aria-label="Filter by store or branch"
+                  >
+                    <option value="ALL">Store: All Stores</option>
+                    {stores.map((st) => (
+                      <option key={st.id} value={st.id}>
+                        {st.name}
+                      </option>
+                    ))}
+                  </select>
                 )}
                 <select
                   className="form-select form-select-sm"
@@ -829,7 +881,18 @@ export const SalesOrdersView = ({
                     </button>
                   </div>
                 )}
-                {!loading && !error && (
+                {!loading && !error && filteredData.length === 0 && (
+                  <div className="text-center py-5 text-muted">
+                    <i className="ti ti-receipt-off fs-36 d-block mb-2 opacity-50" />
+                    <h6 className="mb-1">No sales found</h6>
+                    <p className="small mb-0">
+                      {hasActiveFilters
+                        ? "Try clearing or adjusting your active filters."
+                        : "Sales records will appear here once transactions are recorded."}
+                    </p>
+                  </div>
+                )}
+                {!loading && !error && filteredData.length > 0 && (
                   <Table columns={columns} dataSource={filteredData} hideSearch />
                 )}
               </div>
@@ -1297,7 +1360,7 @@ export const SalesOrdersView = ({
       )}
 
       {/* Safe Void / Cancel Sale Modal */}
-      {voidTarget && (
+      {canVoidSale && voidTarget && (
         <div
           className="modal fade show d-block"
           tabIndex={-1}

@@ -157,6 +157,7 @@ model User {
   id           String   @id @default(uuid())
   companyId    String   @map("company_id")
   storeId      String?  @map("store_id")
+  branchScope  String   @default("SINGLE_STORE") @map("branch_scope")
   roleId       String   @map("role_id")
   name         String
   email        String   @unique

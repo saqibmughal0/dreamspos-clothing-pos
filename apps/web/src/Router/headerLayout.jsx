@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import { useSelector } from 'react-redux';
 import ThemeSettings from '../InitialPage/themeSettings';
-import { Outlet, useLocation } from 'react-router-dom';
+import { Link, Outlet, useLocation } from 'react-router-dom';
 import Header from "../InitialPage/Sidebar/Header";
 import Sidebar from "../InitialPage/Sidebar/Sidebar";
 import TwoColumnSidebar from '../InitialPage/Sidebar/two-column';
@@ -20,6 +20,21 @@ const HeaderLayouts = () => {
   const dataTopBarColorAll = useSelector((state) => state.themeSetting.dataTopBarColorAll);
   const dataTopbarAll = useSelector((state) => state.themeSetting.dataTopbarAll);
 
+  const isRouteAuthorized = (() => {
+    try {
+      const raw = localStorage.getItem("user");
+      if (!raw) return true;
+      const user = JSON.parse(raw);
+      const effectiveRole = getEffectiveRole(user);
+      if (!effectiveRole) return true;
+      const targetPath =
+        location.pathname === "/stock-adjustment" ? "/manage-stocks" : location.pathname;
+      return isRouteAllowedForRole(targetPath, effectiveRole);
+    } catch {
+      return true;
+    }
+  })();
+
   useEffect(() => {
       // Route Guard: Ensure authenticated & verified user
       const token = localStorage.getItem("accessToken");
@@ -31,13 +46,6 @@ const HeaderLayouts = () => {
         const user = JSON.parse(localStorage.getItem("user") || "{}");
         if (user.email && user.emailVerified === false) {
           window.location.href = `/email-verification?email=${encodeURIComponent(user.email)}`;
-          return;
-        }
-        const effectiveRole = getEffectiveRole(user);
-
-        // Enforce role-based route protection (default-deny for CASHIER, SUPER_ADMIN-only for User Management)
-        if (!isRouteAllowedForRole(location.pathname, effectiveRole)) {
-          window.location.href = "/index";
           return;
         }
       } catch {
@@ -97,7 +105,30 @@ const HeaderLayouts = () => {
                 <TwoColumnSidebar />
                 <HorizontalSidebar />
                 <div className="flex-grow-1">
-                  <Outlet />
+                  {isRouteAuthorized ? (
+                    <Outlet />
+                  ) : (
+                    <div className="page-wrapper">
+                      <div className="content d-flex align-items-center justify-content-center" style={{ minHeight: "65vh" }}>
+                        <div className="card border-0 shadow-sm text-center p-4" style={{ maxWidth: 480, width: "100%" }}>
+                          <div className="mb-3">
+                            <span className="rounded-circle d-inline-flex align-items-center justify-content-center bg-danger-transparent" style={{ width: 64, height: 64 }}>
+                              <i className="ti ti-lock-access fs-32 text-danger" />
+                            </span>
+                          </div>
+                          <h3 className="fw-bold text-gray-9 mb-2">403 — Access Denied</h3>
+                          <p className="text-muted mb-4">
+                            You do not have permission to access this module. If you believe this is an error, please contact your administrator.
+                          </p>
+                          <div>
+                            <Link to="/index" className="btn btn-primary">
+                              <i className="ti ti-arrow-left me-1" /> Back to Dashboard
+                            </Link>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  )}
                 </div>
                 <div className="page-wrapper pt-0">
                   <CommonFooter isGlobalLayout />

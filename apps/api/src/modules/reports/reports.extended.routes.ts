@@ -3,7 +3,7 @@ import { prisma } from "@dreamspos/database";
 import { UserRole } from "@dreamspos/shared";
 import { requireRoles } from "../../middleware/auth";
 import { AppError } from "../../utils/errors";
-import { resolveAuthorizedStoreScope } from "../../utils/branchScope";
+import { resolveReadOnlyStoreScope } from "../../utils/branchScope";
 
 export const reportsExtendedRouter = Router();
 const reportAdminRoles = [
@@ -59,7 +59,7 @@ function getDateFilter(req: Request) {
 reportsExtendedRouter.get("/best-sellers", requireRoles(reportNonInventoryRoles), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const companyId = req.user!.companyId;
-    const storeId = resolveAuthorizedStoreScope(
+    const storeId = resolveReadOnlyStoreScope(
       req.user!.role,
       req.user!.storeId,
       req.query.storeId ? String(req.query.storeId) : undefined,
@@ -116,7 +116,7 @@ reportsExtendedRouter.get("/best-sellers", requireRoles(reportNonInventoryRoles)
 reportsExtendedRouter.get("/customers", requireRoles(reportNonInventoryRoles), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const companyId = req.user!.companyId;
-    const storeId = resolveAuthorizedStoreScope(
+    const storeId = resolveReadOnlyStoreScope(
       req.user!.role,
       req.user!.storeId,
       req.query.storeId ? String(req.query.storeId) : undefined,
@@ -167,7 +167,7 @@ reportsExtendedRouter.get("/customers", requireRoles(reportNonInventoryRoles), a
 reportsExtendedRouter.get("/customer-due", requireRoles(reportNonInventoryRoles), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const companyId = req.user!.companyId;
-    const storeId = resolveAuthorizedStoreScope(
+    const storeId = resolveReadOnlyStoreScope(
       req.user!.role,
       req.user!.storeId,
       req.query.storeId ? String(req.query.storeId) : undefined,
@@ -270,7 +270,7 @@ reportsExtendedRouter.get("/supplier-due", requireRoles(reportNonInventoryRoles)
 reportsExtendedRouter.get("/tax", requireRoles(reportAdminRoles), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const companyId = req.user!.companyId;
-    const storeId = resolveAuthorizedStoreScope(
+    const storeId = resolveReadOnlyStoreScope(
       req.user!.role,
       req.user!.storeId,
       req.query.storeId ? String(req.query.storeId) : undefined,
@@ -351,7 +351,7 @@ reportsExtendedRouter.get("/income", requireRoles(reportAdminRoles), async (req:
 reportsExtendedRouter.get("/invoices", requireRoles(reportNonInventoryRoles), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const companyId = req.user!.companyId;
-    const storeId = resolveAuthorizedStoreScope(
+    const storeId = resolveReadOnlyStoreScope(
       req.user!.role,
       req.user!.storeId,
       req.query.storeId ? String(req.query.storeId) : undefined,
@@ -390,7 +390,7 @@ reportsExtendedRouter.get("/invoices", requireRoles(reportNonInventoryRoles), as
 reportsExtendedRouter.get("/sold-stock", async (req: Request, res: Response, next: NextFunction) => {
   try {
     const companyId = req.user!.companyId;
-    const storeId = resolveAuthorizedStoreScope(
+    const storeId = resolveReadOnlyStoreScope(
       req.user!.role,
       req.user!.storeId,
       req.query.storeId ? String(req.query.storeId) : undefined,

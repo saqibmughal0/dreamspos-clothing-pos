@@ -10,7 +10,7 @@ export class StockLifecycleController {
         req.user!.companyId,
         req.body,
         req.user!.id,
-        { id: req.user!.id, role: req.user!.role, storeId: req.user!.storeId }
+        { id: req.user!.id, role: req.user!.role, storeId: req.user!.storeId, branchScope: req.user!.branchScope }
       );
       res.status(201).json({ success: true, data });
     } catch (err) {
@@ -24,7 +24,7 @@ export class StockLifecycleController {
         req.user!.companyId,
         req.body,
         req.user!.id,
-        { id: req.user!.id, role: req.user!.role, storeId: req.user!.storeId }
+        { id: req.user!.id, role: req.user!.role, storeId: req.user!.storeId, branchScope: req.user!.branchScope }
       );
       res.status(201).json({ success: true, data });
     } catch (err) {
@@ -38,7 +38,7 @@ export class StockLifecycleController {
         req.user!.companyId,
         String(req.params.id),
         req.user!.id,
-        { id: req.user!.id, role: req.user!.role, storeId: req.user!.storeId }
+        { id: req.user!.id, role: req.user!.role, storeId: req.user!.storeId, branchScope: req.user!.branchScope }
       );
       res.status(200).json({ success: true, data });
     } catch (err) {
@@ -57,6 +57,7 @@ export class StockLifecycleController {
           id: req.user!.id,
           role: req.user!.role,
           storeId: req.user!.storeId,
+          branchScope: req.user!.branchScope,
           name: (req.user as any)?.name || null,
           email: req.user!.email || null,
         }
@@ -78,6 +79,7 @@ export class StockLifecycleController {
           id: req.user!.id,
           role: req.user!.role,
           storeId: req.user!.storeId,
+          branchScope: req.user!.branchScope,
           name: (req.user as any)?.name || null,
           email: req.user!.email || null,
         }
@@ -102,7 +104,26 @@ export class StockLifecycleController {
           search: search as string | undefined,
           onlyInTransit: onlyInTransit === "true",
         },
-        { id: req.user!.id, role: req.user!.role, storeId: req.user!.storeId }
+        { id: req.user!.id, role: req.user!.role, storeId: req.user!.storeId, branchScope: req.user!.branchScope }
+      );
+      res.status(200).json({ success: true, data });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  // --- READ-ONLY STOCK RECEIVING SLIP ---
+  async getReceivingSlip(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const data = await stockLifecycleService.getReceivingSlipData(
+        req.user!.companyId,
+        String(req.params.transferId),
+        {
+          id: req.user!.id,
+          role: req.user!.role,
+          storeId: req.user!.storeId,
+          branchScope: req.user!.branchScope,
+        }
       );
       res.status(200).json({ success: true, data });
     } catch (err) {
@@ -128,6 +149,7 @@ export class StockLifecycleController {
           id: req.user!.id,
           role: req.user!.role,
           storeId: req.user!.storeId,
+          branchScope: req.user!.branchScope,
           name: (req.user as any)?.name || null,
           email: req.user!.email || null,
         }
@@ -149,6 +171,7 @@ export class StockLifecycleController {
           id: req.user!.id,
           role: req.user!.role,
           storeId: req.user!.storeId,
+          branchScope: req.user!.branchScope,
           name: (req.user as any)?.name || null,
           email: req.user!.email || null,
         }

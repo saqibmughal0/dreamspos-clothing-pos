@@ -2,7 +2,7 @@ import { Request, Response, NextFunction } from "express";
 import { UserRole } from "@dreamspos/shared";
 import { dashboardService } from "./dashboard.service";
 import { posService } from "../pos/pos.service";
-import { resolveAuthorizedStoreScope } from "../../utils/branchScope";
+import { resolveReadOnlyStoreScope } from "../../utils/branchScope";
 
 export class DashboardController {
   async getSummary(req: Request, res: Response, next: NextFunction): Promise<void> {
@@ -78,7 +78,7 @@ export class DashboardController {
         return;
       }
       const { startDate, endDate, storeId, cashierId, registerId } = req.query as Record<string, string | undefined>;
-      const effectiveStoreId = resolveAuthorizedStoreScope(
+      const effectiveStoreId = resolveReadOnlyStoreScope(
         req.user?.role,
         req.user?.storeId,
         storeId,

@@ -75,7 +75,8 @@ describe("Accountant Role Permission Matrix — Backend RBAC Enforcement", () =>
 
   it("1. RolePermissions grants Accountant approved View/Create/Edit/Report/Payroll permissions while preserving Cashier, Admin, and Super Admin", () => {
     expect(hasPermission(UserRole.ACCOUNTANT, "dashboard.view")).toBe(true);
-    expect(hasPermission(UserRole.ACCOUNTANT, "sales.edit")).toBe(true);
+    expect(hasPermission(UserRole.ACCOUNTANT, "sales.view")).toBe(true);
+    expect(hasPermission(UserRole.ACCOUNTANT, "sales.edit")).toBe(false);
     expect(hasPermission(UserRole.ACCOUNTANT, "purchases.create")).toBe(true);
     expect(hasPermission(UserRole.ACCOUNTANT, "expenses.edit")).toBe(true);
     expect(hasPermission(UserRole.ACCOUNTANT, "incomes.edit")).toBe(true);
@@ -87,6 +88,15 @@ describe("Accountant Role Permission Matrix — Backend RBAC Enforcement", () =>
     // Denied permissions for Accountant
     expect(hasPermission(UserRole.ACCOUNTANT, "pos.access")).toBe(false);
     expect(hasPermission(UserRole.ACCOUNTANT, "pos.checkout")).toBe(false);
+    expect(hasPermission(UserRole.ACCOUNTANT, "sales.create")).toBe(false);
+    expect(hasPermission(UserRole.ACCOUNTANT, "sales_orders.view")).toBe(false);
+    expect(hasPermission(UserRole.ACCOUNTANT, "sales_orders.create")).toBe(false);
+    expect(hasPermission(UserRole.ACCOUNTANT, "sales_orders.edit")).toBe(false);
+    expect(hasPermission(UserRole.ACCOUNTANT, "quotations.view")).toBe(false);
+    expect(hasPermission(UserRole.ACCOUNTANT, "quotations.create")).toBe(false);
+    expect(hasPermission(UserRole.ACCOUNTANT, "quotations.edit")).toBe(false);
+    expect(hasPermission(UserRole.ACCOUNTANT, "cash_register.own_session")).toBe(false);
+    expect(hasPermission(UserRole.ACCOUNTANT, "cash_register.manage")).toBe(false);
     expect(hasPermission(UserRole.ACCOUNTANT, "customers.credit.manage_limit")).toBe(false);
     expect(hasPermission(UserRole.ACCOUNTANT, "customers.payment.reverse")).toBe(false);
     expect(hasPermission(UserRole.ACCOUNTANT, "customers.ledger.adjust")).toBe(false);
@@ -192,10 +202,115 @@ describe("Accountant Role Permission Matrix — Backend RBAC Enforcement", () =>
     expect((await runRouter(settingsRouter, "PUT", "/", { body: {} })).status).toBe(403);
     expect((await runRouter(userRouter, "GET", "/")).status).toBe(403);
 
-    // POS billing & checkout strictly 403 for Accountant
+    // POS billing, checkout & Cash Register Shift Management strictly 403 for Accountant
     expect((await runRouter(posRouter, "POST", "/checkout", { body: {} })).status).toBe(403);
     expect((await runRouter(posRouter, "GET", "/receipt/latest")).status).toBe(403);
     expect((await runRouter(posRouter, "GET", "/today-sales-summary")).status).toBe(403);
     expect((await runRouter(posRouter, "GET", "/today-profit-summary")).status).toBe(403);
+    expect((await runRouter(posRouter, "GET", "/register/context")).status).toBe(403);
+    expect((await runRouter(posRouter, "POST", "/register/open", { body: {} })).status).toBe(403);
+    expect((await runRouter(posRouter, "POST", "/register/close", { body: {} })).status).toBe(403);
+    expect((await runRouter(posRouter, "POST", "/register/cash-movement", { body: {} })).status).toBe(403);
+    expect((await runRouter(posRouter, "GET", "/register/active")).status).toBe(403);
+    expect((await runRouter(posRouter, "GET", "/register/history")).status).toBe(403);
+
+    // Quotation endpoints strictly 403 for Accountant
+    expect((await runRouter(saleRouter, "GET", "/quotations")).status).toBe(403);
+    expect((await runRouter(saleRouter, "POST", "/quotations", { body: {} })).status).toBe(403);
+    expect((await runRouter(saleRouter, "PUT", "/quotations/q-1", { body: {} })).status).toBe(403);
+    expect((await runRouter(saleRouter, "DELETE", "/quotations/q-1")).status).toBe(403);
+  });
+
+  it("6. Accountant is blocked (403) from creating sales and all Sales Orders operations while Super Admin & Cashier retain access", async () => {
+    // Accountant cannot create, edit, delete, bulk-delete, or void any sale
+    expect((await runRouter(saleRouter, "POST", "/", { body: {} })).status).toBe(403);
+    expect((await runRouter(saleRouter, "PUT", "/sale-1", { body: {} })).status).toBe(403);
+    expect((await runRouter(saleRouter, "PATCH", "/sale-1", { body: {} })).status).toBe(403);
+    expect((await runRouter(saleRouter, "DELETE", "/sale-1")).status).toBe(403);
+    expect((await runRouter(saleRouter, "POST", "/bulk-delete", { body: { ids: ["sale-1"] } })).status).toBe(403);
+    expect((await runRouter(saleRouter, "DELETE", "/")).status).toBe(403);
+    expect((await runRouter(saleRouter, "POST", "/sale-1/void", { body: { reason: "test" } })).status).toBe(403);
+    expect((await runRouter(saleRouter, "GET", "/orders")).status).toBe(403);
+    expect((await runRouter(saleRouter, "POST", "/orders", { body: {} })).status).toBe(403);
+    expect((await runRouter(saleRouter, "POST", "/orders/so-1/confirm", { body: {} })).status).toBe(403);
+    expect((await runRouter(saleRouter, "POST", "/orders/so-1/advance", { body: {} })).status).toBe(403);
+    expect((await runRouter(saleRouter, "POST", "/orders/so-1/fulfill", { body: {} })).status).toBe(403);
+    expect((await runRouter(saleRouter, "POST", "/orders/so-1/cancel", { body: {} })).status).toBe(403);
+
+    // Accountant still retains read access to Sales List
+    vi.spyOn(prisma.sale, "findMany").mockResolvedValueOnce([] as any);
+    vi.spyOn(prisma.sale, "count").mockResolvedValueOnce(0);
+    expect((await runRouter(saleRouter, "GET", "/")).status).toBe(200);
+
+    // Super Admin and Cashier retain Sales Orders access
+    vi.spyOn(prisma.salesOrder, "findMany").mockResolvedValue([] as any);
+    vi.spyOn(prisma.salesOrder, "count").mockResolvedValue(0);
+    expect((await runRouter(saleRouter, "GET", "/orders", { role: UserRole.SUPER_ADMIN })).status).toBe(200);
+    expect((await runRouter(saleRouter, "GET", "/orders", { role: UserRole.CASHIER })).status).toBe(200);
+  });
+
+  it("7. Company-wide Accountant (storeId=null) can read Sales, Returns, Ledger & Reports without POS config; branch-restricted Accountant & unassigned Cashier stay isolated", async () => {
+    // Company-wide Accountant (no assigned store or register) -> 200 across all company stores
+    const findManySpy = vi.spyOn(prisma.sale, "findMany").mockResolvedValue([] as any);
+    const companyWideSales = await runRouter(saleRouter, "GET", "/", {
+      role: UserRole.ACCOUNTANT,
+      storeId: null,
+    });
+    expect(companyWideSales.status).toBe(200);
+    expect(findManySpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ companyId: "comp-1" }),
+      })
+    );
+    expect((findManySpy.mock.calls[0]?.[0] as any)?.where?.storeId).toBeUndefined();
+
+    // Company-wide Accountant filtering by a specific branch -> 200 with storeId applied
+    findManySpy.mockClear();
+    const filteredSales = await runRouter(saleRouter, "GET", "/", {
+      role: UserRole.ACCOUNTANT,
+      storeId: null,
+      query: { storeId: "store-azam" },
+    });
+    expect(filteredSales.status).toBe(200);
+    expect((findManySpy.mock.calls[0]?.[0] as any)?.where?.storeId).toBe("store-azam");
+
+    // Company-wide Accountant can view Sales Returns without store/register assignment
+    vi.spyOn(prisma.salesReturn, "findMany").mockResolvedValueOnce([] as any);
+    const returnsRes = await runRouter(saleRouter, "GET", "/returns", {
+      role: UserRole.ACCOUNTANT,
+      storeId: null,
+    });
+    expect(returnsRes.status).toBe(200);
+
+    // Branch-restricted Accountant (storeId="store-canal") -> locked to own branch, 403 on cross-branch
+    findManySpy.mockClear();
+    const ownBranchSales = await runRouter(saleRouter, "GET", "/", {
+      role: UserRole.ACCOUNTANT,
+      storeId: "store-canal",
+    });
+    expect(ownBranchSales.status).toBe(200);
+    expect((findManySpy.mock.calls[0]?.[0] as any)?.where?.storeId).toBe("store-canal");
+
+    const crossBranchSales = await runRouter(saleRouter, "GET", "/", {
+      role: UserRole.ACCOUNTANT,
+      storeId: "store-canal",
+      query: { storeId: "store-azam" },
+    });
+    expect(crossBranchSales.status).toBe(403);
+
+    const crossBranchLedger = await runRouter(customerCreditRouter, "GET", "/customers/c-1/ledger", {
+      role: UserRole.ACCOUNTANT,
+      storeId: "store-canal",
+      query: { storeId: "store-azam" },
+    });
+    expect(crossBranchLedger.status).toBe(403);
+
+    // Unassigned Cashier (storeId=null) STILL fails closed with 403 (never treated as all-branch)
+    const unassignedCashierSales = await runRouter(saleRouter, "GET", "/", {
+      role: UserRole.CASHIER,
+      storeId: null,
+    });
+    expect(unassignedCashierSales.status).toBe(403);
+    expect(unassignedCashierSales.body.message).toContain("assigned a store or cash register");
   });
 });

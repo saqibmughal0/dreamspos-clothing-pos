@@ -43,6 +43,11 @@ const adjustmentReverseRoles = [
 ];
 
 inventoryRouter.post("/adjustments", requireRoles(adjustmentWriteRoles), validateBody(StockAdjustmentCreateSchema), inventoryController.createAdjustment);
+inventoryRouter.post(
+  "/adjustments/allocate",
+  requireRoles([UserRole.SUPER_ADMIN, UserRole.ADMIN, UserRole.STORE_MANAGER, UserRole.INVENTORY]),
+  inventoryController.allocateAdjustment
+);
 inventoryRouter.get("/adjustments", inventoryController.listAdjustments);
 inventoryRouter.post("/adjustments/:id/reverse", requireRoles(adjustmentReverseRoles), inventoryController.reverseAdjustment);
 
@@ -76,6 +81,7 @@ inventoryRouter.post(
   stockLifecycleController.resolveDiscrepancy
 );
 inventoryRouter.get("/receiving", stockLifecycleController.listReceiving);
+inventoryRouter.get("/receiving/:transferId/slip", stockLifecycleController.getReceivingSlip);
 
 // Physical Stock Count / Audit
 inventoryRouter.get("/counts", stockLifecycleController.listCounts);

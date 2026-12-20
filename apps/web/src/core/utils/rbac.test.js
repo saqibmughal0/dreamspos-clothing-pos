@@ -2,7 +2,9 @@ import { describe, it, expect } from "vitest";
 import { SidebarData } from "../json/siderbar_data";
 import {
   canDeleteOperationalRecords,
+  canDeleteOrVoidSales,
   canEditOperationalRecords,
+  canEditSales,
   filterSidebarDataForRole,
   isRouteAllowedForRole,
 } from "./rbac";
@@ -176,14 +178,43 @@ describe("Frontend Cashier Role RBAC — Sidebar, Route Guards & Action Visibili
     expect(links).toContain("/profit-loss-report");
     expect(links).toContain("/annual-report");
 
-    // Restricted routes blocked (including /pos)
+    // Restricted routes blocked (including /pos, /create-sale, /sales-orders, /quotation-list, /cash-register-shifts)
     expect(links).not.toContain("/pos");
+    expect(links).not.toContain("/create-sale");
+    expect(links).not.toContain("/sales-orders");
+    expect(links).not.toContain("/quotation-list");
+    expect(links).not.toContain("/cash-register-shifts");
     expect(isRouteAllowedForRole("/pos", "ACCOUNTANT")).toBe(false);
-    expect(isRouteAllowedForRole("/cash-register-shifts", "ACCOUNTANT")).toBe(true);
-    expect(isRouteAllowedForRole("/create-sale", "ACCOUNTANT")).toBe(true);
+    expect(isRouteAllowedForRole("/create-sale", "ACCOUNTANT")).toBe(false);
+    expect(isRouteAllowedForRole("/sales-orders", "ACCOUNTANT")).toBe(false);
+    expect(isRouteAllowedForRole("/quotation-list", "ACCOUNTANT")).toBe(false);
+    expect(isRouteAllowedForRole("/cash-register-shifts", "ACCOUNTANT")).toBe(false);
+    expect(isRouteAllowedForRole("/sales-list", "ACCOUNTANT")).toBe(true);
+    expect(isRouteAllowedForRole("/customer-credit", "ACCOUNTANT")).toBe(true);
+    expect(isRouteAllowedForRole("/invoice", "ACCOUNTANT")).toBe(true);
+    expect(isRouteAllowedForRole("/sales-returns", "ACCOUNTANT")).toBe(true);
+    expect(isRouteAllowedForRole("/quotation-list", "CASHIER")).toBe(true);
+    expect(isRouteAllowedForRole("/cash-register-shifts", "CASHIER")).toBe(true);
+    expect(isRouteAllowedForRole("/quotation-list", "ADMIN")).toBe(true);
+    expect(isRouteAllowedForRole("/cash-register-shifts", "ADMIN")).toBe(true);
+    expect(isRouteAllowedForRole("/quotation-list", "SUPER_ADMIN")).toBe(true);
+    expect(isRouteAllowedForRole("/cash-register-shifts", "SUPER_ADMIN")).toBe(true);
+    expect(isRouteAllowedForRole("/create-sale", "CASHIER")).toBe(true);
+    expect(isRouteAllowedForRole("/sales-orders", "CASHIER")).toBe(true);
+    expect(isRouteAllowedForRole("/create-sale", "ADMIN")).toBe(true);
+    expect(isRouteAllowedForRole("/sales-orders", "ADMIN")).toBe(true);
+    expect(isRouteAllowedForRole("/create-sale", "SUPER_ADMIN")).toBe(true);
+    expect(isRouteAllowedForRole("/sales-orders", "SUPER_ADMIN")).toBe(true);
     expect(isRouteAllowedForRole("/pos", "CASHIER")).toBe(true);
     expect(isRouteAllowedForRole("/pos", "ADMIN")).toBe(true);
     expect(isRouteAllowedForRole("/pos", "SUPER_ADMIN")).toBe(true);
+
+    // Customer Payments sidebar option is globally removed for ALL roles (including Super Admin)
+    for (const role of ["SUPER_ADMIN", "ADMIN", "STORE_MANAGER", "CASHIER", "ACCOUNTANT"]) {
+      const roleLinks = collectLinks(filterSidebarDataForRole(SidebarData, role));
+      expect(roleLinks).not.toContain("/customer-credit?tab=payments");
+    }
+    expect(links).toContain("/customer-credit?tab=receivables");
     expect(isRouteAllowedForRole("/product-list", "ACCOUNTANT")).toBe(false);
     expect(isRouteAllowedForRole("/manage-stocks", "ACCOUNTANT")).toBe(false);
     expect(isRouteAllowedForRole("/stock-transfer", "ACCOUNTANT")).toBe(false);
@@ -191,9 +222,18 @@ describe("Frontend Cashier Role RBAC — Sidebar, Route Guards & Action Visibili
     expect(isRouteAllowedForRole("/roles-permissions", "ACCOUNTANT")).toBe(false);
     expect(isRouteAllowedForRole("/company-settings", "ACCOUNTANT")).toBe(false);
 
-    // Edit allowed, Delete denied
+    // Edit allowed for general accounting ops, Delete denied; Sales Edit & Sales Delete/Void strictly denied
     expect(canEditOperationalRecords({ role: "ACCOUNTANT" })).toBe(true);
     expect(canDeleteOperationalRecords({ role: "ACCOUNTANT" })).toBe(false);
+    expect(canEditSales({ role: "ACCOUNTANT" })).toBe(false);
+    expect(canDeleteOrVoidSales({ role: "ACCOUNTANT" })).toBe(false);
+    expect(isRouteAllowedForRole("/edit-sale", "ACCOUNTANT")).toBe(false);
+    expect(isRouteAllowedForRole("/edit-sale/sale-1", "ACCOUNTANT")).toBe(false);
+    expect(canEditSales({ role: "SUPER_ADMIN" })).toBe(true);
+    expect(canDeleteOrVoidSales({ role: "SUPER_ADMIN" })).toBe(true);
+    expect(canEditSales({ role: "ADMIN" })).toBe(true);
+    expect(canDeleteOrVoidSales({ role: "ADMIN" })).toBe(true);
+    expect(canEditSales({ role: "CASHIER" })).toBe(true);
   });
 
   it("5. Shows ONLY approved modules in Sidebar for INVENTORY, enforces default-deny routes, allows Edit, and hides Delete", () => {
@@ -228,8 +268,12 @@ describe("Frontend Cashier Role RBAC — Sidebar, Route Guards & Action Visibili
     expect(links).toContain("/barcode");
     expect(links).toContain("/qrcode");
     expect(links).toContain("/manage-stocks");
-    expect(links).toContain("/stock-adjustment");
+    expect(links).not.toContain("/stock-adjustment");
     expect(links).toContain("/stock-transfer");
+    for (const role of ["SUPER_ADMIN", "ADMIN", "STORE_MANAGER", "CASHIER", "INVENTORY", "ACCOUNTANT", "SUPERVISOR"]) {
+      const roleLinks = collectLinks(filterSidebarDataForRole(SidebarData, role));
+      expect(roleLinks).not.toContain("/stock-adjustment");
+    }
     expect(links).toContain("/stock-receiving");
     expect(links).toContain("/stock-count");
     expect(links).toContain("/in-transit-stock");

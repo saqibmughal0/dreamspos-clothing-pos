@@ -1,33 +1,38 @@
 import React, { useState, useEffect, useCallback } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { apiClient } from "../../core/apiClient";
-import { CustomerPaymentModal, exportPaymentReceiptPdf } from "../../core/modals/CustomerPaymentModal";
+import { CustomerPaymentModal } from "../../core/modals/CustomerPaymentModal";
 import { generateBrandedReportPdf } from "../../core/utils/reportPdfTemplate";
 
 const fmtRs = (v) =>
   `Rs ${Number(v || 0).toLocaleString("en-PK", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 const CustomerCreditDashboard = () => {
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const resolveTabFromQuery = (raw) => {
     const t = String(raw || "").toLowerCase();
-    if (t === "payments") return "PAYMENTS";
     if (t === "reports") return "REPORTS";
     return "ACCOUNTS";
   };
   const [activeTab, setActiveTab] = useState(() => resolveTabFromQuery(searchParams.get("tab")));
   useEffect(() => {
     const qTab = searchParams.get("tab");
-    if (qTab) {
-      setActiveTab(resolveTabFromQuery(qTab));
+    if (!qTab) return;
+    if (String(qTab).toLowerCase() === "payments") {
+      // Redirect deprecated ?tab=payments URL to default Customer Credit Ledger view
+      setActiveTab("ACCOUNTS");
+      const nextParams = new URLSearchParams(searchParams);
+      nextParams.delete("tab");
+      setSearchParams(nextParams, { replace: true });
+      return;
     }
-  }, [searchParams]);
+    setActiveTab(resolveTabFromQuery(qTab));
+  }, [searchParams, setSearchParams]);
   const [loading, setLoading] = useState(true);
   const [loadFailed, setLoadFailed] = useState(false);
   const [dashboard, setDashboard] = useState({ kpis: {}, items: [], meta: { total: 0, page: 1, totalPages: 1 } });
   const [search, setSearch] = useState("");
   const [filterMode, setFilterMode] = useState("ALL");
-  const [payments, setPayments] = useState([]);
   const [reportType, setReportType] = useState("AGING");
   const [reportData, setReportData] = useState(null);
   const [reportLoading, setReportLoading] = useState(false);
@@ -71,15 +76,6 @@ const CustomerCreditDashboard = () => {
     }
   }, [search, filterMode]);
 
-  const fetchPayments = useCallback(async () => {
-    try {
-      const res = await apiClient.get("/customer-credit/payments");
-      if (res.data?.success) setPayments(res.data.data || []);
-    } catch {
-      // ignore
-    }
-  }, []);
-
   const fetchReport = useCallback(async (type) => {
     setReportLoading(true);
     try {
@@ -97,38 +93,8 @@ const CustomerCreditDashboard = () => {
   }, [fetchDashboard]);
 
   useEffect(() => {
-    if (activeTab === "PAYMENTS") fetchPayments();
     if (activeTab === "REPORTS") fetchReport(reportType);
-  }, [activeTab, reportType, fetchPayments, fetchReport]);
-
-  const handleChequeAction = async (paymentId, status) => {
-    try {
-      setErrorMessage("");
-      await apiClient.post(`/customer-credit/payments/${paymentId}/cheque-status`, {
-        status,
-        reason: status === "BOUNCED" ? "Marked bounced from Customer Credit Dashboard" : undefined,
-      });
-      setStatusMessage(`Cheque marked as ${status}.`);
-      fetchPayments();
-      fetchDashboard();
-    } catch (err) {
-      setErrorMessage(err?.response?.data?.message || "Failed to update cheque status.");
-    }
-  };
-
-  const handleReversePayment = async (payment) => {
-    const reason = window.prompt(`Enter reversal reason for Receipt ${payment.receiptNumber}:`);
-    if (!reason || !reason.trim()) return;
-    try {
-      setErrorMessage("");
-      await apiClient.post(`/customer-credit/payments/${payment.id}/reverse`, { reason: reason.trim() });
-      setStatusMessage(`Payment ${payment.receiptNumber} reversed.`);
-      fetchPayments();
-      fetchDashboard();
-    } catch (err) {
-      setErrorMessage(err?.response?.data?.message || "Failed to reverse payment.");
-    }
-  };
+  }, [activeTab, reportType, fetchReport]);
 
   const handleExportReportPdf = async () => {
     if (!reportData) return;
@@ -315,14 +281,6 @@ const CustomerCreditDashboard = () => {
           </li>
           <li className="nav-item">
             <button
-              className={`nav-link ${activeTab === "PAYMENTS" ? "active fw-bold" : ""}`}
-              onClick={() => setActiveTab("PAYMENTS")}
-            >
-              Payment Receipts History
-            </button>
-          </li>
-          <li className="nav-item">
-            <button
               className={`nav-link ${activeTab === "REPORTS" ? "active fw-bold" : ""}`}
               onClick={() => setActiveTab("REPORTS")}
             >
@@ -440,109 +398,6 @@ const CustomerCreditDashboard = () => {
           </div>
         )}
 
-        {activeTab === "PAYMENTS" && (
-          <div className="card">
-            <div className="card-body p-0">
-              <div className="table-responsive">
-                <table className="table table-hover align-middle mb-0">
-                  <thead className="table-light">
-                    <tr>
-                      <th>Receipt #</th>
-                      <th>Date</th>
-                      <th>Customer</th>
-                      <th>Method</th>
-                      <th className="text-end">Amount</th>
-                      <th className="text-end">Prev Bal</th>
-                      <th className="text-end">New Bal</th>
-                      <th>Status</th>
-                      <th className="text-end">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {payments.length === 0 ? (
-                      <tr>
-                        <td colSpan={9} className="text-center py-4 text-muted">No customer payment receipts posted yet.</td>
-                      </tr>
-                    ) : (
-                      payments.map((p) => (
-                        <tr key={p.id}>
-                          <td className="fw-semibold">{p.receiptNumber}</td>
-                          <td>{new Date(p.paymentDate).toLocaleDateString()}</td>
-                          <td>
-                            <Link to={`/customers/${p.customerId}`} className="text-primary fw-semibold">
-                              {p.customerName}
-                            </Link>
-                          </td>
-                          <td>
-                            {p.paymentMethod}
-                            {p.chequeNumber ? <div className="small text-muted">Chq: {p.chequeNumber}</div> : null}
-                          </td>
-                          <td className="text-end fw-bold text-success">{fmtRs(p.amount)}</td>
-                          <td className="text-end">{fmtRs(p.previousBalance)}</td>
-                          <td className="text-end fw-semibold">{fmtRs(p.newBalance)}</td>
-                          <td>
-                            <span
-                              className={`badge ${
-                                p.status === "POSTED"
-                                  ? "bg-success"
-                                  : p.status === "PENDING"
-                                    ? "bg-warning"
-                                    : "bg-danger"
-                              }`}
-                            >
-                              {p.status}
-                            </span>
-                          </td>
-                          <td className="text-end">
-                            <div className="d-inline-flex gap-1">
-                              <button
-                                type="button"
-                                className="btn btn-sm btn-outline-primary"
-                                title="Download PDF Receipt"
-                                onClick={() => exportPaymentReceiptPdf(p)}
-                              >
-                                <i className="ti ti-file-type-pdf" />
-                              </button>
-                              {p.status === "PENDING" && p.paymentMethod === "CHEQUE" && (
-                                <>
-                                  <button
-                                    type="button"
-                                    className="btn btn-sm btn-outline-success"
-                                    onClick={() => handleChequeAction(p.id, "CLEARED")}
-                                  >
-                                    Clear
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className="btn btn-sm btn-outline-danger"
-                                    onClick={() => handleChequeAction(p.id, "BOUNCED")}
-                                  >
-                                    Bounce
-                                  </button>
-                                </>
-                              )}
-                              {p.status === "POSTED" && (
-                                <button
-                                  type="button"
-                                  className="btn btn-sm btn-outline-danger"
-                                  title="Reverse Payment"
-                                  onClick={() => handleReversePayment(p)}
-                                >
-                                  Reverse
-                                </button>
-                              )}
-                            </div>
-                          </td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          </div>
-        )}
-
         {activeTab === "REPORTS" && (
           <div className="card">
             <div className="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
@@ -641,7 +496,6 @@ const CustomerCreditDashboard = () => {
         customers={dashboard.items || []}
         onSuccess={() => {
           fetchDashboard();
-          fetchPayments();
         }}
       />
     </div>

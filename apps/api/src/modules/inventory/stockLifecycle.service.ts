@@ -2,6 +2,7 @@ import { prisma } from "@dreamspos/database";
 import { AppError, BadRequestError, ForbiddenError, NotFoundError } from "../../utils/errors";
 import {
   deductAvailableSellableStockTx,
+  isMultiBranchInventoryActor,
   isMultiBranchRole,
   UNASSIGNED_STORE_SETUP_MESSAGE,
 } from "../../utils/branchScope";
@@ -14,6 +15,7 @@ export interface TransferActor {
   id?: string;
   role?: string;
   storeId?: string | null;
+  branchScope?: string | null;
   name?: string | null;
   email?: string | null;
 }
@@ -290,7 +292,7 @@ export class StockLifecycleService {
     }
 
     // Branch-level authorization check for non-admin roles
-    if (actor && !isMultiBranchRole(actor.role)) {
+    if (actor && !isMultiBranchInventoryActor(actor.role, (actor as any).branchScope)) {
       const assignedStoreId = actor.storeId ? String(actor.storeId).trim() : "";
       if (!assignedStoreId) {
         throw new ForbiddenError(UNASSIGNED_STORE_SETUP_MESSAGE);
@@ -414,7 +416,7 @@ export class StockLifecycleService {
       });
       if (!transfer) throw new NotFoundError("Stock transfer not found.");
 
-      if (actor && !isMultiBranchRole(actor.role)) {
+      if (actor && !isMultiBranchInventoryActor(actor.role, (actor as any).branchScope)) {
         const assignedStoreId = actor.storeId ? String(actor.storeId).trim() : "";
         if (!assignedStoreId) {
           throw new ForbiddenError(UNASSIGNED_STORE_SETUP_MESSAGE);
@@ -646,7 +648,7 @@ export class StockLifecycleService {
       });
       if (!transfer) throw new NotFoundError("Stock transfer not found.");
 
-      if (actor && !isMultiBranchRole(actor.role)) {
+      if (actor && !isMultiBranchInventoryActor(actor.role, (actor as any).branchScope)) {
         if (!resolvedStoreId) {
           throw new ForbiddenError(UNASSIGNED_STORE_SETUP_MESSAGE);
         }
@@ -1094,7 +1096,7 @@ export class StockLifecycleService {
       if (!transfer) throw new NotFoundError("Stock transfer not found.");
 
       // Enforce destination-store authorization for store-scoped roles (e.g., CASHIER)
-      if (actor && !isMultiBranchRole(actor.role)) {
+      if (actor && !isMultiBranchInventoryActor(actor.role, (actor as any).branchScope)) {
         if (!resolvedStoreId) {
           throw new ForbiddenError(UNASSIGNED_STORE_SETUP_MESSAGE);
         }
@@ -1286,7 +1288,7 @@ export class StockLifecycleService {
     if (filters.fromStoreId) andClauses.push({ fromWarehouse: { storeId: filters.fromStoreId } });
     if (filters.toStoreId) andClauses.push({ toWarehouse: { storeId: filters.toStoreId } });
 
-    if (actor && !isMultiBranchRole(actor.role)) {
+    if (actor && !isMultiBranchInventoryActor(actor.role, (actor as any).branchScope)) {
       const assignedStoreId = actor.storeId ? String(actor.storeId).trim() : "";
       if (!assignedStoreId) {
         throw new ForbiddenError(UNASSIGNED_STORE_SETUP_MESSAGE);
@@ -1380,6 +1382,249 @@ export class StockLifecycleService {
   }
 
   /**
+   * 5A-2. Read-only Stock Receiving Slip payload for a transfer's saved receiving receipt(s).
+   * Enforces company and branch isolation, resolves authentic historical user identities
+   * (Transferred By, Dispatched By, Received By + Role + Location, Verified By), and never mutates stock.
+   */
+  async getReceivingSlipData(
+    companyId: string,
+    transferId: string,
+    actor?: TransferActor
+  ) {
+    const transfer = await prisma.stockTransfer.findFirst({
+      where: { id: transferId, companyId },
+      include: {
+        fromWarehouse: { include: { store: { select: { id: true, name: true, code: true } } } },
+        toWarehouse: { include: { store: { select: { id: true, name: true, code: true } } } },
+        items: { include: { product: { include: { unit: true } } } },
+        receipts: {
+          include: {
+            items: {
+              include: {
+                product: { include: { unit: true } },
+                transferItem: true,
+              },
+            },
+          },
+          orderBy: { createdAt: "asc" },
+        },
+      },
+    });
+
+    if (!transfer) {
+      throw new NotFoundError("Stock transfer not found for your company.");
+    }
+
+    // Enforce branch isolation for non-multi-branch actors (e.g., branch-specific CASHIER / single-store INVENTORY)
+    if (actor && !isMultiBranchInventoryActor(actor.role, (actor as any).branchScope)) {
+      const assignedStoreId = actor.storeId ? String(actor.storeId).trim() : "";
+      if (!assignedStoreId) {
+        throw new ForbiddenError(UNASSIGNED_STORE_SETUP_MESSAGE);
+      }
+      const fromStoreId = (transfer.fromWarehouse as any)?.storeId || null;
+      const toStoreId = (transfer.toWarehouse as any)?.storeId || null;
+      if (fromStoreId !== assignedStoreId && toStoreId !== assignedStoreId) {
+        throw new ForbiddenError(
+          "Forbidden: You are not authorized to view receiving slips for another store/branch."
+        );
+      }
+    }
+
+    const rawReceipts = Array.isArray((transfer as any).receipts) ? (transfer as any).receipts : [];
+    if (rawReceipts.length === 0) {
+      throw new NotFoundError(
+        "No stock receiving record exists for this transfer yet. Receive stock before generating a receiving slip."
+      );
+    }
+
+    // Fetch transfer location metadata & audit actors (creator / dispatcher)
+    let locationMeta: TransferLocationMeta | null = null;
+    let auditCreatorId: string | null = null;
+    let auditDispatcherId: string | null = null;
+    if (prisma.auditLog?.findMany) {
+      try {
+        const logs = await prisma.auditLog.findMany({
+          where: {
+            entityType: "STOCK_TRANSFER",
+            entityId: transfer.id,
+            action: { in: ["STOCK_TRANSFER_DRAFT_CREATED", "STOCK_TRANSFER_CREATED", "STOCK_TRANSFER_DISPATCHED"] },
+          },
+          orderBy: { createdAt: "asc" },
+          select: { action: true, userId: true, newValues: true },
+        });
+        for (const log of logs) {
+          if (log.action === "STOCK_TRANSFER_DRAFT_CREATED" || log.action === "STOCK_TRANSFER_CREATED") {
+            if (!auditCreatorId && log.userId) auditCreatorId = log.userId;
+            if (!locationMeta) {
+              const parsed = parseTransferLocationMeta(log.newValues);
+              if (parsed) locationMeta = parsed;
+            }
+          }
+          if (log.action === "STOCK_TRANSFER_DISPATCHED" && log.userId) {
+            auditDispatcherId = log.userId;
+          }
+        }
+      } catch {
+        // Non-fatal
+      }
+    }
+
+    const creatorUserId = (transfer as any).createdById || auditCreatorId || null;
+    const dispatcherUserId = (transfer as any).dispatchedById || auditDispatcherId || null;
+
+    // Collect all user IDs referenced across transfer & receipts for a single lookup
+    const userIdSet = new Set<string>();
+    if (creatorUserId) userIdSet.add(creatorUserId);
+    if (dispatcherUserId) userIdSet.add(dispatcherUserId);
+    for (const r of rawReceipts) {
+      if (r.receivedById) userIdSet.add(r.receivedById);
+      if (r.resolvedById) userIdSet.add(r.resolvedById);
+    }
+
+    const userMap = new Map<string, { id: string; name: string; role: string; storeName: string | null; branchScope: string }>();
+    if (userIdSet.size > 0 && prisma.user?.findMany) {
+      try {
+        const users = await prisma.user.findMany({
+          where: { id: { in: Array.from(userIdSet) } },
+          select: {
+            id: true,
+            name: true,
+            branchScope: true,
+            role: { select: { name: true } },
+            store: { select: { name: true } },
+          },
+        });
+        for (const u of users) {
+          const roleName = u.role?.name || "";
+          const scope = String((u as any).branchScope || "SINGLE_STORE").toUpperCase();
+          userMap.set(u.id, {
+            id: u.id,
+            name: u.name,
+            role: roleName,
+            storeName: scope === "CENTRAL" && roleName === "INVENTORY" ? "Central (All Stores)" : (u.store?.name || null),
+            branchScope: scope,
+          });
+        }
+      } catch {
+        // Non-fatal
+      }
+    }
+
+    const formatted = this.formatTransfer(transfer, locationMeta);
+    const creatorUser = creatorUserId ? userMap.get(creatorUserId) || null : null;
+    const dispatcherUser = dispatcherUserId ? userMap.get(dispatcherUserId) || null : null;
+
+    const transferItemsById = new Map<string, any>();
+    for (const ti of formatted.items) {
+      transferItemsById.set(ti.id, ti);
+    }
+
+    const receipts = rawReceipts.map((r: any, idx: number) => {
+      const receiverDb = r.receivedById ? userMap.get(r.receivedById) || null : null;
+      const verifierDb = r.resolvedById ? userMap.get(r.resolvedById) || null : null;
+      const receiverName = receiverDb?.name || (r.receivedByName ? String(r.receivedByName).trim() : "") || "Not Recorded";
+      const receiverRole = receiverDb?.role || null;
+      const receiverLocation =
+        receiverDb?.storeName ||
+        (formatted.toLocationType === "STORE" ? formatted.toLocationName : formatted.toWarehouseName) ||
+        null;
+
+      const receiptItems = (r.items || []).map((ri: any, itemIdx: number) => {
+        const ti = transferItemsById.get(ri.transferItemId) || null;
+        const dispatchedQty = ti ? Number(ti.dispatchedQty || 0) : Number(ri.transferItem?.dispatchedQty || ri.transferItem?.quantity || 0);
+        const receiptGoodQty = roundQty(Number(ri.acceptedSellableQty ?? ri.actualReceivedQty ?? 0));
+        const receiptActualQty = roundQty(Number(ri.actualReceivedQty || 0));
+        const receiptDamagedQty = roundQty(Number(ri.damagedQty || 0));
+        const receiptMissingQty = roundQty(Number(ri.missingQty || 0));
+        const cumulativeReceivedQty = ti ? Number(ti.receivedSellableQty || 0) : receiptGoodQty;
+        const cumulativeDamagedQty = ti ? Number(ti.receivedDamagedQty || 0) : receiptDamagedQty;
+        const cumulativeMissingQty = ti ? Number(ti.missingReportedQty || 0) : receiptMissingQty;
+        const pendingQty = ti ? Number(ti.pendingQty || 0) : 0;
+
+        return {
+          srNo: itemIdx + 1,
+          transferItemId: ri.transferItemId,
+          productId: ri.productId,
+          articleCode: ri.product?.articleCode || ti?.articleCode || ri.product?.sku || "—",
+          productName: ri.product?.name || ti?.productName || "Item",
+          sku: ri.product?.sku || ti?.sku || "",
+          unitName: ri.product?.unit?.shortName || ti?.unitName || "Pcs",
+          dispatchedQty: roundQty(dispatchedQty),
+          receiptReceivedQty: receiptGoodQty,
+          receiptActualReceivedQty: receiptActualQty,
+          receiptDamagedQty,
+          receiptMissingQty,
+          cumulativeReceivedQty: roundQty(cumulativeReceivedQty),
+          cumulativeDamagedQty: roundQty(cumulativeDamagedQty),
+          cumulativeMissingQty: roundQty(cumulativeMissingQty),
+          pendingQty: roundQty(pendingQty),
+          remarks: ri.remarks || "",
+        };
+      });
+
+      const summary = {
+        totalArticles: receiptItems.length,
+        totalDispatchedQty: roundQty(receiptItems.reduce((s: number, it: any) => s + it.dispatchedQty, 0)),
+        totalReceivedQty: roundQty(receiptItems.reduce((s: number, it: any) => s + it.receiptReceivedQty, 0)),
+        totalDamagedQty: roundQty(receiptItems.reduce((s: number, it: any) => s + it.receiptDamagedQty, 0)),
+        totalMissingQty: roundQty(receiptItems.reduce((s: number, it: any) => s + it.receiptMissingQty, 0)),
+        totalPendingQty: roundQty(receiptItems.reduce((s: number, it: any) => s + it.pendingQty, 0)),
+        cumulativeReceivedQty: roundQty(receiptItems.reduce((s: number, it: any) => s + it.cumulativeReceivedQty, 0)),
+        cumulativeDamagedQty: roundQty(receiptItems.reduce((s: number, it: any) => s + it.cumulativeDamagedQty, 0)),
+        cumulativeMissingQty: roundQty(receiptItems.reduce((s: number, it: any) => s + it.cumulativeMissingQty, 0)),
+      };
+
+      return {
+        id: r.id,
+        batchNumber: idx + 1,
+        receiptNumber: r.receiptNumber,
+        receivedAt: r.createdAt ? new Date(r.createdAt).toISOString() : null,
+        receivedById: r.receivedById || null,
+        receivedByName: receiverName,
+        receivedByRole: receiverRole,
+        receivingLocation: receiverLocation,
+        verifiedByName: verifierDb?.name || null,
+        verifiedAt: r.resolvedAt ? new Date(r.resolvedAt).toISOString() : null,
+        hasDiscrepancy: Boolean(r.hasDiscrepancy),
+        discrepancyStatus: r.discrepancyStatus || "NONE",
+        discrepancyResolution: r.discrepancyResolution || "",
+        notes: r.notes || "",
+        items: receiptItems,
+        summary,
+      };
+    });
+
+    return {
+      transferId: formatted.id,
+      transferNumber: formatted.transferNumber,
+      status: formatted.status,
+      fromLocationName: formatted.fromLocationName,
+      fromLocationType: formatted.fromLocationType,
+      fromLocationLabel: formatted.fromLocationLabel,
+      toLocationName: formatted.toLocationName,
+      toLocationType: formatted.toLocationType,
+      toLocationLabel: formatted.toLocationLabel,
+      dispatchedAt: formatted.dispatchedAt,
+      completedAt: formatted.completedAt,
+      createdAt: formatted.createdAt,
+      transferredByName: creatorUser?.name || "Not Recorded",
+      dispatchedByName: dispatcherUser?.name || creatorUser?.name || null,
+      transferNotes: formatted.notes || "",
+      cumulativeSummary: {
+        totalArticles: formatted.totalArticles,
+        totalDispatchedQty: formatted.dispatchedQty,
+        totalReceivedQty: roundQty(formatted.items.reduce((s: number, i: any) => s + Number(i.receivedSellableQty || 0), 0)),
+        totalDamagedQty: roundQty(formatted.items.reduce((s: number, i: any) => s + Number(i.receivedDamagedQty || 0), 0)),
+        totalMissingQty: roundQty(formatted.items.reduce((s: number, i: any) => s + Number(i.missingReportedQty || 0), 0)),
+        totalPendingQty: formatted.pendingQty,
+      },
+      receiptCount: receipts.length,
+      latestReceiptId: receipts[receipts.length - 1].id,
+      receipts,
+    };
+  }
+
+  /**
    * 5B. List Missing Stock Cases (RBAC & Branch-Scoped, prevents double counting with In-Transit)
    */
   async listMissingStockCases(
@@ -1408,7 +1653,7 @@ export class StockLifecycleService {
     if (filters.toStoreId) andClauses.push({ toWarehouse: { storeId: filters.toStoreId } });
 
     // Branch scoping: CASHIER sees both incoming and outgoing transfers for their assigned store
-    if (actor && !isMultiBranchRole(role)) {
+    if (actor && !isMultiBranchInventoryActor(role, (actor as any).branchScope)) {
       const assignedStoreId = actor.storeId ? String(actor.storeId).trim() : "";
       if (!assignedStoreId) {
         throw new ForbiddenError(UNASSIGNED_STORE_SETUP_MESSAGE);

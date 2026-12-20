@@ -265,11 +265,6 @@ const CollapsedSidebar = () => {
                 </Link>
               </li>
               <li>
-                <Link to="stock-adjustment">
-                  <span>Stock Adjustment</span>
-                </Link>
-              </li>
-              <li>
                 <Link to="stock-transfer">
                   <span>Stock Transfer</span>
                 </Link>

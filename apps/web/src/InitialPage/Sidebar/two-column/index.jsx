@@ -215,11 +215,6 @@ const TwoColumnSidebar = () => {
                                             </Link>
                                         </li>
                                         <li>
-                                            <Link to={route.stockadjustment}>
-                                                <span>Stock Adjustment</span>
-                                            </Link>
-                                        </li>
-                                        <li>
                                             <Link to={route.stocktransfer}>
                                                 <span>Stock Transfer</span>
                                             </Link>

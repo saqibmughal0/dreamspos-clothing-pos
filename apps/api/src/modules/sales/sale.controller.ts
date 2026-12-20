@@ -6,6 +6,7 @@ import { posService } from "../pos/pos.service";
 import {
   isMultiBranchRole,
   resolveAuthorizedStoreScope,
+  resolveReadOnlyStoreScope,
 } from "../../utils/branchScope";
 
 export class SaleController {
@@ -13,7 +14,7 @@ export class SaleController {
     try {
       const companyId = req.user!.companyId;
       const { channel, customerId, storeId, status, paymentStatus, search, date, limit } = req.query;
-      const effectiveStoreId = resolveAuthorizedStoreScope(
+      const effectiveStoreId = resolveReadOnlyStoreScope(
         req.user!.role,
         req.user!.storeId,
         typeof storeId === "string" ? storeId : undefined,
@@ -212,17 +213,15 @@ export class SaleController {
         return;
       }
 
-      if (!isMultiBranchRole(req.user!.role)) {
-        const authorizedStore = resolveAuthorizedStoreScope(
-          req.user!.role,
-          req.user!.storeId,
-          sale.storeId,
-          "Forbidden: You cannot access sales from another store/branch."
-        );
-        if (sale.storeId !== authorizedStore) {
-          res.status(403).json({ success: false, message: "Forbidden: You cannot access sales from another store/branch." });
-          return;
-        }
+      const authorizedStore = resolveReadOnlyStoreScope(
+        req.user!.role,
+        req.user!.storeId,
+        sale.storeId,
+        "Forbidden: You cannot access sales from another store/branch."
+      );
+      if (authorizedStore && sale.storeId !== authorizedStore) {
+        res.status(403).json({ success: false, message: "Forbidden: You cannot access sales from another store/branch." });
+        return;
       }
 
       res.status(200).json({ success: true, data: sale });
@@ -238,7 +237,7 @@ export class SaleController {
         req.query;
 
       const where: any = { companyId };
-      const scopedReturnStore = resolveAuthorizedStoreScope(
+      const scopedReturnStore = resolveReadOnlyStoreScope(
         req.user!.role,
         req.user!.storeId,
         typeof req.query.storeId === "string" ? req.query.storeId : undefined,
@@ -390,17 +389,15 @@ export class SaleController {
         return;
       }
 
-      if (!isMultiBranchRole(req.user!.role)) {
-        const authorizedStore = resolveAuthorizedStoreScope(
-          req.user!.role,
-          req.user!.storeId,
-          ret.storeId,
-          "Forbidden: You cannot access returns from another store/branch."
-        );
-        if (ret.storeId !== authorizedStore) {
-          res.status(403).json({ success: false, message: "Forbidden: You cannot access returns from another store/branch." });
-          return;
-        }
+      const authorizedStore = resolveReadOnlyStoreScope(
+        req.user!.role,
+        req.user!.storeId,
+        ret.storeId,
+        "Forbidden: You cannot access returns from another store/branch."
+      );
+      if (authorizedStore && ret.storeId !== authorizedStore) {
+        res.status(403).json({ success: false, message: "Forbidden: You cannot access returns from another store/branch." });
+        return;
       }
 
       const logs = prisma.auditLog?.findMany
@@ -438,7 +435,8 @@ export class SaleController {
             req.user!.role,
             req.user!.storeId,
             req.body?.storeId,
-            "Forbidden: You cannot process returns for another store/branch."
+            "Forbidden: You cannot process returns for another store/branch.",
+            req.user!.branchScope
           ) || "";
       const cashierId = req.user!.id;
 
@@ -490,7 +488,8 @@ export class SaleController {
             req.user!.role,
             req.user!.storeId,
             req.body?.storeId,
-            "Forbidden: You cannot process exchanges for another store/branch."
+            "Forbidden: You cannot process exchanges for another store/branch.",
+            req.user!.branchScope
           ) || null;
 
       if (req.body?.originalSaleId && Array.isArray(req.body?.returnItems) && Array.isArray(req.body?.replacementItems)) {

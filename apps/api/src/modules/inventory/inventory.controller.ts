@@ -2,9 +2,29 @@ import { Request, Response, NextFunction } from "express";
 import { prisma } from "@dreamspos/database";
 import { inventoryService } from "./inventory.service";
 import { ForbiddenError } from "../../utils/errors";
-import { isMultiBranchRole, resolveAuthorizedStoreScope } from "../../utils/branchScope";
+import { isMultiBranchInventoryActor, resolveAuthorizedStoreScope } from "../../utils/branchScope";
 
 export class InventoryController {
+  async allocateAdjustment(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const companyId = req.user!.companyId;
+      const userId = req.user?.id;
+      const result = await inventoryService.allocateStockAcrossWarehouses(
+        companyId,
+        req.body,
+        {
+          id: userId,
+          role: req.user!.role,
+          storeId: req.user!.storeId,
+          branchScope: req.user!.branchScope,
+        }
+      );
+      res.status(201).json({ success: true, data: result });
+    } catch (err) {
+      next(err);
+    }
+  }
+
   async createAdjustment(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const companyId = req.user!.companyId;
@@ -126,7 +146,7 @@ export class InventoryController {
           page: page ? parseInt(page as string, 10) : 1,
           limit: limit ? parseInt(limit as string, 10) : 50
         },
-        { id: req.user?.id, role: req.user?.role, storeId: req.user?.storeId }
+        { id: req.user?.id, role: req.user?.role, storeId: req.user?.storeId, branchScope: req.user?.branchScope }
       );
 
       res.status(200).json({ success: true, data: result });
@@ -148,10 +168,11 @@ export class InventoryController {
         req.user?.role,
         req.user?.storeId,
         requestedStoreId,
-        "You are not authorized to view inventory for another store/branch."
+        "You are not authorized to view inventory for another store/branch.",
+        req.user?.branchScope
       );
 
-      if (!isMultiBranchRole(req.user?.role) && requestedWarehouseId) {
+      if (!isMultiBranchInventoryActor(req.user?.role, req.user?.branchScope) && requestedWarehouseId) {
         const warehouse = await prisma.warehouse.findFirst({
           where: { id: requestedWarehouseId, companyId },
           select: { id: true, storeId: true },

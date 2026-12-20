@@ -183,8 +183,7 @@ const Breadcrumbs = (props) => {
     location.pathname == "/warehouse" ||
     location.pathname == "/store-list" ||
     location.pathname == "/suppliers" ||
-    location.pathname == "/manage-stocks" ||
-    location.pathname == "/stock-adjustment"
+    location.pathname == "/manage-stocks"
   ) {
     addButton = (
       <div className="page-header">

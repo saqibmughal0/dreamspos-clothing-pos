@@ -32,10 +32,10 @@ posRouter.get("/receipt/:saleId", posController.getReceiptData);
 posRouter.get("/today-sales-summary", requireRoles(POS_BILLING_ROLES), posController.getTodaySalesSummary);
 posRouter.get("/today-profit-summary", requireRoles(POS_BILLING_ROLES), posController.getTodayProfitSummary);
 
-// Cash Register Shift endpoints
-posRouter.get("/register/context", posController.getRegisterContext);
-posRouter.post("/register/open", posController.openRegister);
-posRouter.post("/register/close", posController.closeRegister);
-posRouter.post("/register/cash-movement", posController.recordCashMovement);
-posRouter.get("/register/active", posController.getActiveRegister);
-posRouter.get("/register/history", posController.getRegisterHistory);
+// Cash Register Shift endpoints (restricted from ACCOUNTANT; authorized for POS/Store roles)
+posRouter.get("/register/context", requireRoles(POS_BILLING_ROLES), posController.getRegisterContext);
+posRouter.post("/register/open", requireRoles(POS_BILLING_ROLES), posController.openRegister);
+posRouter.post("/register/close", requireRoles(POS_BILLING_ROLES), posController.closeRegister);
+posRouter.post("/register/cash-movement", requireRoles(POS_BILLING_ROLES), posController.recordCashMovement);
+posRouter.get("/register/active", requireRoles(POS_BILLING_ROLES), posController.getActiveRegister);
+posRouter.get("/register/history", requireRoles(POS_BILLING_ROLES), posController.getRegisterHistory);

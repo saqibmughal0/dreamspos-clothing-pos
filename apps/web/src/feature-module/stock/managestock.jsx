@@ -18,6 +18,7 @@ import {
   getAuthorizedStores,
   getCurrentUserFromStorage,
   getWarehousesForStore,
+  isMultiBranchUser,
   resolveWarehouseAfterStoreChange,
 } from "./manageStockFilters";
 
@@ -48,6 +49,9 @@ const Managestock = () => {
   });
   const [adjustSubmitting, setAdjustSubmitting] = useState(false);
   const [adjustError, setAdjustError] = useState("");
+  const [multiBranchAllocMode, setMultiBranchAllocMode] = useState(false);
+  const [branchAllocations, setBranchAllocations] = useState({});
+  const canMultiBranchAllocate = isMultiBranchUser(currentUser);
 
   const showNotice = (type, text) => {
     setNotice({ type, text });
@@ -232,6 +236,8 @@ const Managestock = () => {
     const defaultWhId =
       targetProduct?.warehouses?.[0]?.warehouseId || warehouses[0]?.id || "";
     const defaultVariantId = targetProduct?.variants?.[0]?.id || "";
+    setMultiBranchAllocMode(false);
+    setBranchAllocations({});
     setAdjustForm({
       warehouseId: defaultWhId,
       productId: targetProduct?.id || "",
@@ -245,9 +251,58 @@ const Managestock = () => {
 
   const selectedProductForAdjust = dataSource.find((p) => p.id === adjustForm.productId);
 
+  const totalAllocatedQty = Object.values(branchAllocations).reduce((sum, raw) => {
+    const n = Number.parseInt(String(raw || "0"), 10);
+    return sum + (Number.isFinite(n) && n > 0 ? n : 0);
+  }, 0);
+
   const handleAdjustSubmit = async (e) => {
     e.preventDefault();
-    if (!adjustForm.warehouseId || !adjustForm.productId) {
+    if (!adjustForm.productId) {
+      setAdjustError("Product is required.");
+      return;
+    }
+
+    if (canMultiBranchAllocate && multiBranchAllocMode) {
+      const allocations = warehouses
+        .map((w) => ({
+          warehouseId: w.id,
+          quantity: Number.parseInt(String(branchAllocations[w.id] || "0"), 10) || 0,
+        }))
+        .filter((a) => a.quantity > 0);
+
+      if (allocations.length === 0) {
+        setAdjustError("Enter a positive whole-number quantity for at least one store/warehouse.");
+        return;
+      }
+
+      setAdjustSubmitting(true);
+      setAdjustError("");
+      try {
+        await apiClient.post("/inventory/adjustments/allocate", {
+          productId: adjustForm.productId,
+          ...(adjustForm.variantId ? { variantId: adjustForm.variantId } : {}),
+          actionType: adjustForm.actionType,
+          reason:
+            adjustForm.reason.trim() ||
+            "Central multi-branch stock allocation from Manage Stock",
+          allocations,
+        });
+        setAdjustModalOpen(false);
+        showNotice(
+          "success",
+          `Allocated ${totalAllocatedQty} unit(s) across ${allocations.length} store/warehouse location(s).`
+        );
+        await fetchStockData({ silent: true });
+      } catch (err) {
+        setAdjustError(extractApiError(err, "Failed to allocate stock across branches."));
+      } finally {
+        setAdjustSubmitting(false);
+      }
+      return;
+    }
+
+    if (!adjustForm.warehouseId) {
       setAdjustError("Warehouse and product are required.");
       return;
     }
@@ -626,26 +681,45 @@ const Managestock = () => {
               <form onSubmit={handleAdjustSubmit}>
                 <div className="modal-body">
                   {adjustError && <div className="alert alert-danger py-2">{adjustError}</div>}
-                  <div className="mb-3">
-                    <label className="form-label">
-                      Warehouse <span className="text-danger">*</span>
-                    </label>
-                    <select
-                      className="form-select"
-                      value={adjustForm.warehouseId}
-                      onChange={(e) =>
-                        setAdjustForm({ ...adjustForm, warehouseId: e.target.value })
-                      }
-                      required
-                    >
-                      <option value="">Select Warehouse</option>
-                      {warehouses.map((w) => (
-                        <option key={w.id} value={w.id}>
-                          {w.name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+                  {canMultiBranchAllocate && warehouses.length > 1 && (
+                    <div className="form-check form-switch mb-3">
+                      <input
+                        className="form-check-input"
+                        type="checkbox"
+                        id="multi-branch-alloc-toggle"
+                        checked={multiBranchAllocMode}
+                        onChange={(e) => {
+                          setMultiBranchAllocMode(e.target.checked);
+                          setAdjustError("");
+                        }}
+                      />
+                      <label className="form-check-label fw-medium" htmlFor="multi-branch-alloc-toggle">
+                        Allocate across multiple stores / warehouses
+                      </label>
+                    </div>
+                  )}
+                  {(!canMultiBranchAllocate || !multiBranchAllocMode) && (
+                    <div className="mb-3">
+                      <label className="form-label">
+                        Warehouse <span className="text-danger">*</span>
+                      </label>
+                      <select
+                        className="form-select"
+                        value={adjustForm.warehouseId}
+                        onChange={(e) =>
+                          setAdjustForm({ ...adjustForm, warehouseId: e.target.value })
+                        }
+                        required
+                      >
+                        <option value="">Select Warehouse</option>
+                        {warehouses.map((w) => (
+                          <option key={w.id} value={w.id}>
+                            {w.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
                   <div className="mb-3">
                     <label className="form-label">
                       Product <span className="text-danger">*</span>
@@ -689,37 +763,90 @@ const Managestock = () => {
                       </select>
                     </div>
                   )}
-                  <div className="row g-3 mb-3">
-                    <div className="col-6">
-                      <label className="form-label">Action</label>
-                      <select
-                        className="form-select"
-                        value={adjustForm.actionType}
-                        onChange={(e) =>
-                          setAdjustForm({ ...adjustForm, actionType: e.target.value })
-                        }
-                      >
-                        <option value="ADD">Add Stock (+)</option>
-                        <option value="SUBTRACT">Subtract Stock (-)</option>
-                      </select>
+                  {canMultiBranchAllocate && multiBranchAllocMode ? (
+                    <>
+                      <div className="mb-3">
+                        <label className="form-label">Action</label>
+                        <select
+                          className="form-select"
+                          value={adjustForm.actionType}
+                          onChange={(e) =>
+                            setAdjustForm({ ...adjustForm, actionType: e.target.value })
+                          }
+                        >
+                          <option value="ADD">Add Stock (+)</option>
+                          <option value="SUBTRACT">Subtract Stock (-)</option>
+                        </select>
+                      </div>
+                      <div className="mb-3">
+                        <div className="d-flex justify-content-between align-items-center mb-2">
+                          <label className="form-label mb-0">
+                            Store / Warehouse Quantities <span className="text-danger">*</span>
+                          </label>
+                          <span className="badge bg-primary-subtle text-primary">
+                            Total Allocated: {totalAllocatedQty} Pcs
+                          </span>
+                        </div>
+                        <div className="border rounded p-2" style={{ maxHeight: 200, overflowY: "auto" }}>
+                          {warehouses.map((w) => (
+                            <div
+                              key={w.id}
+                              className="d-flex align-items-center justify-content-between gap-2 py-1"
+                            >
+                              <span className="fs-13 fw-medium text-truncate">{w.name}</span>
+                              <input
+                                type="number"
+                                min="0"
+                                step="1"
+                                className="form-control form-control-sm"
+                                style={{ width: 100 }}
+                                placeholder="0"
+                                value={branchAllocations[w.id] ?? ""}
+                                onChange={(e) =>
+                                  setBranchAllocations((prev) => ({
+                                    ...prev,
+                                    [w.id]: e.target.value,
+                                  }))
+                                }
+                              />
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    </>
+                  ) : (
+                    <div className="row g-3 mb-3">
+                      <div className="col-6">
+                        <label className="form-label">Action</label>
+                        <select
+                          className="form-select"
+                          value={adjustForm.actionType}
+                          onChange={(e) =>
+                            setAdjustForm({ ...adjustForm, actionType: e.target.value })
+                          }
+                        >
+                          <option value="ADD">Add Stock (+)</option>
+                          <option value="SUBTRACT">Subtract Stock (-)</option>
+                        </select>
+                      </div>
+                      <div className="col-6">
+                        <label className="form-label">
+                          Quantity <span className="text-danger">*</span>
+                        </label>
+                        <input
+                          type="number"
+                          min="1"
+                          step="1"
+                          className="form-control"
+                          value={adjustForm.quantity}
+                          onChange={(e) =>
+                            setAdjustForm({ ...adjustForm, quantity: e.target.value })
+                          }
+                          required
+                        />
+                      </div>
                     </div>
-                    <div className="col-6">
-                      <label className="form-label">
-                        Quantity <span className="text-danger">*</span>
-                      </label>
-                      <input
-                        type="number"
-                        min="1"
-                        step="1"
-                        className="form-control"
-                        value={adjustForm.quantity}
-                        onChange={(e) =>
-                          setAdjustForm({ ...adjustForm, quantity: e.target.value })
-                        }
-                        required
-                      />
-                    </div>
-                  </div>
+                  )}
                   <div className="mb-0">
                     <label className="form-label">Reason / Notes</label>
                     <input
