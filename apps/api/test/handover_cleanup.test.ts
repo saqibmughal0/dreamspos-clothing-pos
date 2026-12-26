@@ -211,8 +211,13 @@ function createIsolatedStatefulDb() {
 
   function matchesWhere(row: any, where?: any): boolean {
     if (!where || Object.keys(where).length === 0) return true;
+    if (typeof where.id === "string" && row.id !== where.id) return false;
     if (where.id?.in && !where.id.in.includes(row.id)) return false;
+    if (where.id?.not && row.id === where.id.not) return false;
+    if (where.roleId?.in && !where.roleId.in.includes(row.roleId)) return false;
     if (where.userId?.in && !where.userId.in.includes(row.userId)) return false;
+    if (where.key && row.key !== where.key) return false;
+    if (where.balance && typeof where.balance.not === "number" && Number(row.balance || 0) === where.balance.not) return false;
     if (where.storeId && where.storeId.not === null && (row.storeId === null || row.storeId === undefined)) return false;
     if (typeof where.isActive === "boolean" && Boolean(row.isActive) !== where.isActive) return false;
     if (where.OR) {
@@ -226,11 +231,39 @@ function createIsolatedStatefulDb() {
     return true;
   }
 
+  function hydrateRow(backing: Record<string, any[]>, modelName: string, row: any) {
+    if (!row) return null;
+    const copy = { ...row };
+    if (modelName === "user" && copy.roleId) {
+      copy.role = (backing.role || []).find((r) => r.id === copy.roleId) || null;
+    }
+    return copy;
+  }
+
   function buildDelegate(backing: Record<string, any[]>, modelName: string) {
     return {
       count: async (args?: any) => (backing[modelName] || []).filter((r) => matchesWhere(r, args?.where)).length,
       findMany: async (args?: any) =>
-        (backing[modelName] || []).filter((r) => matchesWhere(r, args?.where)).map((row) => ({ ...row })),
+        (backing[modelName] || [])
+          .filter((r) => matchesWhere(r, args?.where))
+          .map((row) => hydrateRow(backing, modelName, row)),
+      findUnique: async (args?: any) => {
+        const found = (backing[modelName] || []).find((r) => matchesWhere(r, args?.where));
+        return hydrateRow(backing, modelName, found);
+      },
+      findFirst: async (args?: any) => {
+        const found = (backing[modelName] || []).find((r) => matchesWhere(r, args?.where));
+        return hydrateRow(backing, modelName, found);
+      },
+      update: async ({ where, data }: any) => {
+        const rows = backing[modelName] || [];
+        const idx = rows.findIndex((r) => matchesWhere(r, where));
+        if (idx >= 0) {
+          rows[idx] = { ...rows[idx], ...data };
+          return hydrateRow(backing, modelName, rows[idx]);
+        }
+        return null;
+      },
       create: async ({ data }: any) => {
         const rec = { id: `gen-${Date.now()}-${Math.random()}`, ...data };
         backing[modelName].push(rec);
@@ -833,5 +866,115 @@ describe("Dream POS — Phase 2 Hardened Handover Cleanup Verification", () => {
       confirmFreshSetup: true,
     });
     expect(prodDry.manifest.blockers.some((b) => b.includes("strictly refused"))).toBe(true);
+  });
+
+  it("16. Production Handover preserves all 6 built-in system roles + permissions, removes custom roles, preserves Super Admin & maintenance logs", async () => {
+    const db = createIsolatedStatefulDb();
+    // Seed all 6 built-in system roles + 1 custom testing role + role_permissions
+    db.state.role = [
+      { id: "role-sa", name: "SUPER_ADMIN", description: "Super Admin", isSystem: true },
+      { id: "role-adm", name: "ADMIN", description: "Admin", isSystem: true },
+      { id: "role-csh", name: "CASHIER", description: "Cashier", isSystem: true },
+      { id: "role-acc", name: "ACCOUNTANT", description: "Accountant", isSystem: true },
+      { id: "role-inv", name: "INVENTORY", description: "Inventory", isSystem: true },
+      { id: "role-sup", name: "SUPERVISOR", description: "Supervisor", isSystem: true },
+      { id: "role-custom", name: "CUSTOM_TEST_ROLE", description: "Custom Test", isSystem: false },
+    ];
+    db.state.rolePermission = [
+      { roleId: "role-sa", permissionId: "perm-1" },
+      { roleId: "role-adm", permissionId: "perm-1" },
+      { roleId: "role-csh", permissionId: "perm-1" },
+      { roleId: "role-acc", permissionId: "perm-1" },
+      { roleId: "role-inv", permissionId: "perm-1" },
+      { roleId: "role-sup", permissionId: "perm-1" },
+      { roleId: "role-custom", permissionId: "perm-1" },
+    ];
+    db.state.softwareRelease = [{ id: "rel-1", versionNumber: "1.0.0", status: "DRAFT" }];
+    db.state.systemBackup = [{ id: "bkp-1", backupReference: "BKP-1" }];
+    db.state.systemMaintenanceOperation = [{ id: "op-1", operationReference: "RST-1" }];
+
+    // Rejects non-SUPER_ADMIN user email
+    const badSaDry = await runHandoverCleanup(db.prisma, testDbUrl, {
+      mode: "dry-run",
+      productionHandoverMode: true,
+      authorizeProductionDb: testDbName,
+      freshSetupMode: true,
+      confirmFreshSetup: true,
+      applyCategoryE: true,
+      pruneBusinessAuditLogs: true,
+      superAdminEmail: "cashier@bilalofficial.com",
+    });
+    expect(badSaDry.manifest.blockers.some((b) => /instead of required "SUPER_ADMIN" role/i.test(b))).toBe(true);
+
+    // Valid dry-run with actual active SUPER_ADMIN
+    const dryRes = await runHandoverCleanup(db.prisma, testDbUrl, {
+      mode: "dry-run",
+      productionHandoverMode: true,
+      authorizeProductionDb: testDbName,
+      freshSetupMode: true,
+      confirmFreshSetup: true,
+      applyCategoryE: true,
+      pruneBusinessAuditLogs: true,
+      superAdminEmail: "superadmin@bilalofficial.com",
+      manifestOutPath: manifestPath,
+    });
+    expect(dryRes.manifest.blockers).toEqual([]);
+    expect(dryRes.manifest.productionHandoverPlan?.preservedSystemRoleNames?.sort()).toEqual([
+      "ACCOUNTANT",
+      "ADMIN",
+      "CASHIER",
+      "INVENTORY",
+      "SUPERVISOR",
+      "SUPER_ADMIN",
+    ]);
+    expect(dryRes.manifest.productionHandoverPlan?.rolesToDeleteNames).toEqual(["CUSTOM_TEST_ROLE"]);
+
+    // Execute production handover against isolated test DB
+    const execRes = await runHandoverCleanup(db.prisma, testDbUrl, {
+      mode: "execute",
+      targetHost: testHost,
+      targetDb: testDbName,
+      confirmToken: `CLEANUP-PRODUCTION-HANDOVER-${testDbName}`,
+      manifestPath,
+      backupFilePath: backupPath,
+      backupSha256,
+      backupRestoreVerified: true,
+      maintenanceWindowConfirmed: true,
+      productionHandoverMode: true,
+      authorizeProductionDb: testDbName,
+      freshSetupMode: true,
+      confirmFreshSetup: true,
+      applyCategoryE: true,
+      pruneBusinessAuditLogs: true,
+      superAdminEmail: "superadmin@bilalofficial.com",
+    });
+
+    expect(execRes.executed).toBe(true);
+    expect(db.state.user.length).toBe(1);
+    expect(db.state.user[0].email).toBe("superadmin@bilalofficial.com");
+    expect(db.state.user[0].storeId).toBeNull();
+    expect(db.state.role.map((r) => r.name).sort()).toEqual([
+      "ACCOUNTANT",
+      "ADMIN",
+      "CASHIER",
+      "INVENTORY",
+      "SUPERVISOR",
+      "SUPER_ADMIN",
+    ]);
+    expect(db.state.rolePermission.length).toBe(6);
+    expect(db.state.rolePermission.some((rp) => rp.roleId === "role-custom")).toBe(false);
+    expect(db.state.product.length).toBe(0);
+    expect(db.state.sale.length).toBe(0);
+    expect(db.state.store.length).toBe(0);
+    expect(db.state.warehouse.length).toBe(0);
+    expect(db.state.cashRegister.length).toBe(0);
+    expect(db.state.account.every((a) => Number(a.balance) === 0)).toBe(true);
+    expect(db.state.softwareRelease.length).toBe(1);
+    expect(db.state.systemBackup.length).toBe(1);
+    expect(db.state.systemMaintenanceOperation.length).toBe(1);
+    // Protected security audit logs preserved + new HANDOVER_CLEANUP_EXECUTED recorded
+    expect(db.state.auditLog.some((l) => l.action === "AUTH_LOGIN")).toBe(true);
+    expect(db.state.auditLog.some((l) => l.action === "HANDOVER_CLEANUP_EXECUTED")).toBe(true);
+    expect(db.state.auditLog.some((l) => l.id === "al-3")).toBe(false);
   });
 });

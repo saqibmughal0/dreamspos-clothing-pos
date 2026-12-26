@@ -57,6 +57,17 @@ export interface CleanupCliOptions {
   injectFailureAfterTable?: string;
 }
 
+export const BUILT_IN_SYSTEM_ROLE_NAMES = [
+  "SUPER_ADMIN",
+  "ADMIN",
+  "CASHIER",
+  "ACCOUNTANT",
+  "INVENTORY",
+  "SUPERVISOR",
+] as const;
+
+const BUILT_IN_SYSTEM_ROLE_SET = new Set<string>(BUILT_IN_SYSTEM_ROLE_NAMES);
+
 export interface ProductionHandoverPlan {
   enabled: boolean;
   mode?: "production" | "local";
@@ -68,7 +79,10 @@ export interface ProductionHandoverPlan {
   usersToDeleteIds: string[];
   rolesToDeleteIds: string[];
   rolesToDeleteNames: string[];
+  preservedSystemRoleIds?: string[];
   preservedSystemRoleNames?: string[];
+  preservedSystemRolesFingerprintSha256?: string;
+  rolePermissionsToDeleteCount?: number;
   storeInvoiceSettingsToDeleteCount: number;
   superAdminCredentialFingerprintSha256: string;
 }
@@ -373,7 +387,7 @@ export const AMBIGUOUS_REVIEW_TABLES: Array<{ model: string; table: string; note
 ];
 
 const PROTECTED_AUDIT_ACTIONS_REGEX =
-  /^(AUTH_|LOGIN|LOGOUT|REGISTER|PASSWORD|EMAIL_|USER_|ROLE_|PERMISSION_|SECURITY_|HANDOVER_CLEANUP|VERSION_|RELEASE_|BACKUP_|FACTORY_RESET|SETTINGS_RESET|CUSTOMER_PRICING_)/i;
+  /^(AUTH_|LOGIN|LOGOUT|REGISTER|PASSWORD|EMAIL_|USER_|ROLE_|PERMISSION_|SECURITY_|HANDOVER_CLEANUP|VERSION_|RELEASE_|BACKUP_|EXTERNAL_BACKUP_|DATABASE_RESTORE_|FACTORY_RESET|SETTINGS_RESET|CUSTOMER_PRICING_)/i;
 
 const PROTECTED_AUDIT_ENTITIES = new Set([
   "USER",
@@ -797,6 +811,36 @@ export async function computeFreshSetupUserIdentityFingerprint(
     }));
 
   return sha256(JSON.stringify({ users, roles, permissions, rolePermissions, refreshTokens: tokens }));
+}
+
+export async function computePreservedSystemRolesFingerprint(
+  db: any,
+  preservedRoleIds: string[]
+): Promise<string> {
+  const idSet = new Set(preservedRoleIds);
+  const [roles, permissions, rolePermissions] = await Promise.all([
+    db.role.findMany({
+      select: { id: true, name: true, description: true, isSystem: true },
+      orderBy: { id: "asc" },
+    }),
+    db.permission.findMany({
+      select: { id: true, slug: true, module: true, description: true },
+      orderBy: { id: "asc" },
+    }),
+    db.rolePermission.findMany({
+      select: { roleId: true, permissionId: true },
+      orderBy: [{ roleId: "asc" }, { permissionId: "asc" }],
+    }),
+  ]);
+  const keptRoles = roles.filter((r: any) => idSet.has(r.id));
+  const keptRolePerms = rolePermissions.filter((rp: any) => idSet.has(rp.roleId));
+  return sha256(
+    JSON.stringify({
+      roles: keptRoles,
+      permissions,
+      rolePermissions: keptRolePerms,
+    })
+  );
 }
 
 export async function computePreservedCompaniesAndSettingsFingerprint(
@@ -1334,7 +1378,7 @@ export async function buildCleanupManifest(
     preservedCompaniesAndSettingsFingerprintSha256,
   };
 
-  // Resolve optional dedicated Production / Local Handover plan (preserves ONLY 1 explicit Super Admin)
+  // Resolve optional dedicated Production / Local Handover plan (preserves ONLY 1 explicit Super Admin + built-in system roles)
   let productionHandoverPlan: ProductionHandoverPlan | undefined;
   if (singleSuperAdminHandoverMode) {
     const targetEmail = String(options.superAdminEmail || "").trim().toLowerCase();
@@ -1348,29 +1392,56 @@ export async function buildCleanupManifest(
 
     if (!matchedSuperAdmin) {
       blockers.push(`Super Admin user with email "${options.superAdminEmail || ""}" was not found in target database.`);
-    } else if (!matchedSuperAdmin.isActive) {
-      blockers.push(`Super Admin user "${matchedSuperAdmin.email}" is inactive — refusing to execute handover cleanup.`);
+    } else {
+      if (!matchedSuperAdmin.isActive) {
+        blockers.push(`Super Admin user "${matchedSuperAdmin.email}" is inactive — refusing to execute handover cleanup.`);
+      }
+      const matchedRoleName = String(matchedSuperAdmin.role?.name || "").toUpperCase();
+      if (matchedRoleName !== "SUPER_ADMIN") {
+        blockers.push(
+          `Selected user "${matchedSuperAdmin.email}" has role "${matchedSuperAdmin.role?.name || "UNKNOWN"}" instead of required "SUPER_ADMIN" role.`
+        );
+      }
     }
     if (!superAdminRole) {
       blockers.push('Required "SUPER_ADMIN" role was not found in target database.');
     }
 
+    // In BOTH --production-handover and --local-handover, preserve all 6 built-in system roles
+    // (SUPER_ADMIN, ADMIN, CASHIER, ACCOUNTANT, INVENTORY, SUPERVISOR) and their role_permissions.
+    // Remove ONLY custom/testing roles.
+    if (productionHandoverMode) {
+      const existingUpperNames = new Set(allRoles.map((r) => String(r.name || "").toUpperCase()));
+      const missingBuiltIn = BUILT_IN_SYSTEM_ROLE_NAMES.filter((name) => !existingUpperNames.has(name));
+      if (missingBuiltIn.length > 0) {
+        blockers.push(
+          `Required built-in system role(s) missing in target database: ${missingBuiltIn.join(", ")}.`
+        );
+      }
+    }
+
     const saId = matchedSuperAdmin?.id || "";
     const saRoleId = superAdminRole?.id || "";
     const usersToDeleteIds = allUsers.filter((u) => u.id !== saId).map((u) => u.id);
-    // In --local-handover, preserve built-in system roles (isSystem=true) so client can create Inventory/Accountant/Cashier users immediately; remove custom/testing roles.
-    // In --production-handover, preserve ONLY SUPER_ADMIN role.
-    const rolesToDelete = localHandoverMode
-      ? allRoles.filter((r) => r.id !== saRoleId && !r.isSystem)
-      : allRoles.filter((r) => r.id !== saRoleId);
-    const preservedSystemRoles = localHandoverMode
-      ? allRoles.filter((r) => r.id === saRoleId || r.isSystem)
-      : superAdminRole
-        ? [superAdminRole]
-        : [];
-    const superAdminCredentialFingerprintSha256 = saId
-      ? await computeSuperAdminCredentialFingerprint(db, saId)
-      : "";
+    const isPreservedBuiltInRole = (r: { id: string; name: string; isSystem: boolean }) =>
+      r.id === saRoleId ||
+      BUILT_IN_SYSTEM_ROLE_SET.has(String(r.name || "").toUpperCase()) ||
+      (localHandoverMode && Boolean(r.isSystem));
+
+    const preservedSystemRoles = allRoles.filter(isPreservedBuiltInRole);
+    const rolesToDelete = allRoles.filter((r) => !isPreservedBuiltInRole(r));
+    const preservedRoleIds = preservedSystemRoles.map((r) => r.id);
+    const rolesToDeleteIds = rolesToDelete.map((r) => r.id);
+
+    const rolePermissionsToDeleteCount =
+      rolesToDeleteIds.length > 0
+        ? await db.rolePermission.count({ where: { roleId: { in: rolesToDeleteIds } } })
+        : 0;
+
+    const [superAdminCredentialFingerprintSha256, preservedSystemRolesFingerprintSha256] = await Promise.all([
+      saId ? computeSuperAdminCredentialFingerprint(db, saId) : Promise.resolve(""),
+      computePreservedSystemRolesFingerprint(db, preservedRoleIds),
+    ]);
 
     productionHandoverPlan = {
       enabled: true,
@@ -1381,9 +1452,12 @@ export async function buildCleanupManifest(
       superAdminName: matchedSuperAdmin?.name || "",
       superAdminRoleId: saRoleId,
       usersToDeleteIds,
-      rolesToDeleteIds: rolesToDelete.map((r) => r.id),
+      rolesToDeleteIds,
       rolesToDeleteNames: rolesToDelete.map((r) => r.name),
+      preservedSystemRoleIds: preservedRoleIds,
       preservedSystemRoleNames: preservedSystemRoles.map((r) => r.name),
+      preservedSystemRolesFingerprintSha256,
+      rolePermissionsToDeleteCount,
       storeInvoiceSettingsToDeleteCount: storeInvoiceSettingCount,
       superAdminCredentialFingerprintSha256,
     };
@@ -1453,17 +1527,28 @@ export async function buildCleanupManifest(
         proposedPreserveCount: keepCount,
         proposedResetCount: 0,
         expectedPostCleanupCount: keepCount,
-        preservedRecords: (productionHandoverPlan.preservedSystemRoleNames || ["SUPER_ADMIN"]).map((rName) => ({
-          id: rName === "SUPER_ADMIN" ? productionHandoverPlan.superAdminRoleId : rName,
+        preservedRecords: (productionHandoverPlan.preservedSystemRoleNames || ["SUPER_ADMIN"]).map((rName, idx) => ({
+          id: productionHandoverPlan.preservedSystemRoleIds?.[idx] || rName,
           label: rName,
-          reason: localHandoverMode
-            ? "Preserved built-in system role required for future user creation"
-            : "Preserved Super Admin role",
+          reason: "Preserved built-in system role required for RBAC & future user creation",
         })),
         proposedDeleteIds: productionHandoverPlan.rolesToDeleteIds,
-        notes: localHandoverMode
-          ? "Local Handover: preserve built-in system roles (isSystem=true); remove custom/testing roles"
-          : "Production Handover: preserve ONLY SUPER_ADMIN role; remove all non-Super-Admin testing roles",
+        notes: "Handover: preserve all 6 built-in system roles (SUPER_ADMIN, ADMIN, CASHIER, ACCOUNTANT, INVENTORY, SUPERVISOR); remove custom/testing roles only",
+      });
+    } else if (singleSuperAdminHandoverMode && productionHandoverPlan && item.model === "rolePermission") {
+      const delCount = Number(productionHandoverPlan.rolePermissionsToDeleteCount || 0);
+      const keepCount = Math.max(0, count - delCount);
+      tableClassification.push({
+        model: item.model,
+        table: item.table,
+        category: "A_PRESERVE",
+        action: delCount > 0 ? "SELECTIVE_CLEANUP" : "PRESERVE",
+        currentCount: count,
+        proposedDeleteCount: delCount,
+        proposedPreserveCount: keepCount,
+        proposedResetCount: 0,
+        expectedPostCleanupCount: keepCount,
+        notes: "Handover: preserve all role_permissions for built-in system roles; remove mappings for custom/testing roles only",
       });
     } else if (singleSuperAdminHandoverMode && item.model === "refreshToken") {
       tableClassification.push({
@@ -1983,7 +2068,12 @@ export async function buildCleanupManifest(
           productionHandoverMode
             ? "users (re-link Super Admin to SUPER_ADMIN, store_id = NULL; delete all other active & inactive users)"
             : "users (set store_id = NULL on preserved active users)",
-          ...(productionHandoverMode ? ["role_permissions (non-SUPER_ADMIN)", "roles (delete all except SUPER_ADMIN)"] : []),
+          ...(productionHandoverMode
+            ? [
+                "role_permissions (custom/testing roles only; preserve all 6 built-in system roles)",
+                "roles (custom/testing roles only; preserve SUPER_ADMIN, ADMIN, CASHIER, ACCOUNTANT, INVENTORY, SUPERVISOR)",
+              ]
+            : []),
           "cash_registers (all — fresh-setup mode)",
           "stores (all — fresh-setup mode)",
           "warehouses (all — fresh-setup mode)",
@@ -2172,6 +2262,18 @@ export async function runHandoverCleanup(
         throw new Error("Protected Super Admin credentials changed immediately before transaction start. Aborting.");
       }
 
+      const preTxSystemRolesFp =
+        productionHandoverEnabled && prodPlan?.preservedSystemRoleIds?.length
+          ? await computePreservedSystemRolesFingerprint(tx, prodPlan.preservedSystemRoleIds)
+          : undefined;
+      if (
+        productionHandoverEnabled &&
+        prodPlan?.preservedSystemRolesFingerprintSha256 &&
+        preTxSystemRolesFp !== prodPlan.preservedSystemRolesFingerprintSha256
+      ) {
+        throw new Error("Protected built-in system roles or permissions changed immediately before transaction start. Aborting.");
+      }
+
       const preTxProtectedUsersFp = inactiveRemovalEnabled
         ? await computeProtectedUsersFingerprint(tx, inactivePlan!.protectedUserIds)
         : undefined;
@@ -2264,9 +2366,7 @@ export async function runHandoverCleanup(
       }
 
       if (productionHandoverEnabled) {
-        if (!isLocalHandover) {
-          deletedCounts["audit_logs"] = (await tx.auditLog.deleteMany({})).count;
-        } else if (catE.pruneBusinessAuditLogs && catE.testingBusinessAuditLogIds.length > 0) {
+        if (catE.pruneBusinessAuditLogs && catE.testingBusinessAuditLogIds.length > 0) {
           deletedCounts["audit_logs"] = (
             await tx.auditLog.deleteMany({ where: { id: { in: catE.testingBusinessAuditLogIds } } })
           ).count;
@@ -2423,13 +2523,19 @@ export async function runHandoverCleanup(
         ) {
           throw new Error("CRITICAL INTEGRITY FAILURE: Surviving Super Admin role/status verification failed! Rolling back.");
         }
-        const expectedRolesCount = isLocalHandover
-          ? (prodPlan.preservedSystemRoleNames?.length || 1)
-          : 1;
+        const expectedRolesCount = prodPlan.preservedSystemRoleNames?.length || BUILT_IN_SYSTEM_ROLE_NAMES.length;
         if (postUserFingerprint.userCount !== 1 || postUserFingerprint.roleCount !== expectedRolesCount) {
           throw new Error(
-            `CRITICAL INTEGRITY FAILURE: Handover requires 1 user and ${expectedRolesCount} preserved role(s), found users=${postUserFingerprint.userCount}, roles=${postUserFingerprint.roleCount}.`
+            `CRITICAL INTEGRITY FAILURE: Handover requires 1 user and ${expectedRolesCount} preserved system role(s), found users=${postUserFingerprint.userCount}, roles=${postUserFingerprint.roleCount}.`
           );
+        }
+        if (prodPlan.preservedSystemRoleIds?.length && preTxSystemRolesFp) {
+          const postSystemRolesFp = await computePreservedSystemRolesFingerprint(tx, prodPlan.preservedSystemRoleIds);
+          if (postSystemRolesFp !== preTxSystemRolesFp) {
+            throw new Error(
+              "CRITICAL INTEGRITY FAILURE: Preserved built-in system roles or their role_permissions changed during handover! Rolling back."
+            );
+          }
         }
         const remainingInvoiceSettings = await tx.storeInvoiceSetting.count();
         const remainingCustomers = await tx.customer.count();
