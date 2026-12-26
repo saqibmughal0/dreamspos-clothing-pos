@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from "express";
 import { settingsService, SettingsValidationError } from "./settings.service";
 import { storeInvoiceSettingsService } from "./storeInvoiceSettings.service";
+import { validateCustomerPricingActivationReadiness } from "../../utils/customerPricing";
 
 export class SettingsController {
   async getSettings(req: Request, res: Response, next: NextFunction): Promise<void> {
@@ -24,13 +25,38 @@ export class SettingsController {
         res.status(401).json({ success: false, message: "Unauthorized: missing company context" });
         return;
       }
-      const updated = await settingsService.updateSettings(companyId, req.body);
+      const updated = await settingsService.updateSettings(companyId, req.body, {
+        id: req.user?.id,
+        role: req.user?.role,
+      });
       res.status(200).json({ success: true, data: updated, message: "Settings updated successfully" });
-    } catch (err) {
+    } catch (err: any) {
       if (err instanceof SettingsValidationError) {
-        res.status(400).json({ success: false, message: err.message });
+        res.status(400).json({
+          success: false,
+          message: err.message,
+          ...(err.readiness ? { readiness: err.readiness } : {}),
+        });
         return;
       }
+      next(err);
+    }
+  }
+
+  async getCustomerPricingReadiness(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const companyId = req.user?.companyId;
+      if (!companyId) {
+        res.status(401).json({ success: false, message: "Unauthorized: missing company context" });
+        return;
+      }
+      const readiness = await validateCustomerPricingActivationReadiness(companyId);
+      const enabled = await settingsService.isCustomerPricingEnabled(companyId);
+      res.status(200).json({
+        success: true,
+        data: { enabled, ...readiness },
+      });
+    } catch (err) {
       next(err);
     }
   }

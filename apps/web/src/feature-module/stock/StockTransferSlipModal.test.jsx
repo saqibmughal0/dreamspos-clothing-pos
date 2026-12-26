@@ -1,7 +1,10 @@
 import React from "react";
 import { describe, it, expect } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
-import StockTransferSlipModal from "./StockTransferSlipModal";
+import StockTransferSlipModal, {
+  calculateTransferSlipTotals,
+  resolveTransferItemRate,
+} from "./StockTransferSlipModal";
 
 const SAMPLE_TRANSFER = {
   id: "trf-001",
@@ -16,18 +19,19 @@ const SAMPLE_TRANSFER = {
   status: "IN_TRANSIT",
   notes: "Handle silk suits carefully during transit.",
   noOfProducts: 2,
-  totalQuantity: 35,
+  totalQuantity: 150,
   shippingCharge: 500,
   items: [
     {
       id: "item-1",
       productId: "prod-1",
-      productArticleCode: "AD6123",
+      productArticleCode: "ART-2026-01",
       productName: "Embroidered Lawn 3-Piece",
       productSku: "LWN-001",
-      quantity: 10,
-      unitCost: 2500,
-      unitPrice: 7500,
+      quantity: 100,
+      unitCost: 1200,
+      unitPrice: 2000,
+      currentSellingPrice: 2800,
       variantColor: "Emerald",
       variantSize: "Medium",
     },
@@ -37,9 +41,10 @@ const SAMPLE_TRANSFER = {
       productArticleCode: "ART-2026-02",
       productName: "Festive Silk Kurta",
       productSku: "SLK-002",
-      quantity: 15,
+      quantity: 50,
       unitCost: 1800,
-      unitPrice: null,
+      unitPrice: 3000,
+      currentSellingPrice: 4100,
     },
   ],
 };
@@ -50,6 +55,38 @@ describe("StockTransferSlipModal", () => {
       <StockTransferSlipModal transfer={null} onClose={() => {}} />
     );
     expect(html).toBe("");
+  });
+
+  it("calculates exact quantity-based amounts for 1, 100, and 1,000 units at Rate 2,000", () => {
+    expect(
+      calculateTransferSlipTotals([{ quantity: 1, unitPrice: 2000 }], 0)
+    ).toMatchObject({
+      totalProducts: 1,
+      totalQuantity: 1,
+      totalAmount: 2000,
+      shippingCharge: 0,
+      grandTotal: 2000,
+    });
+
+    expect(
+      calculateTransferSlipTotals([{ quantity: 100, unitPrice: 2000 }], 0)
+    ).toMatchObject({
+      totalProducts: 1,
+      totalQuantity: 100,
+      totalAmount: 200000,
+      shippingCharge: 0,
+      grandTotal: 200000,
+    });
+
+    expect(
+      calculateTransferSlipTotals([{ quantity: 1000, unitPrice: 2000 }], 500)
+    ).toMatchObject({
+      totalProducts: 1,
+      totalQuantity: 1000,
+      totalAmount: 2000000,
+      shippingCharge: 500,
+      grandTotal: 2000500,
+    });
   });
 
   it("renders official header branding, document title, transfer info, and A4 print rules", () => {
@@ -72,74 +109,88 @@ describe("StockTransferSlipModal", () => {
     expect(html).toContain("#stock-transfer-slip-printable");
   });
 
-  it("renders exact 4 product columns (Sr #, Article Code, Qty, Price (Rs)) without Product Name, SKU, variants, or billing fields", () => {
+  it("renders exact 5 columns (Sr #, Article Code, Qty, Rate (Rs), Amount (Rs)) and multi-article calculations using original recorded rates", () => {
     const html = renderToStaticMarkup(
       <StockTransferSlipModal transfer={SAMPLE_TRANSFER} onClose={() => {}} />
     );
 
-    // Exact 4 column headers
     const headers = [...html.matchAll(/<th\b[^>]*>(.*?)<\/th>/g)].map((m) => m[1]);
     expect(headers).toEqual([
       "Sr #",
       "Article Code",
       "Qty",
-      "Price (Rs)",
+      "Rate (Rs)",
+      "Amount (Rs)",
     ]);
 
-    // Multi-product rows rendered with recorded price snapshot and dash for missing historical price
-    expect(html).toContain("AD6123");
-    expect(html).toContain("10 Pcs");
-    expect(html).toContain("7,500");
-    expect(html).not.toContain("Embroidered Lawn 3-Piece");
-    expect(html).not.toContain("LWN-001");
+    // Row 1: 100 Pcs × 2,000 = 200,000 (uses unitPrice 2,000, NOT currentSellingPrice 2,800)
+    expect(html).toContain("ART-2026-01");
+    expect(html).toContain("100 Pcs");
+    expect(html).toContain(">2,000<");
+    expect(html).toContain(">200,000<");
+    expect(html).not.toContain("2,800");
 
+    // Row 2: 50 Pcs × 3,000 = 150,000 (uses unitPrice 3,000, NOT currentSellingPrice 4,100)
     expect(html).toContain("ART-2026-02");
-    expect(html).toContain("15 Pcs");
-    expect(html).toContain(">—<");
-    expect(html).not.toContain("Festive Silk Kurta");
-    expect(html).not.toContain("SLK-002");
+    expect(html).toContain("50 Pcs");
+    expect(html).toContain(">3,000<");
+    expect(html).toContain(">150,000<");
+    expect(html).not.toContain("4,100");
 
-    // No clothing size/color variants
+    // Confidential cost price and billing/variant fields remain excluded
+    expect(html).not.toContain("1,200");
+    expect(html).not.toContain("1,800");
+    expect(html).not.toContain("Embroidered Lawn 3-Piece");
     expect(html).not.toContain("Emerald");
-    expect(html).not.toContain("Medium");
-
-    // No cost price, discount, tax, grand total, or payment info
-    expect(html).not.toContain("2500");
-    expect(html).not.toContain("1800");
     expect(html).not.toContain("Discount");
-    expect(html).not.toContain("Grand Total");
     expect(html).not.toContain("Sales Tax");
   });
 
-  it("renders transfer summary with Shipping Charges, notes, 3 signature blocks, DRAFT badge, and omits footer text", () => {
-    const draftHtml = renderToStaticMarkup(
+  it("renders summary section in exact order with Navy Blue bold Grand Total (with and without shipping)", () => {
+    const htmlWithShipping = renderToStaticMarkup(
       <StockTransferSlipModal
         transfer={{ ...SAMPLE_TRANSFER, status: "DRAFT" }}
         onClose={() => {}}
       />
     );
 
-    expect(draftHtml).toContain("Draft");
-    expect(draftHtml).toContain("Total Products");
-    expect(draftHtml).toContain("Total Quantity");
-    expect(draftHtml).toContain("25 Pcs");
-    expect(draftHtml).toContain("Shipping Charges");
-    expect(draftHtml).toContain("Rs 500");
-    expect(draftHtml).toContain("Handle silk suits carefully during transit.");
+    // Exact summary order
+    const idxProducts = htmlWithShipping.indexOf("Total Products");
+    const idxQty = htmlWithShipping.indexOf("Total Quantity");
+    const idxTotalAmt = htmlWithShipping.indexOf("Total Amount");
+    const idxShipping = htmlWithShipping.indexOf("Shipping Charges");
+    const idxGrand = htmlWithShipping.indexOf("Grand Total");
+    expect(idxProducts).toBeGreaterThan(-1);
+    expect(idxQty).toBeGreaterThan(idxProducts);
+    expect(idxTotalAmt).toBeGreaterThan(idxQty);
+    expect(idxShipping).toBeGreaterThan(idxTotalAmt);
+    expect(idxGrand).toBeGreaterThan(idxShipping);
 
-    expect(draftHtml).toContain("Prepared By");
-    expect(draftHtml).toContain("Dispatched By");
-    expect(draftHtml).toContain("Received By");
+    expect(htmlWithShipping).toContain("150 Pcs");
+    expect(htmlWithShipping).toContain("Rs 350,000");
+    expect(htmlWithShipping).toContain("Rs 500");
+    expect(htmlWithShipping).toContain("Rs 350,500");
+    expect(htmlWithShipping).toContain("background-color:#0f172a");
+    expect(htmlWithShipping).toContain("Prepared By");
+    expect(htmlWithShipping).toContain("Dispatched By");
+    expect(htmlWithShipping).toContain("Received By");
+    expect(htmlWithShipping).toContain(">Print<");
+    expect(htmlWithShipping).toContain(">Close<");
 
-    expect(draftHtml).not.toContain("System Generated Stock Transfer Slip");
-    expect(draftHtml).not.toContain("Powered by Blank Slate Technology Pvt. Ltd.");
-
-    expect(draftHtml).toContain(">Print<");
-    expect(draftHtml).toContain(">Close<");
+    // Without shipping charges
+    const htmlNoShipping = renderToStaticMarkup(
+      <StockTransferSlipModal
+        transfer={{ ...SAMPLE_TRANSFER, shippingCharge: 0 }}
+        onClose={() => {}}
+      />
+    );
+    expect(htmlNoShipping).toContain("Rs 0");
+    expect(htmlNoShipping).toContain("Rs 350,000");
+    expect(htmlNoShipping).not.toContain("Rs 350,500");
   });
 
-  it("uses currentSellingPrice as clean reference via column heading for historical transfers (no asterisk or footnote), and preserves valid zero price snapshots", () => {
-    const historicalTransfer = {
+  it("never falls back to currentSellingPrice when historical transfer unitPrice is unavailable, and preserves valid zero unitPrice", () => {
+    const historicalMissing = {
       ...SAMPLE_TRANSFER,
       refNumber: "ST-20261216-5235",
       items: [
@@ -151,35 +202,29 @@ describe("StockTransferSlipModal", () => {
           unitPrice: null,
           currentSellingPrice: 4500,
         },
-        {
-          id: "hist-2",
-          productId: "prod-hist-2",
-          productArticleCode: "ART-2026-02",
-          quantity: 5,
-          unitPrice: null,
-        },
       ],
     };
+
+    expect(resolveTransferItemRate(historicalMissing.items[0])).toBeNull();
+
     const histHtml = renderToStaticMarkup(
       <StockTransferSlipModal
-        transfer={historicalTransfer}
-        products={[{ id: "prod-hist-2", sellingPrice: 3200 }]}
+        transfer={historicalMissing}
+        products={[{ id: "prod-hist-1", sellingPrice: 4500 }]}
         onClose={() => {}}
       />
     );
 
-    // Displays clean per-piece fallback prices (NOT 1000 * 4500 = 4,500,000), NO asterisk, NO footnote
-    expect(histHtml).toContain(">Current Price (Rs)<");
-    expect(histHtml).toContain(">4,500<");
+    expect(histHtml).toContain(">Rate (Rs)<");
+    expect(histHtml).toContain(">Amount (Rs)<");
+    expect(histHtml).not.toContain("4,500");
     expect(histHtml).not.toContain("4,500,000");
-    expect(histHtml).toContain(">3,200<");
-    expect(histHtml).not.toContain(">*<");
-    expect(histHtml).not.toContain("Historical transfer without a recorded price snapshot");
-    expect(histHtml).not.toContain("displaying current product selling price");
+    expect(histHtml).toContain("Original unit rate was not recorded");
 
-    // Valid 0 price snapshot is NOT treated as missing and keeps standard "Price (Rs)" heading
-    const zeroPriceTransfer = {
+    // Valid 0 rate snapshot is preserved and calculated as 0
+    const zeroRateTransfer = {
       ...SAMPLE_TRANSFER,
+      shippingCharge: 250,
       items: [
         {
           id: "zero-1",
@@ -192,12 +237,41 @@ describe("StockTransferSlipModal", () => {
       ],
     };
     const zeroHtml = renderToStaticMarkup(
-      <StockTransferSlipModal transfer={zeroPriceTransfer} onClose={() => {}} />
+      <StockTransferSlipModal transfer={zeroRateTransfer} onClose={() => {}} />
     );
-    expect(zeroHtml).toContain(">Price (Rs)<");
     expect(zeroHtml).toContain(">0<");
+    expect(zeroHtml).toContain("Rs 0");
+    expect(zeroHtml).toContain("Rs 250");
     expect(zeroHtml).not.toContain("9,999");
-    expect(zeroHtml).not.toContain("Current Price (Rs)");
-    expect(zeroHtml).not.toContain(">*<");
+    expect(zeroHtml).not.toContain("Original unit rate was not recorded");
+  });
+
+  it("supports all four transfer location combinations (W->W, W->S, S->W, S->S)", () => {
+    const combos = [
+      ["WAREHOUSE", "WAREHOUSE", "Main Warehouse", "Backup Warehouse", "(Warehouse)", "(Warehouse)"],
+      ["WAREHOUSE", "STORE", "Main Warehouse", "Azam Market", "(Warehouse)", "(Store)"],
+      ["STORE", "WAREHOUSE", "Azam Market", "Main Warehouse", "(Store)", "(Warehouse)"],
+      ["STORE", "STORE", "Azam Market", "Canal Point", "(Store)", "(Store)"],
+    ];
+
+    for (const [fromType, toType, fromName, toName, fromTag, toTag] of combos) {
+      const html = renderToStaticMarkup(
+        <StockTransferSlipModal
+          transfer={{
+            ...SAMPLE_TRANSFER,
+            fromLocationType: fromType,
+            toLocationType: toType,
+            fromLocationLabel: `${fromName} ${fromTag}`,
+            toLocationLabel: `${toName} ${toTag}`,
+          }}
+          onClose={() => {}}
+        />
+      );
+      expect(html).toContain(fromName);
+      expect(html).toContain(toName);
+      expect(html).toContain(fromTag);
+      expect(html).toContain(toTag);
+      expect(html).toContain("Rs 350,500");
+    }
   });
 });

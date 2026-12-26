@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import fs from "fs";
 import path from "path";
 import {
+  canManageDraftTransfer,
   formatDateFilterLabel,
   formatDateKeyDDMMYYYY,
   formatKarachiDateTime,
@@ -59,6 +60,60 @@ describe("Stock Transfer Component & Lifecycle Regression", () => {
     expect(source).toContain("StockTransferSlipModal");
     expect(source).not.toContain('title="Receive In-Transit Stock"');
     expect(source).not.toContain('title="View Transfer Details"');
+  });
+
+  it("renders DRAFT-only Edit (blue pencil) and Delete (red trash) actions, Edit Draft modal, and Delete Draft confirmation modal", () => {
+    expect(source).toContain("canManageDraftTransfer");
+    expect(source).toContain('title="Edit Draft Transfer"');
+    expect(source).toContain("ti ti-edit");
+    expect(source).toContain("stock-transfer-edit-btn");
+    expect(source).toContain("#2563EB");
+    expect(source).toContain('title="Delete Draft Transfer"');
+    expect(source).toContain("ti ti-trash");
+    expect(source).toContain("stock-transfer-delete-btn");
+    expect(source).toContain("#DC2626");
+    expect(source).toContain("Edit Draft Stock Transfer");
+    expect(source).toContain("Update Draft");
+    expect(source).toContain("Delete Draft Stock Transfer?");
+    expect(source).toContain("Are you sure you want to delete this draft stock transfer? This action cannot");
+    expect(source).toContain("Yes, Delete Draft");
+    expect(source).toContain("Draft stock transfer updated successfully.");
+    expect(source).toContain("Draft stock transfer deleted successfully.");
+    expect(source).toContain("apiClient.put(`/inventory/transfers/${editingTransfer.id}`");
+    expect(source).toContain("apiClient.delete(`/inventory/transfers/${deleteDraftTarget.id}`");
+  });
+
+  it("enforces DRAFT-only and role/branch-scoped visibility in canManageDraftTransfer", () => {
+    const warehouses = [
+      { id: "wh-main", storeId: null },
+      { id: "wh-azm", storeId: "store-azm" },
+      { id: "wh-cp", storeId: "store-cp" },
+    ];
+    const draftFromMain = { id: "t1", status: "DRAFT", fromWarehouseId: "wh-main", fromStoreId: null };
+    const draftFromAzm = { id: "t2", status: "DRAFT", fromWarehouseId: "wh-azm", fromStoreId: "store-azm" };
+
+    const superAdmin = { role: "SUPER_ADMIN", email: "hmsaqibmughal@gmail.com" };
+    const centralInv = { role: "INVENTORY", branchScope: "CENTRAL", storeId: null };
+    const azmCashier = { role: "CASHIER", branchScope: "SINGLE_STORE", storeId: "store-azm" };
+    const cpCashier = { role: "CASHIER", branchScope: "SINGLE_STORE", storeId: "store-cp" };
+    const unassignedCashier = { role: "CASHIER", branchScope: "SINGLE_STORE", storeId: null };
+    const accountant = { role: "ACCOUNTANT", branchScope: "CENTRAL", storeId: null };
+
+    // Allowed on DRAFT
+    expect(canManageDraftTransfer(superAdmin, draftFromMain, warehouses)).toBe(true);
+    expect(canManageDraftTransfer(centralInv, draftFromAzm, warehouses)).toBe(true);
+    expect(canManageDraftTransfer(azmCashier, draftFromAzm, warehouses)).toBe(true);
+
+    // Blocked on other branch / unassigned / unauthorized role
+    expect(canManageDraftTransfer(cpCashier, draftFromAzm, warehouses)).toBe(false);
+    expect(canManageDraftTransfer(azmCashier, draftFromMain, warehouses)).toBe(false);
+    expect(canManageDraftTransfer(unassignedCashier, draftFromAzm, warehouses)).toBe(false);
+    expect(canManageDraftTransfer(accountant, draftFromMain, warehouses)).toBe(false);
+
+    // Completely hidden for ALL non-DRAFT statuses even for Super Admin
+    for (const status of ["IN_TRANSIT", "DISPATCHED", "PARTIALLY_RECEIVED", "RECEIVING_DISCREPANCY", "COMPLETED", "REVERSED", "CANCELLED"]) {
+      expect(canManageDraftTransfer(superAdmin, { ...draftFromMain, status }, warehouses)).toBe(false);
+    }
   });
 
   it("exports From Location and To Location with location types in PDF and Excel", () => {
@@ -358,34 +413,35 @@ describe("Stock Transfer Location Resolution & Available Stock Helpers", () => {
     ).toBe("10/12/2026 - 16/12/2026");
   });
 
-  it("renders search icon, Date Filter with all 7 presets, and exact single-row filter order in stockTransfer.jsx", () => {
+  it("renders search icon, From Date / To Date / Reset Dates filters, server-side date query params, and exact filter order in stockTransfer.jsx", () => {
     const filePath = path.resolve(__dirname, "stockTransfer.jsx");
     const source = fs.readFileSync(filePath, "utf-8");
 
     expect(source).toContain("ti ti-search stock-transfer-search-icon");
-    expect(source).toContain("ti ti-calendar");
-    expect(source).toContain('aria-label="Select Date"');
-    expect(source).toContain("All Dates");
-    expect(source).toContain("Today");
-    expect(source).toContain("Yesterday");
-    expect(source).toContain("Last 7 Days");
-    expect(source).toContain("This Month");
-    expect(source).toContain("Select Specific Date");
-    expect(source).toContain("Custom Date Range");
-    expect(source).toContain("Clear date filter");
+    expect(source).toContain('id="st-from-date"');
+    expect(source).toContain('id="st-to-date"');
+    expect(source).toContain('aria-label="From Date"');
+    expect(source).toContain('aria-label="To Date"');
+    expect(source).toContain("Reset Dates");
+    expect(source).toContain("params.fromDate = fromDate");
+    expect(source).toContain("params.toDate = toDate");
+    expect(source).toContain('params.exportAll = "true"');
+    expect(source).not.toContain('aria-label="Select Date"');
     // Guard against stale dateFilter ReferenceError in Table props
     expect(source).not.toMatch(/\$\{dateFilter\}/);
-    expect(source).toContain("${datePreset}|${specificDate}|${customStartDate}|${customEndDate}|${sortBy}");
+    expect(source).toContain("${fromDate}|${toDate}|${sortBy}");
 
-    // Verify exact filter toolbar order: Search Bar | Date Filter | From Location | To Location | Sort By
+    // Verify exact filter toolbar order: Search Bar | From/To Date | From Location | To Location | Sort By
     const searchIdx = source.indexOf("stock-transfer-search-wrap");
-    const dateIdx = source.indexOf("stock-transfer-date-wrap");
+    const fromDateIdx = source.indexOf('id="st-from-date"');
+    const toDateIdx = source.indexOf('id="st-to-date"');
     const fromIdx = source.indexOf('aria-label="Filter by From Location"');
     const toIdx = source.indexOf('aria-label="Filter by To Location"');
     const sortIdx = source.indexOf('aria-label="Sort stock transfers"');
     expect(searchIdx).toBeGreaterThan(0);
-    expect(dateIdx).toBeGreaterThan(searchIdx);
-    expect(fromIdx).toBeGreaterThan(dateIdx);
+    expect(fromDateIdx).toBeGreaterThan(searchIdx);
+    expect(toDateIdx).toBeGreaterThan(fromDateIdx);
+    expect(fromIdx).toBeGreaterThan(toDateIdx);
     expect(toIdx).toBeGreaterThan(fromIdx);
     expect(sortIdx).toBeGreaterThan(toIdx);
   });

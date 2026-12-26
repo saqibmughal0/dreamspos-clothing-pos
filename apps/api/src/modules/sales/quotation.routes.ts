@@ -4,17 +4,39 @@ import {
   QuotationCreateSchema,
   QuotationUpdateSchema,
   UserRole,
+  hasPermission,
 } from "@dreamspos/shared";
 import { requireRoles } from "../../middleware/auth";
 import {
   deductAvailableSellableStockTx,
+  getCommittedOrderAdvanceTx,
   isMultiBranchRole,
   resolveAuthorizedStoreScope,
   resolveReadOnlyStoreScope,
   resolveWarehouseForStore,
 } from "../../utils/branchScope";
-import { BadRequestError, ForbiddenError } from "../../utils/errors";
+import { AppError, BadRequestError, ForbiddenError, NotFoundError } from "../../utils/errors";
 import { assertLinesNotBelowCostPrice } from "../../utils/minSellingPrice";
+import {
+  assertLinesRespectPricingFloor,
+  normalizePricingCategory,
+  resolveProductPricingForCustomer,
+} from "../../utils/customerPricing";
+import { settingsService } from "../settings/settings.service";
+import { postLedgerEntryTx, isInvoiceOverdue } from "../customer-credit/customerCredit.service";
+import { storeInvoiceSettingsService } from "../settings/storeInvoiceSettings.service";
+
+const ALLOWED_QUOTATION_PAYMENT_METHODS = new Set([
+  "CASH",
+  "CARD",
+  "BANK_TRANSFER",
+  "JAZZCASH",
+  "EASYPAISA",
+  "CHEQUE",
+  "GIFT_CARD",
+  "POINTS",
+  "CREDIT",
+]);
 
 export const quotationRouter = Router();
 
@@ -251,9 +273,19 @@ async function enforceQuotationMinSellingPrice(
     discountAmount?: number;
   }>,
   overallDiscount: number,
-  dbClient: any = prisma
+  dbClient: any = prisma,
+  customerId?: string | null
 ): Promise<void> {
   if (!dbClient?.product?.findMany || !items.length) return;
+  const customerPricingEnabled = await settingsService.isCustomerPricingEnabled(companyId);
+  let customerCategory = normalizePricingCategory(null);
+  if (customerPricingEnabled && customerId && dbClient?.customer?.findFirst) {
+    const cust = await dbClient.customer.findFirst({
+      where: { id: customerId, companyId },
+      select: { customerType: true },
+    });
+    if (cust) customerCategory = normalizePricingCategory(cust.customerType);
+  }
   const uniqueProductIds = Array.from(new Set(items.map((i) => i.productId)));
   const products = await dbClient.product.findMany({
     where: { companyId, id: { in: uniqueProductIds } },
@@ -261,10 +293,54 @@ async function enforceQuotationMinSellingPrice(
       id: true,
       name: true,
       costPrice: true,
-      variants: { select: { id: true, costPrice: true } },
+      superWholesalePrice: true,
+      wholesalePrice: true,
+      sellingPrice: true,
+      variants: { select: { id: true, costPrice: true, priceDiff: true } },
     },
   });
   const prodMap = new Map<string, any>(products.map((p: any) => [p.id, p]));
+  if (customerPricingEnabled) {
+    assertLinesRespectPricingFloor(
+      items.map((it) => {
+        const prod = prodMap.get(it.productId);
+        const variant = it.variantId
+          ? (prod?.variants || []).find((v: any) => v.id === it.variantId)
+          : null;
+        const unitCost =
+          variant?.costPrice !== null && variant?.costPrice !== undefined
+            ? Number(variant.costPrice)
+            : prod?.costPrice !== null && prod?.costPrice !== undefined
+              ? Number(prod.costPrice)
+              : null;
+        const resolved = resolveProductPricingForCustomer(
+          {
+            name: prod?.name || it.productId,
+            costPrice: unitCost,
+            superWholesalePrice: prod?.superWholesalePrice,
+            wholesalePrice: prod?.wholesalePrice,
+            sellingPrice: prod?.sellingPrice,
+          },
+          customerCategory,
+          true
+        );
+        const floor = resolved.hasValidPricing
+          ? resolved.minPermittedUnitPrice + Number(variant?.priceDiff || 0)
+          : Number(unitCost || 0);
+        return {
+          productName: prod?.name || it.productId,
+          quantity: Number(it.quantity),
+          unitPrice: Number(it.unitPrice),
+          minPermittedUnitPrice: floor,
+          lineDiscount: Number(it.discountAmount || 0),
+          appliedPricingCategory: resolved.appliedPricingCategory,
+        };
+      }),
+      overallDiscount,
+      true
+    );
+    return;
+  }
   assertLinesNotBelowCostPrice(
     items.map((it) => {
       const prod = prodMap.get(it.productId);
@@ -458,7 +534,9 @@ quotationRouter.post(
       await enforceQuotationMinSellingPrice(
         companyId,
         financials.lineItems,
-        financials.discountAmount
+        financials.discountAmount,
+        prisma,
+        payload.customerId || null
       );
 
       let created: any = null;
@@ -571,7 +649,9 @@ quotationRouter.put(
       await enforceQuotationMinSellingPrice(
         companyId,
         financials.lineItems,
-        financials.discountAmount
+        financials.discountAmount,
+        prisma,
+        payload.customerId || null
       );
 
       const updated = await prisma.$transaction(async (tx) => {
@@ -601,7 +681,7 @@ quotationRouter.put(
   }
 );
 
-// CONVERT quotation to sale (preserved existing behavior, RBAC guarded)
+// CONVERT quotation to sale with full POS checkout payment, credit, inventory & invoice rules (atomic, RBAC guarded)
 quotationRouter.post(
   "/:id/convert-to-sale",
   requireRoles(quotationWriteRoles),
@@ -609,23 +689,56 @@ quotationRouter.post(
     try {
       const companyId = req.user!.companyId;
       const cashierId = req.user!.id;
+      const userRole = req.user!.role as UserRole;
+      const body = req.body && typeof req.body === "object" ? req.body : {};
+
+      const hasExplicitPaymentPayload =
+        Array.isArray(body.payments) ||
+        body.isCreditSale !== undefined ||
+        body.useAdvanceAmount !== undefined;
+
+      const rawPayments: Array<{ method: string; amount: number; referenceNumber?: string }> =
+        Array.isArray(body.payments) ? body.payments : [];
+
+      for (const p of rawPayments) {
+        const method = String(p?.method || "").trim().toUpperCase();
+        const amount = Number(p?.amount);
+        if (!ALLOWED_QUOTATION_PAYMENT_METHODS.has(method)) {
+          throw new BadRequestError(`Unsupported payment method: "${p?.method || ""}".`);
+        }
+        if (!Number.isFinite(amount) || amount <= 0) {
+          throw new BadRequestError("Each payment amount must be a valid positive number.");
+        }
+      }
+
       const result = await prisma.$transaction(async (tx) => {
+        const quotationId = String(req.params.id);
+        if (typeof (tx as any).$queryRaw === "function") {
+          await (tx as any).$queryRaw`SELECT id FROM quotations WHERE id = ${quotationId} AND company_id = ${companyId} FOR UPDATE`;
+        }
+
         const quotation = await tx.quotation.findFirst({
-          where: { id: String(req.params.id), companyId },
-          include: { items: true },
+          where: { id: quotationId, companyId },
+          include: {
+            items: true,
+          },
         });
-        if (!quotation) throw new Error("Quotation not found");
+        if (!quotation) throw new NotFoundError("Quotation not found");
+
         resolveAuthorizedStoreScope(
           req.user!.role,
           req.user!.storeId,
           quotation.storeId,
           "Forbidden: You cannot convert quotations from another store/branch."
         );
-        if (quotation.status === "CONVERTED" && quotation.convertedSaleId) {
-          throw new Error("Quotation is already converted to a sale");
+        if (quotation.status === "CONVERTED" || quotation.convertedSaleId) {
+          throw new AppError(409, "Quotation is already converted to a sale.");
+        }
+        if (!Array.isArray(quotation.items) || quotation.items.length === 0) {
+          throw new BadRequestError("Cannot place order for a quotation with no line items.");
         }
 
-        // Global minimum selling price protection before converting quotation to sale
+        // Global minimum selling price protection preserving quoted prices and discounts
         await enforceQuotationMinSellingPrice(
           companyId,
           quotation.items.map((i) => ({
@@ -636,9 +749,138 @@ quotationRouter.post(
             discountAmount: Number(i.discountAmount || 0),
           })),
           Number(quotation.discountAmount || 0),
-          tx
+          tx,
+          quotation.customerId
         );
 
+        const finalTotal = round2(Number(quotation.totalAmount || 0));
+        const normalizedCustomerId = quotation.customerId ? String(quotation.customerId).trim() : null;
+
+        let customerCreditRecord: any = null;
+        if (normalizedCustomerId && tx.customer?.findFirst) {
+          customerCreditRecord = await tx.customer.findFirst({
+            where: { id: normalizedCustomerId, companyId },
+          });
+        }
+
+        // Normalize payments (preserve legacy empty-body full CASH fallback for backward compatibility)
+        const normalizedPayments = hasExplicitPaymentPayload
+          ? rawPayments.map((p) => ({
+              method: String(p.method).trim().toUpperCase(),
+              amount: round2(Number(p.amount)),
+              referenceNumber:
+                typeof p.referenceNumber === "string" && p.referenceNumber.trim()
+                  ? p.referenceNumber.trim()
+                  : undefined,
+            }))
+          : finalTotal > 0
+            ? [{ method: "CASH", amount: finalTotal, referenceNumber: undefined }]
+            : [];
+
+        const totalPaid = round2(
+          normalizedPayments.reduce((sum, p) => sum + Number(p.amount || 0), 0)
+        );
+
+        // Customer advance utilization (registered customers only)
+        const requestedAdvance = round2(Math.max(0, Number(body.useAdvanceAmount || 0)));
+        let advanceUsed = 0;
+        if (requestedAdvance > 0) {
+          if (!normalizedCustomerId || !customerCreditRecord) {
+            throw new BadRequestError("Customer advance can only be applied to a registered customer.");
+          }
+          const totalAdvance = round2(Number(customerCreditRecord.advanceBalance || 0));
+          const committedOrderAdvance =
+            typeof (tx as any).salesOrder?.findMany === "function"
+              ? await getCommittedOrderAdvanceTx(tx, companyId, normalizedCustomerId)
+              : 0;
+          const availableAdvance = round2(Math.max(0, totalAdvance - committedOrderAdvance));
+          if (requestedAdvance > availableAdvance) {
+            throw new BadRequestError(
+              `Requested advance (Rs ${requestedAdvance}) exceeds available customer advance (Rs ${availableAdvance}).`
+            );
+          }
+          advanceUsed = round2(Math.min(requestedAdvance, finalTotal));
+        }
+
+        const remainingAfterAdvance = round2(Math.max(0, finalTotal - advanceUsed));
+        const appliedCashPaid = round2(Math.min(totalPaid, remainingAfterAdvance));
+        const totalSettledAtCheckout = round2(appliedCashPaid + advanceUsed);
+        const dueAmount = round2(Math.max(0, finalTotal - totalSettledAtCheckout));
+        const changeDue = round2(Math.max(0, totalPaid - remainingAfterAdvance));
+
+        // Walk-in customers cannot create unpaid credit sales
+        if (!normalizedCustomerId && dueAmount > 0) {
+          throw new BadRequestError(
+            "Insufficient payment tendered. Walk-in customers cannot create unpaid credit sales; please collect full payment."
+          );
+        }
+
+        const previousOutstanding = customerCreditRecord
+          ? round2(Number(customerCreditRecord.currentBalance || 0))
+          : 0;
+
+        // Registered customer credit rules (same as POS checkout)
+        let creditOverrideApplied = false;
+        if (normalizedCustomerId && customerCreditRecord && dueAmount > 0) {
+          const wantsOverride = Boolean(body.allowCreditOverride);
+          const canOverride =
+            wantsOverride &&
+            customerCreditRecord.allowCreditOverride !== false &&
+            hasPermission(userRole, "customers.credit.override_limit");
+
+          if (customerCreditRecord.creditAccountStatus === "BLOCKED") {
+            throw new ForbiddenError("This customer's credit account is BLOCKED. Credit sales are not permitted.");
+          }
+          if (customerCreditRecord.allowCredit === false && !canOverride) {
+            throw new ForbiddenError(
+              "Credit sales are disabled for this customer. Collect full payment or use an authorized override."
+            );
+          }
+          if (customerCreditRecord.blockCreditIfOverdue && tx.sale?.findMany) {
+            const openSales = await tx.sale.findMany({
+              where: {
+                companyId,
+                customerId: normalizedCustomerId,
+                status: { notIn: ["CANCELLED", "VOIDED"] },
+                dueAmount: { gt: 0 },
+                dueDate: { not: null },
+              },
+              select: { dueDate: true, dueAmount: true },
+            });
+            const hasOverdue = openSales.some((os: any) =>
+              isInvoiceOverdue(os.dueDate, Number(os.dueAmount || 0))
+            );
+            if (hasOverdue && !canOverride) {
+              throw new ForbiddenError(
+                "Customer has overdue invoices and credit is blocked until overdue balances are cleared."
+              );
+            }
+            if (hasOverdue && canOverride) creditOverrideApplied = true;
+          }
+          const creditLimit = round2(Number(customerCreditRecord.creditLimit || 0));
+          const projectedOutstanding = round2(previousOutstanding + dueAmount);
+          if (creditLimit > 0 && projectedOutstanding > creditLimit) {
+            if (!canOverride) {
+              throw new ForbiddenError(
+                `Credit limit exceeded. Credit limit: Rs ${creditLimit}, Projected outstanding: Rs ${projectedOutstanding}.`
+              );
+            }
+            creditOverrideApplied = true;
+          }
+        }
+
+        let resolvedDueDate: Date | null = null;
+        if (body.dueDate) {
+          const parsedDue = new Date(body.dueDate);
+          if (!Number.isNaN(parsedDue.getTime())) resolvedDueDate = parsedDue;
+        } else if (dueAmount > 0 && customerCreditRecord) {
+          const defaultDays = Number(customerCreditRecord.defaultDueDays ?? 30);
+          if (Number.isFinite(defaultDays) && defaultDays >= 0) {
+            resolvedDueDate = new Date(Date.now() + defaultDays * 24 * 60 * 60 * 1000);
+          }
+        }
+
+        // Validate and atomically deduct stock from store warehouse
         const warehouse = tx.warehouse
           ? await resolveWarehouseForStore(tx, companyId, quotation.storeId)
           : null;
@@ -653,34 +895,82 @@ quotationRouter.post(
                 data: { stockQty: { decrement: qty } },
               });
               if (decVar.count === 0) {
-                throw new BadRequestError("Insufficient variant stock to convert quotation.");
+                throw new BadRequestError("Insufficient variant stock to place order from quotation.");
               }
             }
             const balRes = await deductAvailableSellableStockTx(tx, item.productId, warehouse.id, qty);
             if (!balRes.deducted) {
               throw new BadRequestError(
-                `Insufficient available sellable stock to convert quotation. Available: ${balRes.availableQty} (Physical: ${balRes.physicalQty}, Reserved for Orders: ${balRes.reservedQty}), Requested: ${qty}`
+                `Insufficient available sellable stock to place order. Available: ${balRes.availableQty} (Physical: ${balRes.physicalQty}, Reserved for Orders: ${balRes.reservedQty}), Requested: ${qty}`
               );
             }
           }
         }
 
+        // Link active open cash register session for this user & store if present
+        let activeSession: any = null;
+        if (tx.cashRegisterSession?.findFirst && quotation.storeId) {
+          activeSession = await tx.cashRegisterSession
+            .findFirst({
+              where: {
+                userId: cashierId,
+                status: "OPEN",
+                register: { storeId: quotation.storeId, store: { companyId } },
+              },
+              include: { register: { include: { store: true } } },
+              orderBy: { openedAt: "desc" },
+            })
+            .catch(() => null);
+        }
+
+        // Resolve store contact & invoice settings snapshot when available
+        let storeRecord: any = activeSession?.register?.store || null;
+        if (!storeRecord && quotation.storeId && tx.store?.findFirst) {
+          storeRecord = await tx.store
+            .findFirst({ where: { id: quotation.storeId, companyId } })
+            .catch(() => null);
+        }
+        let invoiceSnapshot: any = null;
+        if (quotation.storeId && typeof (tx as any).storeInvoiceSetting?.findFirst === "function") {
+          invoiceSnapshot = await storeInvoiceSettingsService
+            .resolveSaleInvoiceSnapshot(tx, companyId, quotation.storeId, storeRecord)
+            .catch(() => null);
+        }
+
+        // Generate unique invoice number
+        const dateKey = formatDateKey(new Date());
+        const saleSeq =
+          typeof tx.sale?.count === "function"
+            ? (await tx.sale.count({ where: { companyId } })) + 1
+            : Number(Date.now().toString().slice(-4));
+        const invoiceNumber = `INV-QT-${dateKey}-${String(saleSeq).padStart(4, "0")}-${Math.floor(10 + Math.random() * 89)}`;
+
         const sale = await tx.sale.create({
           data: {
             companyId,
             storeId: quotation.storeId,
-            customerId: quotation.customerId,
+            ...(invoiceSnapshot
+              ? {
+                  storeAddressSnapshot: invoiceSnapshot.storeAddressSnapshot,
+                  storePhoneSnapshot: invoiceSnapshot.storePhoneSnapshot,
+                  storeWhatsappSnapshot: invoiceSnapshot.storeWhatsappSnapshot,
+                  invoiceSettingsSnapshot: invoiceSnapshot.invoiceSettingsSnapshot,
+                }
+              : {}),
+            ...(activeSession?.id ? { registerSessionId: activeSession.id } : {}),
+            customerId: normalizedCustomerId,
             cashierId,
-            invoiceNumber: "INV-QT-" + Date.now().toString().slice(-6),
+            invoiceNumber,
             channel: "POS",
             subtotal: quotation.subtotal,
             discountAmount: quotation.discountAmount,
             taxAmount: quotation.taxAmount,
-            totalAmount: quotation.totalAmount,
-            paidAmount: quotation.totalAmount,
-            dueAmount: 0,
+            totalAmount: finalTotal,
+            paidAmount: totalSettledAtCheckout,
+            dueAmount,
             status: "COMPLETED",
-            paymentStatus: "PAID",
+            paymentStatus: dueAmount === 0 ? "PAID" : totalSettledAtCheckout > 0 ? "PARTIAL" : "DUE",
+            ...(resolvedDueDate ? { dueDate: resolvedDueDate } : {}),
             notes: `Converted from ${quotation.quotationNumber}`,
             items: {
               create: quotation.items.map((i) => ({
@@ -693,6 +983,23 @@ quotationRouter.post(
                 totalPrice: i.totalPrice,
               })),
             },
+            ...(normalizedPayments.length > 0
+              ? {
+                  payments: {
+                    create: normalizedPayments.map((p) => ({
+                      method: p.method,
+                      amount: p.amount,
+                      referenceNumber: p.referenceNumber,
+                    })),
+                  },
+                }
+              : {}),
+          },
+          include: {
+            items: { include: { product: true, variant: true } },
+            payments: true,
+            customer: true,
+            cashier: { select: { id: true, name: true, email: true } },
           },
         });
 
@@ -714,12 +1021,174 @@ quotationRouter.post(
           }
         }
 
+        // Post customer credit ledger entries & advance deduction for registered customers
+        const totalOutstandingAfter = round2(previousOutstanding + dueAmount);
+        if (normalizedCustomerId && typeof (tx as any).customerLedgerEntry?.create === "function") {
+          if (advanceUsed > 0 && tx.customer?.update) {
+            await tx.customer.update({
+              where: { id: normalizedCustomerId },
+              data: { advanceBalance: { decrement: advanceUsed } },
+            });
+          }
+
+          const saleTime = sale.createdAt instanceof Date ? sale.createdAt : new Date();
+          await postLedgerEntryTx(tx, {
+            companyId,
+            storeId: quotation.storeId || null,
+            customerId: normalizedCustomerId,
+            createdById: cashierId,
+            entryType: "SALE_INVOICE",
+            sourceType: "SALE",
+            sourceId: sale.id,
+            referenceNumber: sale.invoiceNumber,
+            idempotencyKey: `SALE-INV-${sale.id}`,
+            description: `Sales Invoice ${sale.invoiceNumber} (from ${quotation.quotationNumber})`,
+            debit: finalTotal,
+            credit: 0,
+            effectiveDate: saleTime,
+          });
+
+          if (appliedCashPaid > 0) {
+            const primaryMethod =
+              normalizedPayments.length > 1 ? "SPLIT" : normalizedPayments[0]?.method || "CASH";
+            await postLedgerEntryTx(tx, {
+              companyId,
+              storeId: quotation.storeId || null,
+              customerId: normalizedCustomerId,
+              createdById: cashierId,
+              entryType: "CHECKOUT_PAYMENT",
+              sourceType: "SALE",
+              sourceId: sale.id,
+              referenceNumber: sale.invoiceNumber,
+              idempotencyKey: `SALE-PAY-${sale.id}`,
+              paymentMethod: primaryMethod,
+              description: `Payment against Invoice ${sale.invoiceNumber} (${primaryMethod})`,
+              debit: 0,
+              credit: appliedCashPaid,
+              effectiveDate: new Date(saleTime.getTime() + 1000),
+            });
+          }
+
+          if (advanceUsed > 0) {
+            await postLedgerEntryTx(tx, {
+              companyId,
+              storeId: quotation.storeId || null,
+              customerId: normalizedCustomerId,
+              createdById: cashierId,
+              entryType: "ADVANCE_UTILIZATION",
+              sourceType: "SALE",
+              sourceId: sale.id,
+              referenceNumber: sale.invoiceNumber,
+              idempotencyKey: `SALE-ADV-${sale.id}`,
+              paymentMethod: "CUSTOMER_ADVANCE",
+              description: `Customer Advance applied to Invoice ${sale.invoiceNumber}`,
+              debit: 0,
+              credit: advanceUsed,
+              advanceDelta: -advanceUsed,
+              effectiveDate: new Date(saleTime.getTime() + 2000),
+            });
+          }
+        }
+
         const updatedQuotation = await tx.quotation.update({
           where: { id: quotation.id },
           data: { status: "CONVERTED", convertedSaleId: sale.id },
         });
 
-        return { quotation: updatedQuotation, sale };
+        if (tx.auditLog?.create) {
+          await tx.auditLog
+            .create({
+              data: {
+                userId: cashierId,
+                action: "QUOTATION_CONVERTED_TO_SALE",
+                entityType: "QUOTATION",
+                entityId: quotation.id,
+                newValues: JSON.stringify({
+                  quotationNumber: quotation.quotationNumber,
+                  saleId: sale.id,
+                  invoiceNumber: sale.invoiceNumber,
+                  totalAmount: finalTotal,
+                  paidAmount: totalSettledAtCheckout,
+                  dueAmount,
+                  paymentStatus: sale.paymentStatus,
+                  paymentMethods: normalizedPayments.map((p) => p.method),
+                  creditOverrideApplied,
+                }),
+              },
+            })
+            .catch(() => {});
+        }
+
+        const saleItemsList = Array.isArray((sale as any).items) ? (sale as any).items : [];
+        const salePaymentsList = Array.isArray((sale as any).payments)
+          ? (sale as any).payments
+          : normalizedPayments;
+
+        const invoiceData = {
+          saleId: sale.id,
+          id: sale.id,
+          invoiceNumber: sale.invoiceNumber,
+          quotationId: quotation.id,
+          quotationNumber: quotation.quotationNumber,
+          storeId: quotation.storeId,
+          storeName: storeRecord?.name || "",
+          storeAddress: invoiceSnapshot?.storeAddressSnapshot || storeRecord?.address || "",
+          storePhone: invoiceSnapshot?.storePhoneSnapshot || storeRecord?.phone || "",
+          storeWhatsapp: invoiceSnapshot?.storeWhatsappSnapshot || storeRecord?.whatsapp || "",
+          invoiceSettingsSnapshot: invoiceSnapshot?.invoiceSettingsSnapshot || null,
+          invoiceSettings: invoiceSnapshot?.invoiceSettings || null,
+          cashierName: (sale as any).cashier?.name || (sale as any).cashier?.email || "",
+          customerName: (sale as any).customer?.name || customerCreditRecord?.name || "Walk-in Customer",
+          customerPhone: (sale as any).customer?.phone || customerCreditRecord?.phone || "",
+          customerAddress: (sale as any).customer?.address || customerCreditRecord?.address || "",
+          notes: sale.notes || "",
+          subtotal: Number(sale.subtotal),
+          discountAmount: Number(sale.discountAmount),
+          taxAmount: Number(sale.taxAmount),
+          shippingFee: 0,
+          totalAmount: finalTotal,
+          paidAmount: totalSettledAtCheckout,
+          dueAmount,
+          advanceUsed,
+          dueDate: resolvedDueDate ? resolvedDueDate.toISOString() : null,
+          changeDue,
+          status: sale.status,
+          paymentStatus: sale.paymentStatus,
+          customerCreditSummary: normalizedCustomerId
+            ? {
+                previousOutstanding,
+                newInvoiceAmount: finalTotal,
+                paymentReceived: appliedCashPaid,
+                advanceUsed,
+                newInvoiceDue: dueAmount,
+                totalOutstandingAfter,
+              }
+            : null,
+          createdAt:
+            sale.createdAt instanceof Date
+              ? sale.createdAt.toISOString()
+              : new Date().toISOString(),
+          items: saleItemsList.map((it: any) => ({
+            productId: it.productId,
+            name: it.product?.name || "Article",
+            articleCode: it.product?.articleCode || null,
+            sku: it.product?.sku || null,
+            size: it.size || null,
+            color: it.color || null,
+            quantity: Number(it.quantity),
+            unitPrice: Number(it.unitPrice),
+            discountAmount: Number(it.discountAmount || 0),
+            taxAmount: Number(it.taxAmount || 0),
+            totalPrice: Number(it.totalPrice),
+          })),
+          payments: salePaymentsList.map((pm: any) => ({
+            method: pm.method,
+            amount: Number(pm.amount),
+            referenceNumber: pm.referenceNumber || undefined,
+          })),
+        };
+
+        return { quotation: updatedQuotation, sale, invoiceData };
       });
       res.status(201).json({ success: true, data: result });
     } catch (err) {

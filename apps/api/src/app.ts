@@ -5,8 +5,10 @@ import morgan from "morgan";
 import cookieParser from "cookie-parser";
 import path from "path";
 import { prisma } from "@dreamspos/database";
+import { APP_VERSION_INFO } from "@dreamspos/shared";
 import { config } from "./config";
 import { errorHandler } from "./middleware/errorHandler";
+import { maintenanceModeGuard } from "./middleware/maintenanceMode";
 import { authRouter } from "./modules/auth/auth.routes";
 import { dashboardRouter } from "./modules/dashboard/dashboard.routes";
 import { productRouter } from "./modules/products/product.routes";
@@ -25,6 +27,7 @@ import { catalogRouter } from "./modules/catalog/catalog.routes";
 import { promotionsRouter } from "./modules/promotions/promotions.routes";
 import { hrmRouter } from "./modules/hrm/hrm.routes";
 import { billerRouter } from "./modules/people/billers.routes";
+import { versionControlRouter } from "./modules/version-control/versionControl.routes";
 
 export const app = express();
 
@@ -62,13 +65,14 @@ app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 app.use(cookieParser());
 app.use(morgan("dev"));
+app.use(maintenanceModeGuard);
 
 // Root Welcome Endpoint
 app.get("/", (req, res) => {
   res.status(200).json({
     status: "healthy",
-    service: "DreamsPOS API",
-    version: "1.0.0",
+    service: `${APP_VERSION_INFO.softwareName} API`,
+    version: APP_VERSION_INFO.version,
     health: "/api/health"
   });
 });
@@ -88,7 +92,8 @@ app.get(["/api/health", "/health"], async (req, res) => {
     timestamp: new Date().toISOString(),
     env: config.env,
     database: dbStatus,
-    version: "1.0.1"
+    softwareName: APP_VERSION_INFO.softwareName,
+    version: APP_VERSION_INFO.version
   });
 });
 
@@ -115,6 +120,7 @@ app.use("/api/catalog", catalogRouter);
 app.use("/api/promotions", promotionsRouter);
 app.use("/api/hrm", hrmRouter);
 app.use("/api/billers", billerRouter);
+app.use("/api/version-control", versionControlRouter);
 
 // Centralized Error Handler
 app.use(errorHandler);

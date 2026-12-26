@@ -34,6 +34,7 @@ export const CashRegisterModal: React.FC<CashRegisterModalProps> = ({
   const [closingCashInput, setClosingCashInput] = useState<string>("");
   const [closingNotes, setClosingNotes] = useState<string>("");
   const [acknowledgePendingOrders, setAcknowledgePendingOrders] = useState<boolean>(false);
+  const [acknowledgeVariance, setAcknowledgeVariance] = useState<boolean>(false);
 
   // Cash In / Cash Out inline movement state
   const [movementType, setMovementType] = useState<"IN" | "OUT">("IN");
@@ -70,6 +71,7 @@ export const CashRegisterModal: React.FC<CashRegisterModalProps> = ({
         setClosingCashInput("");
         setClosingNotes("");
         setAcknowledgePendingOrders(false);
+        setAcknowledgeVariance(false);
       }
     } catch (err: any) {
       setError(err?.response?.data?.message || err?.message || "Failed to load active cash register status.");
@@ -85,6 +87,16 @@ export const CashRegisterModal: React.FC<CashRegisterModalProps> = ({
       setOpeningFloatInput("");
       fetchActiveRegister();
     }
+  }, [isOpen]);
+
+  // Refresh reconciliation automatically when an expense or financial transaction changes
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleFinancialUpdated = () => {
+      fetchActiveRegister();
+    };
+    window.addEventListener("pos:financial-updated", handleFinancialUpdated);
+    return () => window.removeEventListener("pos:financial-updated", handleFinancialUpdated);
   }, [isOpen]);
 
   // Block Escape key dismissal while opening cash is mandatory
@@ -200,6 +212,27 @@ export const CashRegisterModal: React.FC<CashRegisterModalProps> = ({
       return;
     }
 
+    const computedVariance =
+      Math.round((parsed - Number(activeSession.expectedCash || 0)) * 100) / 100;
+    if (computedVariance !== 0) {
+      if (!closingNotes.trim()) {
+        setError(
+          `A closing reason is required when there is a cash ${
+            computedVariance > 0 ? "excess" : "shortage"
+          }.`
+        );
+        return;
+      }
+      if (!acknowledgeVariance) {
+        setError(
+          `Please confirm the cash ${
+            computedVariance > 0 ? "excess" : "shortage"
+          } warning before closing the register.`
+        );
+        return;
+      }
+    }
+
     try {
       setSubmitting(true);
       const res = await apiClient.post("/pos/register/close", {
@@ -211,6 +244,7 @@ export const CashRegisterModal: React.FC<CashRegisterModalProps> = ({
         setActiveSession(null);
         setClosingCashInput("");
         setClosingNotes("");
+        setAcknowledgeVariance(false);
         if (onSessionChanged) {
           onSessionChanged(null, "Cash register shift closed and reconciled successfully.");
         }
@@ -226,13 +260,51 @@ export const CashRegisterModal: React.FC<CashRegisterModalProps> = ({
   if (!isOpen) return null;
 
   const isLockedOpening = mandatoryOpen && !activeSession;
-  const parsedClosing = closingCashInput.trim() !== "" && Number.isFinite(Number(closingCashInput))
-    ? Number(closingCashInput)
-    : null;
+  const parsedClosing =
+    closingCashInput.trim() !== "" &&
+    Number.isFinite(Number(closingCashInput)) &&
+    Number(closingCashInput) >= 0
+      ? Number(closingCashInput)
+      : null;
   const liveDiff =
     activeSession && parsedClosing !== null
       ? Math.round((parsedClosing - Number(activeSession.expectedCash || 0)) * 100) / 100
       : null;
+  const hasNonZeroVariance = liveDiff !== null && liveDiff !== 0;
+  const varianceDisplayValue =
+    liveDiff === null
+      ? "Enter counted cash to calculate variance"
+      : liveDiff === 0
+        ? fmt(0)
+        : liveDiff > 0
+          ? `+${fmt(liveDiff)}`
+          : `-${fmt(Math.abs(liveDiff))}`;
+  const varianceStatusMeta =
+    liveDiff === null
+      ? null
+      : liveDiff === 0
+        ? {
+            label: "Cash Matched",
+            color: "#15803D",
+            bg: "#DCFCE7",
+            border: "#86EFAC",
+            icon: "ti-circle-check",
+          }
+        : liveDiff > 0
+          ? {
+              label: "Cash Excess Detected",
+              color: "#C2410C",
+              bg: "#FFEDD5",
+              border: "#FDBA74",
+              icon: "ti-alert-triangle",
+            }
+          : {
+              label: "Cash Shortage Detected",
+              color: "#DC2626",
+              bg: "#FEE2E2",
+              border: "#FCA5A5",
+              icon: "ti-alert-circle",
+            };
 
   return (
     <div
@@ -324,6 +396,12 @@ export const CashRegisterModal: React.FC<CashRegisterModalProps> = ({
                           <td className="text-end text-muted">{fmt(Number(activeSession.splitCashTotal))}</td>
                         </tr>
                       )}
+                      {Number(activeSession.cashCustomerPaymentsTotal || 0) > 0 && (
+                        <tr>
+                          <td className="text-muted">Cash Customer Dues Received:</td>
+                          <td className="text-end fw-bold text-success">+{fmt(Number(activeSession.cashCustomerPaymentsTotal || 0))}</td>
+                        </tr>
+                      )}
                       <tr>
                         <td className="text-muted">Cash Refunds:</td>
                         <td className="text-end fw-bold text-danger">-{fmt(Number(activeSession.cashRefundsTotal || 0))}</td>
@@ -333,8 +411,22 @@ export const CashRegisterModal: React.FC<CashRegisterModalProps> = ({
                         <td className="text-end fw-bold text-success">+{fmt(Number(activeSession.cashIn || 0))}</td>
                       </tr>
                       <tr>
-                        <td className="text-muted">Cash Out:</td>
-                        <td className="text-end fw-bold text-danger">-{fmt(Number(activeSession.cashOut || 0))}</td>
+                        <td className="text-muted fw-semibold">Total Cash Out:</td>
+                        <td className="text-end fw-bold text-danger">
+                          -{fmt(Number(activeSession.totalCashOut ?? activeSession.cashOut ?? 0))}
+                        </td>
+                      </tr>
+                      <tr>
+                        <td className="text-muted ps-3 fs-12">↳ Manual Cash Out:</td>
+                        <td className="text-end text-danger fs-12">
+                          -{fmt(Number(activeSession.manualCashOut ?? 0))}
+                        </td>
+                      </tr>
+                      <tr>
+                        <td className="text-muted ps-3 fs-12">↳ Cash Expenses (Automatic):</td>
+                        <td className="text-end text-danger fs-12">
+                          -{fmt(Number(activeSession.cashExpensesTotal ?? 0))}
+                        </td>
                       </tr>
                       <tr className="table-active">
                         <td className="fw-bold">Expected Cash in Drawer:</td>
@@ -415,42 +507,126 @@ export const CashRegisterModal: React.FC<CashRegisterModalProps> = ({
                 )}
 
                 <div className="mb-3">
-                  <label className="form-label fs-13 fw-semibold">
+                  <label className="form-label fs-13 fw-semibold" htmlFor="actual-counted-closing-cash">
                     Actual Counted Closing Cash ({currency?.symbol || "Rs"}) <span className="text-danger">*</span>
                   </label>
                   <input
+                    id="actual-counted-closing-cash"
                     type="number"
                     min="0"
                     step="0.01"
                     className="form-control form-control-lg"
                     placeholder="Enter counted physical cash in drawer"
                     value={closingCashInput}
-                    onChange={(e) => setClosingCashInput(e.target.value)}
+                    onChange={(e) => {
+                      setClosingCashInput(e.target.value);
+                      setAcknowledgeVariance(false);
+                      setError("");
+                    }}
                     required
                   />
-                  {liveDiff !== null && (
-                    <div className="d-flex justify-content-between mt-1 fs-12">
-                      <span className="text-muted">Cash Difference ({liveDiff === 0 ? "Balanced" : liveDiff > 0 ? "Excess" : "Shortage"}):</span>
-                      <span
-                        className={`fw-bold ${
-                          liveDiff === 0 ? "text-primary" : liveDiff > 0 ? "text-success" : "text-danger"
-                        }`}
-                      >
-                        {liveDiff > 0 ? "+" : ""}
-                        {fmt(liveDiff)}
-                      </span>
-                    </div>
-                  )}
                 </div>
 
+                {/* Live Read-Only Cash Variance Field */}
                 <div className="mb-3">
-                  <label className="form-label fs-13 fw-semibold">Closing Notes (Optional)</label>
+                  <div className="d-flex justify-content-between align-items-center mb-1">
+                    <label className="form-label fs-13 fw-semibold mb-0" htmlFor="live-cash-variance">
+                      Cash Variance
+                    </label>
+                    {varianceStatusMeta && (
+                      <span
+                        className="badge fw-semibold px-2 py-1 fs-12"
+                        style={{
+                          backgroundColor: varianceStatusMeta.bg,
+                          color: varianceStatusMeta.color,
+                          border: `1px solid ${varianceStatusMeta.border}`,
+                        }}
+                      >
+                        <i className={`ti ${varianceStatusMeta.icon} me-1`} />
+                        {varianceStatusMeta.label}
+                      </span>
+                    )}
+                  </div>
+                  <input
+                    id="live-cash-variance"
+                    type="text"
+                    readOnly
+                    className="form-control fw-bold"
+                    value={varianceDisplayValue}
+                    aria-label="Cash Variance"
+                    style={
+                      varianceStatusMeta
+                        ? {
+                            backgroundColor: varianceStatusMeta.bg,
+                            color: varianceStatusMeta.color,
+                            borderColor: varianceStatusMeta.border,
+                          }
+                        : { backgroundColor: "#F8FAFC", color: "#64748B" }
+                    }
+                  />
+                </div>
+
+                {/* Mandatory Confirmation Warning for Non-Zero Variance */}
+                {hasNonZeroVariance && varianceStatusMeta && (
+                  <div
+                    className="rounded p-2 px-3 fs-12 mb-3"
+                    role="alert"
+                    style={{
+                      backgroundColor: varianceStatusMeta.bg,
+                      color: varianceStatusMeta.color,
+                      border: `1px solid ${varianceStatusMeta.border}`,
+                    }}
+                  >
+                    <div className="fw-bold mb-1">
+                      <i className={`ti ${varianceStatusMeta.icon} me-1`} />
+                      {varianceStatusMeta.label} ({liveDiff! > 0 ? `+${fmt(liveDiff!)}` : `-${fmt(Math.abs(liveDiff!))}`})
+                    </div>
+                    <p className="mb-2">
+                      Actual counted cash does not match the expected drawer balance. Please enter a closing reason below and confirm before closing this shift.
+                    </p>
+                    <div className="form-check mb-0">
+                      <input
+                        className="form-check-input"
+                        type="checkbox"
+                        id="ack-cash-variance"
+                        checked={acknowledgeVariance}
+                        onChange={(e) => {
+                          setAcknowledgeVariance(e.target.checked);
+                          setError("");
+                        }}
+                      />
+                      <label className="form-check-label fw-semibold" htmlFor="ack-cash-variance">
+                        I confirm this cash {liveDiff! > 0 ? "excess" : "shortage"} of {fmt(Math.abs(liveDiff!))} and want to close the register.
+                      </label>
+                    </div>
+                  </div>
+                )}
+
+                <div className="mb-3">
+                  <label className="form-label fs-13 fw-semibold" htmlFor="closing-notes-input">
+                    {hasNonZeroVariance ? (
+                      <>
+                        Closing Reason / Notes <span className="text-danger">*</span>
+                      </>
+                    ) : (
+                      "Closing Notes (Optional)"
+                    )}
+                  </label>
                   <textarea
+                    id="closing-notes-input"
                     rows={2}
                     className="form-control"
-                    placeholder="Optional notes regarding drawer count or variance"
+                    placeholder={
+                      hasNonZeroVariance
+                        ? "Required: explain the reason for this cash shortage or excess"
+                        : "Optional notes regarding drawer count or variance"
+                    }
                     value={closingNotes}
-                    onChange={(e) => setClosingNotes(e.target.value)}
+                    onChange={(e) => {
+                      setClosingNotes(e.target.value);
+                      setError("");
+                    }}
+                    required={hasNonZeroVariance}
                   />
                 </div>
 

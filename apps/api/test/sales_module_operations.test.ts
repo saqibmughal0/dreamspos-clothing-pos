@@ -67,6 +67,7 @@ describe("Sales Module Operations — Channel Separation, Online Checkout & Safe
 
   it("1. Separates ONLINE and POS channels strictly and applies company + filter scoping", async () => {
     const findManySpy = vi.spyOn(prisma.sale, "findMany").mockResolvedValue([] as any);
+    vi.spyOn(prisma.sale, "count").mockResolvedValue(0);
 
     const res = await runRouter(saleRouter, "GET", "/", {
       headers: { authorization: `Bearer ${adminToken}` },

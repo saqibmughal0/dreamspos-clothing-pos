@@ -2,7 +2,7 @@
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import StockReceivingSlipModal from "./StockReceivingSlipModal";
+import StockReceivingSlipModal, { buildStockReceivingPrintHtml } from "./StockReceivingSlipModal";
 
 const SAMPLE_SLIP = {
   transferId: "tr-100",
@@ -151,8 +151,8 @@ describe("StockReceivingSlipModal — A4 Branding, Authentic Receiver & Multi-Re
     expect(text).toContain("Dispatched By");
     expect(text).toContain("Received By");
     expect(text).toContain("Verified By");
-    expect(text).toContain("This is a system-generated stock receiving document.");
-    expect(text).toContain("Powered by Blank Slate Technology Pvt. Ltd.");
+    expect(text).not.toContain("This is a system-generated stock receiving document.");
+    expect(text).not.toContain("Powered by Blank Slate Technology Pvt. Ltd.");
     // No price/cost columns
     expect(text).not.toContain("Unit Price");
     expect(text).not.toContain("Cost Price");
@@ -170,5 +170,137 @@ describe("StockReceivingSlipModal — A4 Branding, Authentic Receiver & Multi-Re
     expect(updatedText).toContain("M. Zeeshan");
     expect(updatedText).toContain("Cashier");
     expect(updatedText).toContain("Azam Market");
+  });
+
+  it("displays separate Physical Receiver vs Recorded By for Other Person, defaults blank designation to Not Specified, and handles legacy receipts without fabrication", async () => {
+    const otherAndLegacySlip = {
+      ...SAMPLE_SLIP,
+      latestReceiptId: "rcp-other",
+      receipts: [
+        {
+          ...SAMPLE_SLIP.receipts[0],
+          id: "rcp-other",
+          batchNumber: 1,
+          receiptNumber: "RCV-2026-0010",
+          receiverType: "OTHER",
+          physicalReceiverSeparatelyRecorded: true,
+          physicalReceiverName: "Muhammad Ali",
+          physicalReceiverDesignation: "Store Helper",
+          recordedByName: "Talha Mughal",
+          recordedByRole: "CASHIER",
+          receivedByName: "Muhammad Ali",
+          receivedByRole: "CASHIER",
+          receivingLocation: "Azam Market",
+        },
+        {
+          ...SAMPLE_SLIP.receipts[0],
+          id: "rcp-other-nodesig",
+          batchNumber: 2,
+          receiptNumber: "RCV-2026-0011",
+          receiverType: "OTHER",
+          physicalReceiverSeparatelyRecorded: true,
+          physicalReceiverName: "Imran Driver",
+          physicalReceiverDesignation: null,
+          recordedByName: "Talha Mughal",
+          recordedByRole: "CASHIER",
+          receivedByName: "Imran Driver",
+          receivedByRole: "CASHIER",
+          receivingLocation: "Azam Market",
+        },
+        {
+          ...SAMPLE_SLIP.receipts[0],
+          id: "rcp-legacy",
+          batchNumber: 3,
+          receiptNumber: "RCV-2026-0000",
+          receiverType: null,
+          physicalReceiverSeparatelyRecorded: false,
+          physicalReceiverName: null,
+          physicalReceiverDesignation: null,
+          recordedByName: "Talha Mughal",
+          recordedByRole: "CASHIER",
+          receivedByName: "Talha Mughal",
+          receivedByRole: "CASHIER",
+          receivingLocation: "Azam Market",
+        },
+      ],
+    };
+
+    await act(async () => {
+      root.render(
+        <StockReceivingSlipModal
+          slipData={otherAndLegacySlip}
+          businessSettings={{ shopName: "M. BILAL COLLECTIONS" }}
+          onClose={() => {}}
+        />
+      );
+    });
+
+    // 1. Other Person with designation: physical receiver Muhammad Ali (Store Helper), recorded by Talha Mughal (Cashier)
+    let text = container.textContent || "";
+    expect(text).toContain("Received By:Muhammad Ali");
+    expect(text).toContain("Receiver Designation:Store Helper");
+    expect(text).toContain("Recorded By:Talha Mughal");
+    expect(text).toContain("Recorded By Role:Cashier");
+    const sigNames = Array.from(container.querySelectorAll(".srs-sig-name")).map((el) =>
+      (el.textContent || "").trim()
+    );
+    expect(sigNames[1]).toBe("Muhammad Ali"); // Received By signature line
+    expect(sigNames[2]).toBe(""); // Verified By remains blank
+
+    // 2. Other Person with NO designation -> "Not Specified" (never Cashier)
+    const selector = container.querySelector('select[aria-label="Select receiving receipt batch"]');
+    await act(async () => {
+      selector.value = "rcp-other-nodesig";
+      selector.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    text = container.textContent || "";
+    expect(text).toContain("Received By:Imran Driver");
+    expect(text).toContain("Receiver Designation:Not Specified");
+    expect(text).toContain("Recorded By:Talha Mughal");
+    expect(text).toContain("Recorded By Role:Cashier");
+
+    // 3. Legacy historical receipt -> "Not Separately Recorded", preserves Recorded By, leaves Received By signature blank
+    await act(async () => {
+      selector.value = "rcp-legacy";
+      selector.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    text = container.textContent || "";
+    expect(text).toContain("Received By:Not Separately Recorded");
+    expect(text).toContain("Receiver Designation:Not Specified");
+    expect(text).toContain("Recorded By:Talha Mughal");
+    expect(text).toContain("Recorded By Role:Cashier");
+    const legacySigs = Array.from(container.querySelectorAll(".srs-sig-name")).map((el) =>
+      (el.textContent || "").trim()
+    );
+    expect(legacySigs[1]).toBe("");
+  });
+
+  it("permanently removes footer section from both on-screen View modal and print/PDF output", async () => {
+    await act(async () => {
+      root.render(
+        <StockReceivingSlipModal
+          slipData={SAMPLE_SLIP}
+          businessSettings={{ shopName: "M. BILAL COLLECTIONS" }}
+          onClose={() => {}}
+        />
+      );
+    });
+
+    // On-screen View modal has no footer container or text
+    expect(container.querySelector(".srs-footer")).toBeNull();
+    expect(container.textContent).not.toContain("This is a system-generated stock receiving document.");
+    expect(container.textContent).not.toContain("Powered by Blank Slate Technology Pvt. Ltd.");
+
+    // Print/PDF document has no footer container or text and ends right after signatures
+    const sheetEl = container.querySelector(".srs-sheet");
+    const printHtml = buildStockReceivingPrintHtml(sheetEl, "Stock Receiving Slip - RCV-2026-0002");
+    expect(printHtml).toContain("STOCK RECEIVING SLIP");
+    expect(printHtml).toContain("M. BILAL COLLECTIONS");
+    expect(printHtml).toContain("Dispatched By");
+    expect(printHtml).toContain("Received By");
+    expect(printHtml).toContain("Verified By");
+    expect(printHtml).not.toContain("srs-footer");
+    expect(printHtml).not.toContain("This is a system-generated stock receiving document.");
+    expect(printHtml).not.toContain("Powered by Blank Slate Technology Pvt. Ltd.");
   });
 });

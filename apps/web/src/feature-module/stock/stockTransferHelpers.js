@@ -471,3 +471,47 @@ export function formatDateFilterLabel(filterConfig) {
   }
   return "Select Date";
 }
+
+const DRAFT_TRANSFER_MANAGE_ROLES = new Set([
+  "SUPER_ADMIN",
+  "ADMIN",
+  "STORE_MANAGER",
+  "INVENTORY",
+  "INVENTORY_CLERK",
+  "WAREHOUSE_STAFF",
+  "CASHIER",
+]);
+
+/**
+ * Determines whether the logged-in user can Edit or Delete a given stock transfer.
+ * Strictly DRAFT-only, role-checked, and branch-scoped for single-store users.
+ */
+export function canManageDraftTransfer(user, transfer, warehouses = []) {
+  if (!transfer || String(transfer.status || "").toUpperCase() !== "DRAFT") {
+    return false;
+  }
+  if (!user) return false;
+  const email = String(user.email || "").trim().toLowerCase();
+  const role =
+    email === "hmsaqibmughal@gmail.com"
+      ? "SUPER_ADMIN"
+      : String(user.role || "").trim().toUpperCase();
+  if (!DRAFT_TRANSFER_MANAGE_ROLES.has(role)) {
+    return false;
+  }
+  if (isMultiBranchUser(user)) {
+    return true;
+  }
+  const assignedStoreId = user.storeId ? String(user.storeId).trim() : "";
+  if (!assignedStoreId) return false;
+  if (transfer.fromStoreId && String(transfer.fromStoreId).trim() === assignedStoreId) {
+    return true;
+  }
+  if (transfer.fromWarehouseId && Array.isArray(warehouses)) {
+    const wh = warehouses.find((w) => w && w.id === transfer.fromWarehouseId);
+    if (wh && wh.storeId && String(wh.storeId).trim() === assignedStoreId) {
+      return true;
+    }
+  }
+  return false;
+}

@@ -77,6 +77,7 @@ describe("Invoices Module Operations — List Filters, Details Security & Safe V
       },
     ] as any);
 
+    vi.spyOn(prisma.sale, "count").mockResolvedValue(1);
     const res = await runRouter(saleRouter, "GET", "/", {
       headers: { authorization: `Bearer ${adminToken}` },
       query: { customerId: "WALK_IN", paymentStatus: "PAID", search: "INV-20261126" },

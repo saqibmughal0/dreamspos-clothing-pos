@@ -7,7 +7,7 @@ export class ProductController {
   async list(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const companyId = req.user?.companyId || "default-company-id";
-      const { page, limit, search, categoryId, brandId, season, gender, storeId, warehouseId, inStockOnly } = req.query;
+      const { page, limit, search, categoryId, brandId, season, gender, storeId, warehouseId, inStockOnly, customerCategory, customerId } = req.query;
       const multiBranch = isMultiBranchInventoryActor(req.user?.role, req.user?.branchScope);
       const requestedStoreId = typeof storeId === "string" && storeId.trim() ? storeId.trim() : undefined;
       const effectiveStoreId = req.user?.role
@@ -35,6 +35,8 @@ export class ProductController {
         warehouseId: multiBranch && typeof warehouseId === "string" && warehouseId.trim() ? warehouseId.trim() : undefined,
         inStockOnly: onlyInStock,
         viewerRole: req.user?.role,
+        customerCategory: typeof customerCategory === "string" ? customerCategory : undefined,
+        customerId: typeof customerId === "string" ? customerId : undefined,
       });
 
       res.status(200).json({ success: true, data: result });
@@ -92,7 +94,9 @@ export class ProductController {
         companyId,
         code,
         req.user?.role,
-        effectiveStoreId
+        effectiveStoreId,
+        typeof req.query.customerCategory === "string" ? req.query.customerCategory : undefined,
+        typeof req.query.customerId === "string" ? req.query.customerId : undefined
       );
       if (!product) {
         res.status(404).json({ success: false, message: "Product not found" });

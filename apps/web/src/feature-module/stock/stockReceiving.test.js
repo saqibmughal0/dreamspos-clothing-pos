@@ -99,4 +99,21 @@ describe("Stock Receiving Page UI, Date Filters & Destination-Based Cashier Perm
     expect(canUserReceiveTransfer(canalToAzam, superAdmin)).toBe(true);
     expect(canUserReceiveTransfer(canalToAzam, accountant)).toBe(false);
   });
+
+  it("includes Receiver Details section inside Receive Stock modal directly below product table and above Receiving Notes", () => {
+    const productTableIdx = source.indexOf("Confirm Missing");
+    const receiverDetailsIdx = source.indexOf("Receiver Details");
+    const receivingNotesIdx = source.indexOf("Receiving Notes");
+    expect(productTableIdx).toBeGreaterThan(-1);
+    expect(receiverDetailsIdx).toBeGreaterThan(productTableIdx);
+    expect(receivingNotesIdx).toBeGreaterThan(receiverDetailsIdx);
+
+    expect(source).toContain("Stock Received By");
+    expect(source).toContain("receiver-type-self");
+    expect(source).toContain("receiver-type-other");
+    expect(source).toContain("physical-receiver-name");
+    expect(source).toContain("physical-receiver-designation");
+    expect(source).toContain("Recorded By:");
+    expect(source).toContain("Receiver Full Name is required when Other Person is selected.");
+  });
 });

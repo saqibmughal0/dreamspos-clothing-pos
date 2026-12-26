@@ -6,6 +6,13 @@ import { postLedgerEntryTx, deriveInvoicePaymentStatus, isInvoiceOverdue } from 
 import { storeInvoiceSettingsService } from "../settings/storeInvoiceSettings.service";
 import { assertLinesNotBelowCostPrice } from "../../utils/minSellingPrice";
 import {
+  assertLinesRespectPricingFloor,
+  normalizePricingCategory,
+  PricingCategoryCode,
+  resolveProductPricingForCustomer,
+} from "../../utils/customerPricing";
+import { settingsService } from "../settings/settings.service";
+import {
   deductAvailableSellableStockTx,
   formatRegisterDisplay,
   getCommittedOrderAdvanceTx,
@@ -102,7 +109,9 @@ export class SaleService {
         }
       }
 
+      const customerPricingEnabled = await settingsService.isCustomerPricingEnabled(companyId);
       let customerRecord: any = null;
+      let customerPricingCategory: PricingCategoryCode = "WALK_IN";
       let savedCustomerDiscountType: "PERCENTAGE" | "FIXED" = "PERCENTAGE";
       let savedCustomerDiscountValue = 0;
       if (input.customerId) {
@@ -110,6 +119,7 @@ export class SaleService {
           where: { id: input.customerId, companyId },
           select: {
             id: true,
+            customerType: true,
             discountType: true,
             discountPercent: true,
             creditLimit: true,
@@ -126,6 +136,7 @@ export class SaleService {
           throw new AppError(404, "Selected customer was not found for your company.");
         }
         customerRecord = customer;
+        customerPricingCategory = normalizePricingCategory((customer as any).customerType);
         savedCustomerDiscountType = customer.discountType === "FIXED" ? "FIXED" : "PERCENTAGE";
         savedCustomerDiscountValue = roundMoney(Number(customer.discountPercent || 0));
       }
@@ -145,6 +156,8 @@ export class SaleService {
         quantity: number;
         unitPrice: number;
         unitCostPrice: number | null;
+        minPermittedUnitPrice: number;
+        appliedPricingCategory: PricingCategoryCode | null;
         lineDiscount: number;
       }> = [];
       const lineItems: Array<{
@@ -157,6 +170,11 @@ export class SaleService {
         discountAmount: number;
         taxAmount: number;
         totalPrice: number;
+        appliedPricingCategory?: string | null;
+        defaultUnitPrice?: number | null;
+        minPermittedUnitPrice?: number | null;
+        allocatedOverallDiscount?: number | null;
+        finalNetUnitPrice?: number | null;
       }> = [];
 
       for (const reqItem of input.items) {
@@ -197,10 +215,45 @@ export class SaleService {
           }
         }
 
+        const variantPriceDiff = Number(variant?.priceDiff || 0);
+        const resolvedUnitCost =
+          variant?.costPrice !== null && variant?.costPrice !== undefined
+            ? Number(variant.costPrice)
+            : Number(product.costPrice);
+
+        let defaultTierUnitPrice = addMoney(Number(product.sellingPrice), variantPriceDiff);
+        let floorUnitPrice = resolvedUnitCost;
+        let appliedLineCat: PricingCategoryCode | null = null;
+
+        if (customerPricingEnabled) {
+          const resolvedPricing = resolveProductPricingForCustomer(
+            {
+              name: product.name,
+              costPrice: resolvedUnitCost,
+              superWholesalePrice: (product as any).superWholesalePrice,
+              wholesalePrice: (product as any).wholesalePrice,
+              sellingPrice: product.sellingPrice,
+            },
+            customerPricingCategory,
+            true
+          );
+          if (!resolvedPricing.hasValidPricing) {
+            throw new AppError(
+              400,
+              `Pricing tiers are missing or invalid for "${product.name}". Configure all required pricing tiers before creating a sale.`
+            );
+          }
+          defaultTierUnitPrice = addMoney(resolvedPricing.defaultUnitPrice, variantPriceDiff);
+          floorUnitPrice = addMoney(resolvedPricing.minPermittedUnitPrice, variantPriceDiff);
+          appliedLineCat = resolvedPricing.appliedPricingCategory;
+        }
+
         const unitPrice = roundMoney(
-          reqItem.unitPrice !== undefined
-            ? Number(reqItem.unitPrice)
-            : Number(product.sellingPrice) + Number(variant?.priceDiff || 0)
+          customerPricingEnabled
+            ? defaultTierUnitPrice
+            : reqItem.unitPrice !== undefined
+              ? Number(reqItem.unitPrice)
+              : defaultTierUnitPrice
         );
         const lineGross = mulMoney(unitPrice, reqItem.quantity);
         const lineDiscount = roundMoney(Number(reqItem.discountAmount || 0));
@@ -213,15 +266,13 @@ export class SaleService {
         subtotal = addMoney(subtotal, lineNet);
         totalTax = addMoney(totalTax, lineTax);
 
-        const resolvedUnitCost =
-          variant?.costPrice !== null && variant?.costPrice !== undefined
-            ? Number(variant.costPrice)
-            : Number(product.costPrice);
         minPriceLines.push({
           productName: product.name,
           quantity: reqItem.quantity,
           unitPrice,
           unitCostPrice: resolvedUnitCost,
+          minPermittedUnitPrice: floorUnitPrice,
+          appliedPricingCategory: appliedLineCat,
           lineDiscount,
         });
 
@@ -234,7 +285,14 @@ export class SaleService {
           unitPrice,
           discountAmount: lineDiscount,
           taxAmount: lineTax,
-          totalPrice: lineTotalPrice
+          totalPrice: lineTotalPrice,
+          ...(customerPricingEnabled
+            ? {
+                appliedPricingCategory: appliedLineCat,
+                defaultUnitPrice: defaultTierUnitPrice,
+                minPermittedUnitPrice: floorUnitPrice,
+              }
+            : {}),
         });
       }
 
@@ -258,8 +316,29 @@ export class SaleService {
         effectiveOrderDiscount = rawOrderDisc;
       }
 
-      // Global minimum selling price protection (ALL roles including Admin & Super Admin, tax excluded)
-      assertLinesNotBelowCostPrice(minPriceLines, effectiveOrderDiscount);
+      // Global minimum selling price / customer-tier floor protection (ALL roles, tax excluded)
+      if (customerPricingEnabled) {
+        const floorSnapshots = assertLinesRespectPricingFloor(
+          minPriceLines.map((ml) => ({
+            productName: ml.productName,
+            quantity: ml.quantity,
+            unitPrice: ml.unitPrice,
+            minPermittedUnitPrice: ml.minPermittedUnitPrice,
+            lineDiscount: ml.lineDiscount,
+            appliedPricingCategory: ml.appliedPricingCategory,
+          })),
+          effectiveOrderDiscount,
+          true
+        );
+        for (let idx = 0; idx < lineItems.length; idx++) {
+          if (floorSnapshots[idx]) {
+            lineItems[idx].allocatedOverallDiscount = floorSnapshots[idx].allocatedOverallDiscount;
+            lineItems[idx].finalNetUnitPrice = floorSnapshots[idx].finalNetUnitPrice;
+          }
+        }
+      } else {
+        assertLinesNotBelowCostPrice(minPriceLines, effectiveOrderDiscount);
+      }
 
       const manualOrderTax = Math.max(0, roundMoney(Number((input as any).orderTax ?? 0)));
       const combinedTotalTax = roundMoney(addMoney(totalTax, manualOrderTax));
@@ -346,6 +425,7 @@ export class SaleService {
           discountAmount: effectiveOrderDiscount,
           customerDiscountType: appliedCustomerDiscountType,
           customerDiscountPercent: appliedCustomerDiscountPercent,
+          ...(customerPricingEnabled ? { customerPricingCategory } : {}),
           taxAmount: combinedTotalTax,
           shippingFee,
           totalAmount,

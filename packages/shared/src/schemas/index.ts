@@ -32,6 +32,8 @@ export const ProductCreateSchema = z.object({
   brandId: z.string().uuid("Invalid brand ID").optional().nullable(),
   unitId: z.string().uuid("Invalid unit ID"),
   costPrice: z.number().nonnegative("Cost price must be non-negative"),
+  superWholesalePrice: z.number().nonnegative("Super Wholesale price must be non-negative").optional().nullable(),
+  wholesalePrice: z.number().nonnegative("Wholesale price must be non-negative").optional().nullable(),
   sellingPrice: z.number().nonnegative("Selling price must be non-negative"),
   taxRate: z.number().min(0).max(100).default(0),
   taxType: z.nativeEnum(TaxType).default(TaxType.EXCLUSIVE),
@@ -81,6 +83,13 @@ export const PosCheckoutSchema = z.object({
     }
     return val;
   }, z.string().uuid("Invalid customer ID").nullable().optional()),
+  pricingCategory: z.preprocess(
+    (val) =>
+      val === undefined || val === null || String(val).trim() === ""
+        ? undefined
+        : String(val).trim().toUpperCase(),
+    z.enum(["SUPER_WHOLESALE", "WHOLESALE", "WALK_IN"]).optional()
+  ),
   channel: z.nativeEnum(SalesChannel).default(SalesChannel.POS),
   items: z.array(PosCartItemSchema).min(1, "Cart cannot be empty"),
   orderDiscount: z.number().nonnegative().default(0),
@@ -223,9 +232,15 @@ export const ExpenseCreateSchema = z.object({
   amount: z.number().positive("Expense amount must be positive"),
   taxAmount: z.number().nonnegative().default(0),
   paymentMethod: z.string().default("CASH"),
-  referenceNumber: z.string().optional(),
+  paymentSource: z.enum(["POS_CASH_REGISTER", "CASH_ACCOUNT", "OTHER"]).optional().nullable(),
+  storeId: z.string().uuid().optional().nullable(),
+  registerId: z.string().uuid().optional().nullable(),
+  registerSessionId: z.string().uuid().optional().nullable(),
+  accountId: z.string().uuid().optional().nullable(),
+  cashRegisterAmount: z.number().nonnegative().optional().nullable(),
+  referenceNumber: z.string().optional().nullable(),
   date: z.string().optional(),
-  notes: z.string().optional()
+  notes: z.string().optional().nullable()
 });
 
 export type ExpenseCreateInput = z.infer<typeof ExpenseCreateSchema>;

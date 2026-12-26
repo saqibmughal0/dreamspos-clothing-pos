@@ -4,10 +4,37 @@ import { BadRequestError, ConflictError, NotFoundError } from "../../utils/error
 import { resolveWarehouseForStore } from "../../utils/branchScope";
 import { computeCashierDiscountMeta } from "../pos/posDiscountProtection";
 import { assertProductSellingPriceNotBelowCost } from "../../utils/minSellingPrice";
+import {
+  normalizePricingCategory,
+  resolveProductPricingForCustomer,
+  validateProductPricingHierarchy,
+} from "../../utils/customerPricing";
+import { settingsService } from "../settings/settings.service";
 
 export class ProductService {
-  async list(companyId: string, options: { page?: number; limit?: number; search?: string; categoryId?: string; brandId?: string; season?: string; gender?: string; storeId?: string; warehouseId?: string; inStockOnly?: boolean; viewerRole?: string }) {
+  private async resolveEffectiveCategory(
+    companyId: string,
+    customerCategory?: string,
+    customerId?: string
+  ): Promise<string> {
+    if (customerId && customerId.trim() && customerId !== "walk-in") {
+      const cust = await prisma.customer.findFirst({
+        where: { id: customerId.trim(), companyId },
+        select: { customerType: true },
+      });
+      if (cust) return normalizePricingCategory(cust.customerType);
+    }
+    return normalizePricingCategory(customerCategory);
+  }
+
+  async list(companyId: string, options: { page?: number; limit?: number; search?: string; categoryId?: string; brandId?: string; season?: string; gender?: string; storeId?: string; warehouseId?: string; inStockOnly?: boolean; viewerRole?: string; customerCategory?: string; customerId?: string }) {
     const isCashierViewer = String(options.viewerRole || "").toUpperCase() === "CASHIER";
+    const customerPricingEnabled = await settingsService.isCustomerPricingEnabled(companyId);
+    const effectiveCategory = await this.resolveEffectiveCategory(
+      companyId,
+      options.customerCategory,
+      options.customerId
+    );
     const page = Math.max(1, options.page || 1);
     const limit = Math.min(100, Math.max(1, options.limit || 20));
     const skip = (page - 1) * limit;
@@ -147,7 +174,35 @@ export class ProductService {
         parsedImages = [p.image];
       }
 
-      const baseDiscountMeta = computeCashierDiscountMeta(p.sellingPrice, p.costPrice);
+      const resolvedPricing = resolveProductPricingForCustomer(
+        {
+          name: p.name,
+          costPrice: p.costPrice,
+          superWholesalePrice: (p as any).superWholesalePrice,
+          wholesalePrice: (p as any).wholesalePrice,
+          sellingPrice: p.sellingPrice,
+        },
+        effectiveCategory,
+        customerPricingEnabled
+      );
+      const baseDiscountMeta = customerPricingEnabled
+        ? {
+            maxDiscountPerPiece: resolvedPricing.hasValidPricing ? resolvedPricing.maxDiscountPerPiece : null,
+            hasValidCostPrice: resolvedPricing.hasValidPricing,
+          }
+        : computeCashierDiscountMeta(p.sellingPrice, p.costPrice);
+
+      const superWholesaleNum =
+        (p as any).superWholesalePrice !== null && (p as any).superWholesalePrice !== undefined
+          ? Number((p as any).superWholesalePrice)
+          : null;
+      const wholesaleNum =
+        (p as any).wholesalePrice !== null && (p as any).wholesalePrice !== undefined
+          ? Number((p as any).wholesalePrice)
+          : null;
+      const effectiveDisplayPrice = customerPricingEnabled
+        ? resolvedPricing.defaultUnitPrice
+        : Number(p.sellingPrice);
 
       return {
         id: p.id,
@@ -163,8 +218,17 @@ export class ProductService {
         brandId: p.brandId,
         brandName: p.brand?.name || "",
         unitName: p.unit?.shortName || "Pc",
-        ...(isCashierViewer ? {} : { costPrice: Number(p.costPrice) }),
-        sellingPrice: Number(p.sellingPrice),
+        ...(isCashierViewer
+          ? {}
+          : {
+              costPrice: Number(p.costPrice),
+              superWholesalePrice: superWholesaleNum,
+              wholesalePrice: wholesaleNum,
+            }),
+        sellingPrice: isCashierViewer && customerPricingEnabled ? effectiveDisplayPrice : Number(p.sellingPrice),
+        effectiveSellingPrice: effectiveDisplayPrice,
+        appliedPricingCategory: resolvedPricing.appliedPricingCategory,
+        customerPricingEnabled,
         maxDiscountPerPiece: baseDiscountMeta.maxDiscountPerPiece,
         hasValidCostPrice: baseDiscountMeta.hasValidCostPrice,
         taxRate: Number(p.taxRate),
@@ -180,9 +244,28 @@ export class ProductService {
         image: p.image,
         images: parsedImages,
         variants: p.variants.map(v => {
-          const variantSelling = Number(p.sellingPrice) + Number(v.priceDiff);
+          const vDiff = Number(v.priceDiff || 0);
           const variantCost = v.costPrice !== null && v.costPrice !== undefined ? Number(v.costPrice) : Number(p.costPrice);
-          const variantDiscountMeta = computeCashierDiscountMeta(variantSelling, variantCost);
+          const vResolved = resolveProductPricingForCustomer(
+            {
+              name: p.name,
+              costPrice: variantCost,
+              superWholesalePrice: (p as any).superWholesalePrice,
+              wholesalePrice: (p as any).wholesalePrice,
+              sellingPrice: p.sellingPrice,
+            },
+            effectiveCategory,
+            customerPricingEnabled
+          );
+          const variantSelling = customerPricingEnabled
+            ? Number(vResolved.defaultUnitPrice) + vDiff
+            : Number(p.sellingPrice) + vDiff;
+          const variantDiscountMeta = customerPricingEnabled
+            ? {
+                maxDiscountPerPiece: vResolved.hasValidPricing ? vResolved.maxDiscountPerPiece : null,
+                hasValidCostPrice: vResolved.hasValidPricing,
+              }
+            : computeCashierDiscountMeta(variantSelling, variantCost);
           return {
             id: v.id,
             size: v.size,
@@ -191,7 +274,7 @@ export class ProductService {
             barcode: v.barcode,
             ...(isCashierViewer ? {} : { costPrice: variantCost }),
             price: variantSelling,
-            priceDiff: Number(v.priceDiff),
+            priceDiff: vDiff,
             maxDiscountPerPiece: variantDiscountMeta.maxDiscountPerPiece,
             hasValidCostPrice: variantDiscountMeta.hasValidCostPrice,
             stockQty: Number(v.stockQty),
@@ -221,8 +304,17 @@ export class ProductService {
     };
   }
 
-  async findByBarcode(companyId: string, barcode: string, viewerRole?: string, storeId?: string) {
+  async findByBarcode(
+    companyId: string,
+    barcode: string,
+    viewerRole?: string,
+    storeId?: string,
+    customerCategory?: string,
+    customerId?: string
+  ) {
     const isCashierViewer = String(viewerRole || "").toUpperCase() === "CASHIER";
+    const customerPricingEnabled = await settingsService.isCustomerPricingEnabled(companyId);
+    const effectiveCategory = await this.resolveEffectiveCategory(companyId, customerCategory, customerId);
     let scopedWarehouseId: string | null = null;
     if (storeId) {
       const resolvedWh = await resolveWarehouseForStore(prisma, companyId, storeId);
@@ -243,9 +335,28 @@ export class ProductService {
     });
 
     if (variant) {
-      const variantSelling = Number(variant.product.sellingPrice) + Number(variant.priceDiff);
+      const vDiff = Number(variant.priceDiff || 0);
       const variantCost = variant.costPrice !== null && variant.costPrice !== undefined ? Number(variant.costPrice) : Number(variant.product.costPrice);
-      const variantMeta = computeCashierDiscountMeta(variantSelling, variantCost);
+      const vResolved = resolveProductPricingForCustomer(
+        {
+          name: variant.product.name,
+          costPrice: variantCost,
+          superWholesalePrice: (variant.product as any).superWholesalePrice,
+          wholesalePrice: (variant.product as any).wholesalePrice,
+          sellingPrice: variant.product.sellingPrice,
+        },
+        effectiveCategory,
+        customerPricingEnabled
+      );
+      const variantSelling = customerPricingEnabled
+        ? Number(vResolved.defaultUnitPrice) + vDiff
+        : Number(variant.product.sellingPrice) + vDiff;
+      const variantMeta = customerPricingEnabled
+        ? {
+            maxDiscountPerPiece: vResolved.hasValidPricing ? vResolved.maxDiscountPerPiece : null,
+            hasValidCostPrice: vResolved.hasValidPricing,
+          }
+        : computeCashierDiscountMeta(variantSelling, variantCost);
       return {
         id: variant.product.id,
         variantId: variant.id,
@@ -263,6 +374,9 @@ export class ProductService {
         unitName: variant.product.unit?.shortName || "Pc",
         ...(isCashierViewer ? {} : { costPrice: variantCost }),
         sellingPrice: variantSelling,
+        effectiveSellingPrice: variantSelling,
+        appliedPricingCategory: vResolved.appliedPricingCategory,
+        customerPricingEnabled,
         maxDiscountPerPiece: variantMeta.maxDiscountPerPiece,
         hasValidCostPrice: variantMeta.hasValidCostPrice,
         taxRate: Number(variant.product.taxRate),
@@ -312,7 +426,26 @@ export class ProductService {
     const warehouseStock = scopedBalances.reduce((sum, b) => sum + calcAvailable(b), 0);
     const variantStock = product.variants.reduce((sum, v) => sum + Number(v.stockQty), 0);
     const totalStock = product.variants.length > 0 ? variantStock : warehouseStock;
-    const baseMeta = computeCashierDiscountMeta(product.sellingPrice, product.costPrice);
+    const resolvedBasePricing = resolveProductPricingForCustomer(
+      {
+        name: product.name,
+        costPrice: product.costPrice,
+        superWholesalePrice: (product as any).superWholesalePrice,
+        wholesalePrice: (product as any).wholesalePrice,
+        sellingPrice: product.sellingPrice,
+      },
+      effectiveCategory,
+      customerPricingEnabled
+    );
+    const baseMeta = customerPricingEnabled
+      ? {
+          maxDiscountPerPiece: resolvedBasePricing.hasValidPricing ? resolvedBasePricing.maxDiscountPerPiece : null,
+          hasValidCostPrice: resolvedBasePricing.hasValidPricing,
+        }
+      : computeCashierDiscountMeta(product.sellingPrice, product.costPrice);
+    const effectiveBasePrice = customerPricingEnabled
+      ? resolvedBasePricing.defaultUnitPrice
+      : Number(product.sellingPrice);
 
     return {
       id: product.id,
@@ -329,8 +462,23 @@ export class ProductService {
       categoryId: product.categoryId,
       categoryName: product.category?.name || "Apparel",
       unitName: product.unit?.shortName || "Pc",
-      ...(isCashierViewer ? {} : { costPrice: Number(product.costPrice) }),
-      sellingPrice: Number(product.sellingPrice),
+      ...(isCashierViewer
+        ? {}
+        : {
+            costPrice: Number(product.costPrice),
+            superWholesalePrice:
+              (product as any).superWholesalePrice !== null && (product as any).superWholesalePrice !== undefined
+                ? Number((product as any).superWholesalePrice)
+                : null,
+            wholesalePrice:
+              (product as any).wholesalePrice !== null && (product as any).wholesalePrice !== undefined
+                ? Number((product as any).wholesalePrice)
+                : null,
+          }),
+      sellingPrice: isCashierViewer && customerPricingEnabled ? effectiveBasePrice : Number(product.sellingPrice),
+      effectiveSellingPrice: effectiveBasePrice,
+      appliedPricingCategory: resolvedBasePricing.appliedPricingCategory,
+      customerPricingEnabled,
       maxDiscountPerPiece: baseMeta.maxDiscountPerPiece,
       hasValidCostPrice: baseMeta.hasValidCostPrice,
       taxRate: Number(product.taxRate),
@@ -539,11 +687,28 @@ export class ProductService {
     }
 
     const baseMeta = computeCashierDiscountMeta(product.sellingPrice, product.costPrice);
-    const { costPrice: _rawCostPrice, ...productWithoutCost } = product as any;
+    const {
+      costPrice: _rawCostPrice,
+      superWholesalePrice: _rawSwPrice,
+      wholesalePrice: _rawWsPrice,
+      ...productWithoutCost
+    } = product as any;
 
     return {
       ...(isCashierViewer ? productWithoutCost : product),
-      ...(isCashierViewer ? {} : { costPrice: Number(product.costPrice) }),
+      ...(isCashierViewer
+        ? {}
+        : {
+            costPrice: Number(product.costPrice),
+            superWholesalePrice:
+              (product as any).superWholesalePrice !== null && (product as any).superWholesalePrice !== undefined
+                ? Number((product as any).superWholesalePrice)
+                : null,
+            wholesalePrice:
+              (product as any).wholesalePrice !== null && (product as any).wholesalePrice !== undefined
+                ? Number((product as any).wholesalePrice)
+                : null,
+          }),
       sellingPrice: Number(product.sellingPrice),
       maxDiscountPerPiece: baseMeta.maxDiscountPerPiece,
       hasValidCostPrice: baseMeta.hasValidCostPrice,
@@ -878,8 +1043,18 @@ export class ProductService {
   }
 
   async create(companyId: string, input: ProductCreateInput, userId?: string) {
-    // Global minimum selling price protection (applies to ALL roles including Admin & Super Admin)
-    assertProductSellingPriceNotBelowCost(input.sellingPrice, input.costPrice, input.name);
+    const customerPricingEnabled = await settingsService.isCustomerPricingEnabled(companyId);
+    // Global minimum selling price & tier hierarchy protection (applies to ALL roles)
+    const validatedTiers = validateProductPricingHierarchy(
+      {
+        name: input.name,
+        costPrice: input.costPrice,
+        superWholesalePrice: (input as any).superWholesalePrice,
+        wholesalePrice: (input as any).wholesalePrice,
+        sellingPrice: input.sellingPrice,
+      },
+      customerPricingEnabled
+    );
     if (input.variants && input.variants.length > 0) {
       for (const variant of input.variants) {
         const variantSelling = Number(input.sellingPrice) + Number(variant.priceDiff || 0);
@@ -918,8 +1093,10 @@ export class ProductService {
           categoryId: input.categoryId,
           brandId: input.brandId,
           unitId: input.unitId,
-          costPrice: input.costPrice,
-          sellingPrice: input.sellingPrice,
+          costPrice: validatedTiers.costPrice.toNumber(),
+          superWholesalePrice: validatedTiers.superWholesalePrice !== null ? validatedTiers.superWholesalePrice.toNumber() : null,
+          wholesalePrice: validatedTiers.wholesalePrice !== null ? validatedTiers.wholesalePrice.toNumber() : null,
+          sellingPrice: validatedTiers.sellingPrice.toNumber(),
           taxRate: input.taxRate,
           taxType: input.taxType,
           alertQuantity: input.alertQuantity,
@@ -1026,13 +1203,42 @@ export class ProductService {
         throw new NotFoundError("Product not found");
       }
 
-      // Global minimum selling price protection (applies to ALL roles including Admin & Super Admin)
-      if (input.sellingPrice !== undefined || input.costPrice !== undefined) {
-        const nextSelling =
-          input.sellingPrice !== undefined ? input.sellingPrice : Number(existing.sellingPrice);
+      const customerPricingEnabled = await settingsService.isCustomerPricingEnabled(companyId);
+      const hasAnyPriceUpdate =
+        input.sellingPrice !== undefined ||
+        input.costPrice !== undefined ||
+        (input as any).superWholesalePrice !== undefined ||
+        (input as any).wholesalePrice !== undefined;
+
+      // Global minimum selling price & tier hierarchy protection (applies to ALL roles)
+      if (hasAnyPriceUpdate) {
         const nextCost =
           input.costPrice !== undefined ? input.costPrice : Number(existing.costPrice);
-        assertProductSellingPriceNotBelowCost(nextSelling, nextCost, input.name ?? existing.name);
+        const nextSuperWholesale =
+          (input as any).superWholesalePrice !== undefined
+            ? (input as any).superWholesalePrice
+            : (existing as any).superWholesalePrice !== null && (existing as any).superWholesalePrice !== undefined
+              ? Number((existing as any).superWholesalePrice)
+              : null;
+        const nextWholesale =
+          (input as any).wholesalePrice !== undefined
+            ? (input as any).wholesalePrice
+            : (existing as any).wholesalePrice !== null && (existing as any).wholesalePrice !== undefined
+              ? Number((existing as any).wholesalePrice)
+              : null;
+        const nextSelling =
+          input.sellingPrice !== undefined ? input.sellingPrice : Number(existing.sellingPrice);
+
+        validateProductPricingHierarchy(
+          {
+            name: input.name ?? existing.name,
+            costPrice: nextCost,
+            superWholesalePrice: nextSuperWholesale,
+            wholesalePrice: nextWholesale,
+            sellingPrice: nextSelling,
+          },
+          customerPricingEnabled
+        );
       }
 
       const updateData: any = {};
@@ -1058,6 +1264,18 @@ export class ProductService {
       if (input.brandId !== undefined) updateData.brandId = input.brandId;
       if (input.unitId !== undefined) updateData.unitId = input.unitId;
       if (input.costPrice !== undefined) updateData.costPrice = input.costPrice;
+      if ((input as any).superWholesalePrice !== undefined) {
+        updateData.superWholesalePrice =
+          (input as any).superWholesalePrice === null || (input as any).superWholesalePrice === ""
+            ? null
+            : Number((input as any).superWholesalePrice);
+      }
+      if ((input as any).wholesalePrice !== undefined) {
+        updateData.wholesalePrice =
+          (input as any).wholesalePrice === null || (input as any).wholesalePrice === ""
+            ? null
+            : Number((input as any).wholesalePrice);
+      }
       if (input.sellingPrice !== undefined) updateData.sellingPrice = input.sellingPrice;
       if (input.taxRate !== undefined) updateData.taxRate = input.taxRate;
       if (input.taxType !== undefined) updateData.taxType = input.taxType;

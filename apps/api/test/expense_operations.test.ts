@@ -152,6 +152,7 @@ describe("Expenses Module Operations — List, Filters, Add, View, Edit, Safe De
     expect(resNoCat.status).toBe(404);
 
     // Valid expense -> 201
+    vi.spyOn(prisma, "$transaction").mockImplementation(async (fn: any) => fn(prisma));
     vi.spyOn(prisma.expenseCategory, "findFirst").mockResolvedValueOnce({
       id: catId1,
       companyId: companyA,
@@ -167,7 +168,7 @@ describe("Expenses Module Operations — List, Filters, Add, View, Edit, Safe De
 
     const resOk = await runRouter(financeRouter, "POST", "/expenses", {
       headers: { authorization: `Bearer ${adminTokenA}` },
-      body: { categoryId: catId1, amount: 500, paymentMethod: "CASH", notes: "Gas bill" },
+      body: { categoryId: catId1, amount: 500, paymentMethod: "CASH", paymentSource: "CASH_ACCOUNT", notes: "Gas bill" },
     });
     expect(resOk.status).toBe(201);
     expect(resOk.body.data.amount).toBe(500);
@@ -229,6 +230,7 @@ describe("Expenses Module Operations — List, Filters, Add, View, Edit, Safe De
       notes: "Old note",
     } as any);
     vi.spyOn(prisma.journalEntry, "findFirst").mockResolvedValueOnce(null);
+    vi.spyOn(prisma, "$transaction").mockImplementation(async (fn: any) => fn(prisma));
     vi.spyOn(prisma.expense, "update").mockResolvedValueOnce({
       id: expId1,
       amount: 5500,
@@ -238,7 +240,7 @@ describe("Expenses Module Operations — List, Filters, Add, View, Edit, Safe De
 
     const resOk = await runRouter(financeRouter, "PUT", `/expenses/${expId1}`, {
       headers: { authorization: `Bearer ${adminTokenA}` },
-      body: { amount: 5500, notes: "Updated note" },
+      body: { amount: 5500, paymentSource: "CASH_ACCOUNT", notes: "Updated note" },
     });
     expect(resOk.status).toBe(200);
     expect(resOk.body.data.amount).toBe(5500);

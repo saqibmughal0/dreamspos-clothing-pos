@@ -5,6 +5,8 @@ import TooltipIcons from "../../core/common/tooltip-content/tooltipIcons";
 import RefreshIcon from "../../core/common/tooltip-content/refresh";
 import CollapesIcon from "../../core/common/tooltip-content/collapes";
 import CommonFooter from "../../core/common/footer/commonFooter";
+import { CheckoutModal } from "../../core/modals/pos-modal/CheckoutModal";
+import { ThermalReceiptModal } from "../../core/modals/pos-modal/ThermalReceiptModal";
 import { apiClient } from "../../core/apiClient";
 import { canDeleteOperationalRecords, canEditOperationalRecords } from "../../core/utils/rbac";
 import { resolveMediaUrl } from "../../core/utils/mediaUrl";
@@ -155,6 +157,11 @@ const QuotationList = () => {
   const [downloadingPdfId, setDownloadingPdfId] = useState(null);
   const [printingQuotationId, setPrintingQuotationId] = useState(null);
   const [autoPrintQuotationId, setAutoPrintQuotationId] = useState(null);
+
+  // Place Order & Payment Modal + Post-Order Sale Invoice Preview
+  const [placeOrderQuotation, setPlaceOrderQuotation] = useState(null);
+  const [loadingPlaceOrderId, setLoadingPlaceOrderId] = useState(null);
+  const [completedSaleInvoice, setCompletedSaleInvoice] = useState(null);
 
   const isFetchingRef = useRef(false);
 
@@ -598,17 +605,40 @@ const QuotationList = () => {
     }
   };
 
-  const handleConvert = async (id) => {
+  const handleOpenPlaceOrder = async (quotationRecord) => {
+    const raw = quotationRecord?.raw || quotationRecord;
+    if (!raw || raw.status === "CONVERTED" || raw.convertedSaleId || loadingPlaceOrderId) return;
     setError(null);
+    setLoadingPlaceOrderId(raw.id);
     try {
-      await apiClient.post(`/sales/quotations/${id}/convert-to-sale`);
-      setNotice("Quotation converted to sale successfully.");
-      fetchData({ isRefresh: true });
-    } catch (err) {
-      setError(
-        err?.response?.data?.message || err?.message || "Failed to convert quotation to sale"
-      );
+      let full = raw;
+      try {
+        const res = await apiClient.get(`/sales/quotations/${raw.id}`);
+        if (res.data?.data) full = res.data.data;
+      } catch {
+        // Fallback to list/preview quotation data
+      }
+      if (full.status === "CONVERTED" || full.convertedSaleId) {
+        setError("This quotation has already been converted to a sale.");
+        await fetchData({ isRefresh: true });
+        return;
+      }
+      setPreviewQuotation(null);
+      setPlaceOrderQuotation(full);
+    } finally {
+      setLoadingPlaceOrderId(null);
     }
+  };
+
+  const handlePlaceOrderSuccess = async (saleInvoiceData) => {
+    setPlaceOrderQuotation(null);
+    setNotice(
+      saleInvoiceData?.invoiceNumber
+        ? `Order placed successfully. Invoice ${saleInvoiceData.invoiceNumber} created.`
+        : "Order placed and converted to sale successfully."
+    );
+    setCompletedSaleInvoice(saleInvoiceData);
+    await fetchData({ isRefresh: true });
   };
 
   const openDeleteModal = (record) => {
@@ -808,6 +838,22 @@ const QuotationList = () => {
         return (
           <div className="action-table-data">
             <div className="edit-delete-action quotation-actions-row">
+              {!isConverted && (
+                <button
+                  type="button"
+                  className="quotation-action-icon-btn text-success"
+                  title="Place Order"
+                  aria-label="Place Order"
+                  disabled={loadingPlaceOrderId === record.id}
+                  onClick={() => handleOpenPlaceOrder(record)}
+                >
+                  {loadingPlaceOrderId === record.id ? (
+                    <span className="spinner-border spinner-border-sm" role="status" aria-hidden="true" />
+                  ) : (
+                    <i className="ti ti-shopping-cart-check" aria-hidden="true" />
+                  )}
+                </button>
+              )}
               <button
                 type="button"
                 className="quotation-action-icon-btn"
@@ -1645,14 +1691,11 @@ const QuotationList = () => {
                       <button
                         type="button"
                         className="btn btn-sm btn-outline-success"
-                        onClick={async () => {
-                          const id = previewQuotation.id;
-                          setPreviewQuotation(null);
-                          await handleConvert(id);
-                        }}
+                        disabled={loadingPlaceOrderId === previewQuotation.id}
+                        onClick={() => handleOpenPlaceOrder(previewQuotation)}
                       >
                         <i className="ti ti-shopping-cart-check me-1" />
-                        Convert to Sale
+                        {loadingPlaceOrderId === previewQuotation.id ? "Loading..." : "Place Order"}
                       </button>
                     </>
                   )}
@@ -1986,6 +2029,21 @@ const QuotationList = () => {
           </div>
         </div>
       )}
+
+      {/* PLACE ORDER & PAYMENT MODAL (Reuses POS Checkout & Credit Payment UI + Logic) */}
+      <CheckoutModal
+        isOpen={Boolean(placeOrderQuotation)}
+        quotationOrder={placeOrderQuotation}
+        onClose={() => setPlaceOrderQuotation(null)}
+        onSuccess={handlePlaceOrderSuccess}
+      />
+
+      {/* SALE INVOICE PREVIEW & PRINT MODAL AFTER ORDER CONFIRMATION */}
+      <ThermalReceiptModal
+        isOpen={Boolean(completedSaleInvoice)}
+        saleData={completedSaleInvoice}
+        onClose={() => setCompletedSaleInvoice(null)}
+      />
 
       {/* IN-APP DELETE QUOTATION CONFIRMATION MODAL */}
       {deleteTarget && (

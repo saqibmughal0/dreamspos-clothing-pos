@@ -298,5 +298,12 @@ export const all_routes = {
   cities: "/cities",
   activities: "/activities",
   pricing:"/pricing",
-  contact:"/contacts"
+  contact:"/contacts",
+  versionOverview: "/version-control",
+  releaseHistory: "/version-control/releases",
+  whatsNew: "/version-control/whats-new",
+  manageReleases: "/version-control/manage",
+  backupRestore: "/version-control/backups",
+  settingsReset: "/version-control/settings-reset",
+  factoryReset: "/version-control/factory-reset"
 };

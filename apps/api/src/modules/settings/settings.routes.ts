@@ -9,6 +9,11 @@ settingsRouter.use(authenticate);
 
 settingsRouter.get("/", settingsController.getSettings);
 settingsRouter.put("/", requireRoles([UserRole.ADMIN, UserRole.SUPER_ADMIN]), settingsController.updateSettings);
+settingsRouter.get(
+  "/customer-pricing/readiness",
+  requireRoles([UserRole.SUPER_ADMIN, UserRole.ADMIN]),
+  settingsController.getCustomerPricingReadiness
+);
 
 // Dedicated Store-Wise Invoice Settings (Role & Branch Isolated; no DELETE route)
 const STORE_INVOICE_ROLES = [

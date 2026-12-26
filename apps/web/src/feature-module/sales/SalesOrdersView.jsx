@@ -55,7 +55,9 @@ export const SalesOrdersView = ({
   const canFilterByStore =
     effectiveRole === "SUPER_ADMIN" ||
     effectiveRole === "ADMIN" ||
-    ((effectiveRole === "ACCOUNTANT" || effectiveRole === "SUPERVISOR") && !currentUser?.storeId);
+    (effectiveRole === "ACCOUNTANT" &&
+      (String(currentUser?.branchScope || "").toUpperCase() === "CENTRAL" || !currentUser?.storeId)) ||
+    (effectiveRole === "SUPERVISOR" && !currentUser?.storeId);
 
   const [dataSource, setDataSource] = useState([]);
   const [customers, setCustomers] = useState([]);
@@ -69,11 +71,15 @@ export const SalesOrdersView = ({
 
   // Filters
   const [searchTerm, setSearchTerm] = useState("");
+  const [fromDate, setFromDate] = useState("");
+  const [toDate, setToDate] = useState("");
+  const [dateRangeError, setDateRangeError] = useState("");
   const [storeFilter, setStoreFilter] = useState("ALL");
   const [customerFilter, setCustomerFilter] = useState("ALL");
   const [statusFilter, setStatusFilter] = useState("ALL");
   const [paymentFilter, setPaymentFilter] = useState("ALL");
   const [dateFilter, setDateFilter] = useState("ALL");
+  const [tableResetKey, setTableResetKey] = useState(0);
 
   // Modals
   const [viewSale, setViewSale] = useState(null);
@@ -111,8 +117,80 @@ export const SalesOrdersView = ({
     }, 5000);
   };
 
+  const mapSaleRecord = useCallback(
+    (s) => {
+      const totalNum = Number(s.totalAmount || 0);
+      const paidNum = Number(s.paidAmount || 0);
+      const dueNum = Number(s.dueAmount || 0);
+      return {
+        id: s.id,
+        key: s.id,
+        customerId: s.customerId || "WALK_IN",
+        customer: s.customer?.name || "Walk-in Customer",
+        reference: s.invoiceNumber,
+        branch: s.store?.name || "—",
+        registerRef: s.registerSession?.register?.terminalId || "",
+        channel: s.channel || (isAllChannels ? "POS" : channel),
+        createdAt: s.createdAt,
+        date: s.createdAt ? new Date(s.createdAt).toLocaleDateString("en-PK") : "—",
+        rawStatus: String(s.status || "COMPLETED").toUpperCase(),
+        status: mapStatusLabel(s.status),
+        totalNum,
+        paidNum,
+        dueNum,
+        total: formatPkr(totalNum),
+        paid: formatPkr(paidNum),
+        due: formatPkr(dueNum),
+        rawPaymentStatus: String(s.paymentStatus || "PAID").toUpperCase(),
+        paymentstatus: mapPaymentStatusLabel(s.paymentStatus),
+        biller: s.cashier?.name || s.cashier?.email || "—",
+        hasReturns: Array.isArray(s.returns) && s.returns.length > 0,
+        shiftClosed: s.registerSession?.status === "CLOSED",
+        rawSale: s,
+      };
+    },
+    [channel, isAllChannels]
+  );
+
+  const buildSalesQueryParams = useCallback(
+    ({ exportAll = false } = {}) => {
+      const params = {
+        limit: exportAll ? 5000 : 500,
+        sortBy: dateFilter === "OLDEST" ? "OLDEST" : "NEWEST",
+      };
+      if (exportAll) params.exportAll = "true";
+      if (!isAllChannels && channel) params.channel = channel;
+      if (canFilterByStore && storeFilter !== "ALL") params.storeId = storeFilter;
+      if (customerFilter !== "ALL") params.customerId = customerFilter;
+      if (statusFilter !== "ALL") params.status = statusFilter;
+      if (paymentFilter !== "ALL") params.paymentStatus = paymentFilter;
+      if (searchTerm.trim()) params.search = searchTerm.trim();
+      if (fromDate) params.fromDate = fromDate;
+      if (toDate) params.toDate = toDate;
+      return params;
+    },
+    [
+      isAllChannels,
+      channel,
+      canFilterByStore,
+      storeFilter,
+      customerFilter,
+      statusFilter,
+      paymentFilter,
+      searchTerm,
+      fromDate,
+      toDate,
+      dateFilter,
+    ]
+  );
+
   const fetchSales = useCallback(
     async ({ silent = false } = {}) => {
+      if (fromDate && toDate && fromDate > toDate) {
+        setDateRangeError("From Date cannot be later than To Date.");
+        return;
+      }
+      setDateRangeError("");
       if (silent) {
         setRefreshing(true);
       } else {
@@ -121,9 +199,7 @@ export const SalesOrdersView = ({
       setError(null);
 
       try {
-        const salesParams = { limit: 200 };
-        if (!isAllChannels && channel) salesParams.channel = channel;
-        if (canFilterByStore && storeFilter !== "ALL") salesParams.storeId = storeFilter;
+        const salesParams = buildSalesQueryParams({ exportAll: false });
 
         const [salesRes, custRes, prodRes, whRes, storesRes] = await Promise.all([
           apiClient.get("/sales", { params: salesParams }),
@@ -165,39 +241,7 @@ export const SalesOrdersView = ({
           : Array.isArray(salesRes.data?.data?.items)
             ? salesRes.data.data.items
             : [];
-        setDataSource(
-          salesArr.map((s) => {
-            const totalNum = Number(s.totalAmount || 0);
-            const paidNum = Number(s.paidAmount || 0);
-            const dueNum = Number(s.dueAmount || 0);
-            return {
-              id: s.id,
-              key: s.id,
-              customerId: s.customerId || "WALK_IN",
-              customer: s.customer?.name || "Walk-in Customer",
-              reference: s.invoiceNumber,
-              branch: s.store?.name || "—",
-              registerRef: s.registerSession?.register?.terminalId || "",
-              channel: s.channel || (isAllChannels ? "POS" : channel),
-              createdAt: s.createdAt,
-              date: s.createdAt ? new Date(s.createdAt).toLocaleDateString("en-PK") : "—",
-              rawStatus: String(s.status || "COMPLETED").toUpperCase(),
-              status: mapStatusLabel(s.status),
-              totalNum,
-              paidNum,
-              dueNum,
-              total: formatPkr(totalNum),
-              paid: formatPkr(paidNum),
-              due: formatPkr(dueNum),
-              rawPaymentStatus: String(s.paymentStatus || "PAID").toUpperCase(),
-              paymentstatus: mapPaymentStatusLabel(s.paymentStatus),
-              biller: s.cashier?.name || s.cashier?.email || "—",
-              hasReturns: Array.isArray(s.returns) && s.returns.length > 0,
-              shiftClosed: s.registerSession?.status === "CLOSED",
-              rawSale: s,
-            };
-          })
-        );
+        setDataSource(salesArr.map(mapSaleRecord));
       } catch (err) {
         setError(extractApiError(err, `Failed to load ${title.toLowerCase()}.`));
         if (!silent) {
@@ -208,10 +252,21 @@ export const SalesOrdersView = ({
         setRefreshing(false);
       }
     },
-    [channel, isAllChannels, isPosChannel, canCreateSale, canFilterByStore, storeFilter, title]
+    [
+      fromDate,
+      toDate,
+      buildSalesQueryParams,
+      isPosChannel,
+      isAllChannels,
+      canCreateSale,
+      canFilterByStore,
+      mapSaleRecord,
+      title,
+    ]
   );
 
   useEffect(() => {
+    setTableResetKey((k) => k + 1);
     fetchSales();
   }, [fetchSales]);
 
@@ -252,14 +307,38 @@ export const SalesOrdersView = ({
 
   const hasActiveFilters =
     Boolean(searchTerm.trim()) ||
+    Boolean(fromDate) ||
+    Boolean(toDate) ||
     (canFilterByStore && storeFilter !== "ALL") ||
     customerFilter !== "ALL" ||
     statusFilter !== "ALL" ||
     paymentFilter !== "ALL" ||
     dateFilter !== "ALL";
 
+  const dateRangeLabel =
+    fromDate && toDate
+      ? fromDate === toDate
+        ? fromDate
+        : `${fromDate} to ${toDate}`
+      : fromDate
+        ? `From ${fromDate}`
+        : toDate
+          ? `Up to ${toDate}`
+          : dateFilter !== "ALL"
+            ? dateFilter
+            : "All Dates";
+
+  const resetDateFilters = () => {
+    setFromDate("");
+    setToDate("");
+    setDateRangeError("");
+  };
+
   const resetFilters = () => {
     setSearchTerm("");
+    setFromDate("");
+    setToDate("");
+    setDateRangeError("");
     setStoreFilter("ALL");
     setCustomerFilter("ALL");
     setStatusFilter("ALL");
@@ -271,46 +350,63 @@ export const SalesOrdersView = ({
     fetchSales({ silent: true });
   };
 
-  const handleExportPdf = () => {
-    if (filteredData.length === 0) {
-      showNotice("warning", "No matching sales records available to export to PDF.");
-      return;
+  const fetchAllSalesForExport = async () => {
+    if (fromDate && toDate && fromDate > toDate) {
+      throw new Error("From Date cannot be later than To Date.");
     }
+    const res = await apiClient.get("/sales", {
+      params: buildSalesQueryParams({ exportAll: true }),
+    });
+    const rawArr = Array.isArray(res.data?.data)
+      ? res.data.data
+      : Array.isArray(res.data?.data?.items)
+        ? res.data.data.items
+        : [];
+    return rawArr.map(mapSaleRecord);
+  };
+
+  const handleExportPdf = async () => {
     try {
+      const rows = await fetchAllSalesForExport();
+      if (rows.length === 0) {
+        showNotice("warning", "No matching sales records available to export to PDF.");
+        return;
+      }
       const custLabel =
         customerFilter === "ALL"
           ? "ALL"
           : customerFilter === "WALK_IN"
             ? "Walk-in Customer"
             : customers.find((c) => c.id === customerFilter)?.name || customerFilter;
-      exportSalesToPdf(filteredData, {
+      exportSalesToPdf(rows, {
         title: `M. BILAL — ${title.toUpperCase()} REPORT`,
-        filePrefix: isPosChannel ? "MR-BILAL-POS-Orders" : "MR-BILAL-Online-Orders",
+        filePrefix: isPosChannel ? "MR-BILAL-POS-Orders" : isAllChannels ? "MR-BILAL-Sales-List" : "MR-BILAL-Online-Orders",
         search: searchTerm.trim(),
         customer: custLabel,
         status: statusFilter,
         paymentStatus: paymentFilter,
-        range: dateFilter,
+        range: dateRangeLabel,
       });
-      showNotice("success", `Exported ${filteredData.length} sale record(s) to PDF.`);
+      showNotice("success", `Exported ${rows.length} sale record(s) to PDF.`);
     } catch (err) {
-      showNotice("danger", err?.message || "Failed to generate PDF export.");
+      showNotice("danger", err?.response?.data?.message || err?.message || "Failed to generate PDF export.");
     }
   };
 
-  const handleExportExcel = () => {
-    if (filteredData.length === 0) {
-      showNotice("warning", "No matching sales records available to export to Excel.");
-      return;
-    }
+  const handleExportExcel = async () => {
     try {
-      exportSalesToExcel(filteredData, {
-        sheetName: isPosChannel ? "POS Orders" : "Online Orders",
-        filePrefix: isPosChannel ? "MR-BILAL-POS-Orders" : "MR-BILAL-Online-Orders",
+      const rows = await fetchAllSalesForExport();
+      if (rows.length === 0) {
+        showNotice("warning", "No matching sales records available to export to Excel.");
+        return;
+      }
+      exportSalesToExcel(rows, {
+        sheetName: isPosChannel ? "POS Orders" : isAllChannels ? "Sales List" : "Online Orders",
+        filePrefix: isPosChannel ? "MR-BILAL-POS-Orders" : isAllChannels ? "MR-BILAL-Sales-List" : "MR-BILAL-Online-Orders",
       });
-      showNotice("success", `Exported ${filteredData.length} sale record(s) to Excel (.xlsx).`);
+      showNotice("success", `Exported ${rows.length} sale record(s) to Excel (.xlsx).`);
     } catch (err) {
-      showNotice("danger", err?.message || "Failed to generate Excel export.");
+      showNotice("danger", err?.response?.data?.message || err?.message || "Failed to generate Excel export.");
     }
   };
 
@@ -780,6 +876,48 @@ export const SalesOrdersView = ({
                     Refreshing...
                   </span>
                 )}
+                <div className="d-flex align-items-center gap-1" style={{ flex: "0 0 auto" }}>
+                  <label htmlFor="sales-from-date" className="mb-0 text-muted fs-12 text-nowrap">
+                    From
+                  </label>
+                  <input
+                    id="sales-from-date"
+                    type="date"
+                    className="form-control form-control-sm"
+                    style={{ minWidth: 148, height: 34 }}
+                    aria-label="From Date"
+                    title="From Date"
+                    value={fromDate}
+                    max={toDate || undefined}
+                    onChange={(e) => setFromDate(e.target.value)}
+                  />
+                </div>
+                <div className="d-flex align-items-center gap-1" style={{ flex: "0 0 auto" }}>
+                  <label htmlFor="sales-to-date" className="mb-0 text-muted fs-12 text-nowrap">
+                    To
+                  </label>
+                  <input
+                    id="sales-to-date"
+                    type="date"
+                    className="form-control form-control-sm"
+                    style={{ minWidth: 148, height: 34 }}
+                    aria-label="To Date"
+                    title="To Date"
+                    value={toDate}
+                    min={fromDate || undefined}
+                    onChange={(e) => setToDate(e.target.value)}
+                  />
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-outline-secondary"
+                  style={{ height: 34, flex: "0 0 auto" }}
+                  onClick={resetDateFilters}
+                  disabled={!fromDate && !toDate}
+                  title="Reset Dates"
+                >
+                  Reset Dates
+                </button>
                 {canFilterByStore && stores.length > 0 && (
                   <select
                     className="form-select form-select-sm"
@@ -860,6 +998,9 @@ export const SalesOrdersView = ({
               </div>
             </div>
             <div className="card-body">
+              {dateRangeError && (
+                <div className="alert alert-warning py-2 fs-13 mb-3">{dateRangeError}</div>
+              )}
               <div className="custom-datatable-filter table-responsive">
                 {loading && (
                   <div className="text-center py-5">
@@ -893,7 +1034,7 @@ export const SalesOrdersView = ({
                   </div>
                 )}
                 {!loading && !error && filteredData.length > 0 && (
-                  <Table columns={columns} dataSource={filteredData} hideSearch />
+                  <Table key={tableResetKey} columns={columns} dataSource={filteredData} hideSearch />
                 )}
               </div>
             </div>

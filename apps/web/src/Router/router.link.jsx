@@ -290,6 +290,13 @@ import Faq from "../feature-module/content/faq";
 import Activities from "../feature-module/pages/activities";
 import Pricing from "../feature-module/pages/pricing";
 import Contacts from "../feature-module/Application/contacts";
+import VersionOverview from "../feature-module/version-control/VersionOverview";
+import ReleaseHistory from "../feature-module/version-control/ReleaseHistory";
+import WhatsNew from "../feature-module/version-control/WhatsNew";
+import ManageReleases from "../feature-module/version-control/ManageReleases";
+import BackupRestore from "../feature-module/version-control/BackupRestore";
+import SettingsReset from "../feature-module/version-control/SettingsReset";
+import FactoryReset from "../feature-module/version-control/FactoryReset";
 export const publicRoutes = [
   {
     id: 1,
@@ -1277,6 +1284,55 @@ export const publicRoutes = [
     path: routes.stockauditreport,
     name: "stockauditreport",
     element: <StockAuditReport />,
+    route: Route,
+  },
+  {
+    id: 950,
+    path: routes.versionOverview,
+    name: "version-overview",
+    element: <VersionOverview />,
+    route: Route,
+  },
+  {
+    id: 951,
+    path: routes.releaseHistory,
+    name: "release-history",
+    element: <ReleaseHistory />,
+    route: Route,
+  },
+  {
+    id: 952,
+    path: routes.whatsNew,
+    name: "whats-new",
+    element: <WhatsNew />,
+    route: Route,
+  },
+  {
+    id: 953,
+    path: routes.manageReleases,
+    name: "manage-releases",
+    element: <ManageReleases />,
+    route: Route,
+  },
+  {
+    id: 954,
+    path: routes.backupRestore,
+    name: "backup-restore",
+    element: <BackupRestore />,
+    route: Route,
+  },
+  {
+    id: 955,
+    path: routes.settingsReset,
+    name: "settings-reset",
+    element: <SettingsReset />,
+    route: Route,
+  },
+  {
+    id: 956,
+    path: routes.factoryReset,
+    name: "factory-reset",
+    element: <FactoryReset />,
     route: Route,
   },
   {

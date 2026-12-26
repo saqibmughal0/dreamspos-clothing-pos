@@ -130,6 +130,10 @@ export const CASHIER_ALLOWED_PATHS = new Set([
   "/expense-report",
   // Settings (Store-Wise Invoice Settings ONLY — NO other Settings modules)
   "/invoice-settings",
+  // Version Control (Read-Only)
+  "/version-control",
+  "/version-control/releases",
+  "/version-control/whats-new",
 ]);
 
 /**
@@ -210,6 +214,10 @@ export const ACCOUNTANT_ALLOWED_PATHS = new Set([
   "/payment-report",
   "/discount-report",
   "/stock-audit-report",
+  // Version Control (Read-Only)
+  "/version-control",
+  "/version-control/releases",
+  "/version-control/whats-new",
 ]);
 
 /**
@@ -247,6 +255,10 @@ export const INVENTORY_ALLOWED_PATHS = new Set([
   "/stock-history",
   "/sold-stock",
   "/stock-audit-report",
+  // Version Control (Read-Only)
+  "/version-control",
+  "/version-control/releases",
+  "/version-control/whats-new",
 ]);
 
 export const SUPERVISOR_ALLOWED_PATHS = new Set([
@@ -278,6 +290,10 @@ export const SUPERVISOR_ALLOWED_PATHS = new Set([
   "/stock-audit-report",
   // Own Profile
   "/profile",
+  // Version Control (Read-Only)
+  "/version-control",
+  "/version-control/releases",
+  "/version-control/whats-new",
 ]);
 
 export const SUPER_ADMIN_ONLY_PATHS = [
@@ -285,6 +301,10 @@ export const SUPER_ADMIN_ONLY_PATHS = [
   "/roles-permissions",
   "/permissions",
   "/delete-account",
+  "/version-control/manage",
+  "/version-control/backups",
+  "/version-control/settings-reset",
+  "/version-control/factory-reset",
 ];
 
 function normalizePathname(rawLink) {
@@ -389,11 +409,18 @@ export function filterSidebarDataForRole(sidebarData, role) {
     return sections;
   }
 
-  return list.filter((mainLabel) => {
-    const lbl = String(mainLabel?.label || "").trim().toLowerCase();
-    if (lbl === "user management" && cleanRole !== "SUPER_ADMIN") {
-      return false;
+  if (cleanRole !== "SUPER_ADMIN") {
+    const sections = [];
+    for (const mainLabel of list) {
+      const lbl = String(mainLabel?.label || "").trim().toLowerCase();
+      if (lbl === "user management") continue;
+      const filteredItems = filterMenuItemsForRole(mainLabel?.submenuItems, cleanRole);
+      if (filteredItems.length > 0) {
+        sections.push({ ...mainLabel, submenuItems: filteredItems });
+      }
     }
-    return true;
-  });
+    return sections;
+  }
+
+  return list;
 }

@@ -58,20 +58,39 @@ export const SalesChannel = {
 } as const;
 export type SalesChannel = typeof SalesChannel[keyof typeof SalesChannel];
 
+export interface QuotationCheckoutOrder {
+  id: string;
+  quotationNumber: string;
+  storeId?: string | null;
+  customerId?: string | null;
+  customer?: { id?: string | null; name?: string; phone?: string; address?: string } | null;
+  customerName?: string;
+  customerPhone?: string;
+  customerAddress?: string;
+  subtotal: number;
+  discountAmount: number;
+  taxAmount: number;
+  totalAmount: number;
+  items?: any[];
+}
+
 interface CheckoutModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSuccess: (saleData: any) => void;
+  quotationOrder?: QuotationCheckoutOrder | null;
 }
 
 export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   isOpen,
   onClose,
   onSuccess,
+  quotationOrder = null,
 }) => {
+  const isQuotationMode = Boolean(quotationOrder);
   const {
     cart,
-    customer,
+    customer: posCustomer,
     orderDiscount,
     orderTax,
     appliedCoupon,
@@ -86,12 +105,31 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     clearCart,
     setLastCompletedSale,
   } = usePosStore();
-  const grandTotal = getGrandTotal();
-  const totalTax = getTotalTax();
-  const effectiveOrderDiscount = getEffectiveOrderDiscount();
-  const activeCustomerDiscountType = getCustomerDiscountType();
-  const activeCustomerDiscountPct = getCustomerDiscountPercent();
-  const activeDiscountSource = getActiveDiscountSource();
+
+  const customer = isQuotationMode
+    ? {
+        id: quotationOrder?.customerId || quotationOrder?.customer?.id || null,
+        name:
+          quotationOrder?.customer?.name ||
+          quotationOrder?.customerName ||
+          "Walk-in Customer",
+        phone: quotationOrder?.customer?.phone || quotationOrder?.customerPhone || "",
+        address: quotationOrder?.customer?.address || quotationOrder?.customerAddress || "",
+      }
+    : posCustomer;
+
+  const grandTotal = isQuotationMode
+    ? roundMoney(Number(quotationOrder?.totalAmount || 0))
+    : getGrandTotal();
+  const totalTax = isQuotationMode
+    ? roundMoney(Number(quotationOrder?.taxAmount || 0))
+    : getTotalTax();
+  const effectiveOrderDiscount = isQuotationMode
+    ? roundMoney(Number(quotationOrder?.discountAmount || 0))
+    : getEffectiveOrderDiscount();
+  const activeCustomerDiscountType = isQuotationMode ? null : getCustomerDiscountType();
+  const activeCustomerDiscountPct = isQuotationMode ? 0 : getCustomerDiscountPercent();
+  const activeDiscountSource = isQuotationMode ? "MANUAL" : getActiveDiscountSource();
 
   const rawCustomerId = typeof customer?.id === "string" ? customer.id.trim() : "";
   const safeCustomerId =
@@ -265,9 +303,63 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     setSubmitting(true);
 
     try {
+      if (isQuotationMode && quotationOrder) {
+        const quotationPayload = {
+          payments,
+          useAdvanceAmount: clampedAdvance,
+          dueDate: newInvoiceDue > 0 && dueDate ? dueDate : null,
+          isCreditSale: newInvoiceDue > 0,
+          allowCreditOverride: exceedsCreditLimit ? allowCreditOverride : false,
+          overrideReason:
+            exceedsCreditLimit && allowCreditOverride
+              ? overrideReason.trim() || undefined
+              : undefined,
+        };
+
+        const res = await apiClient.post(
+          `/sales/quotations/${quotationOrder.id}/convert-to-sale`,
+          quotationPayload
+        );
+        if (res.data?.success) {
+          const payloadData = res.data.data || {};
+          const invoiceData = payloadData.invoiceData || payloadData.sale || {};
+          const saleResult = {
+            ...invoiceData,
+            saleId: invoiceData.saleId || invoiceData.id,
+            invoiceNumber: invoiceData.invoiceNumber,
+            quotationId: quotationOrder.id,
+            quotationNumber: quotationOrder.quotationNumber,
+            subtotal: invoiceData.subtotal ?? Number(quotationOrder.subtotal || 0),
+            taxAmount: invoiceData.taxAmount ?? Number(quotationOrder.taxAmount || 0),
+            discountAmount: invoiceData.discountAmount ?? Number(quotationOrder.discountAmount || 0),
+            shippingFee: invoiceData.shippingFee ?? 0,
+            totalAmount: invoiceData.totalAmount ?? grandTotal,
+            paidAmount: invoiceData.paidAmount ?? roundMoney(appliedPayment + clampedAdvance),
+            dueAmount: invoiceData.dueAmount ?? newInvoiceDue,
+            items:
+              Array.isArray(invoiceData.items) && invoiceData.items.length > 0
+                ? invoiceData.items
+                : quotationOrder.items || [],
+            payments:
+              Array.isArray(invoiceData.payments) && invoiceData.payments.length > 0
+                ? invoiceData.payments
+                : payments,
+            changeDue: invoiceData.changeDue ?? changeDue,
+            customerName: invoiceData.customerName || customer?.name || "Walk-in Customer",
+            customerPhone: invoiceData.customerPhone || customer?.phone || "",
+            customerAddress: invoiceData.customerAddress || customer?.address || "",
+          };
+
+          window.dispatchEvent(new CustomEvent("pos:financial-updated"));
+          onSuccess(saleResult);
+        }
+        return;
+      }
+
       const payload = {
         storeId: "00000000-0000-0000-0000-000000000001",
         customerId: safeCustomerId,
+        pricingCategory: (customer as any)?.pricingCategory || (customer as any)?.customerType || "WALK_IN",
         channel: SalesChannel.POS,
         items: cart.map((i) => ({
           productId: i.productId,
@@ -320,7 +412,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
               : cart,
           payments,
           changeDue: res.data.data?.changeDue ?? changeDue,
-          customerName: res.data.data?.customerName || customer?.name || "Walk-in Customer",
+          customerName: res.data.data?.customerName || customer?.name || "Retail / Walk-in",
           customerPhone: res.data.data?.customerPhone || customer?.phone || "",
           customerAddress: res.data.data?.customerAddress || "",
         };
@@ -347,9 +439,10 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
         <div className="modal-content d-flex flex-column" style={{ maxHeight: "90dvh" }}>
           <div className="modal-header border-bottom py-3 flex-shrink-0">
             <h5 className="modal-title fs-16 fw-bold">
-              <i className="feather-credit-card me-2 text-primary"></i> POS Checkout & Credit Payment
+              <i className="feather-credit-card me-2 text-primary"></i>{" "}
+              {isQuotationMode ? "Place Order & Payment" : "POS Checkout & Credit Payment"}
             </h5>
-            <button type="button" className="btn-close" onClick={onClose} aria-label="Close"></button>
+            <button type="button" className="btn-close" onClick={onClose} aria-label="Close" disabled={submitting}></button>
           </div>
 
           <div className="modal-body p-4 overflow-y-auto">
@@ -359,7 +452,12 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
             <div className="d-flex justify-content-between align-items-center p-3 mb-3 bg-light rounded border">
               <div>
                 <span className="text-muted fs-12">Customer:</span>
-                <h6 className="fw-bold mb-0 text-dark">{customer?.name || "Walk-in Customer"}</h6>
+                <h6 className="fw-bold mb-0 text-dark">{customer?.name || "Retail / Walk-in"}</h6>
+                {isQuotationMode && quotationOrder?.quotationNumber && (
+                  <div className="small text-primary fw-semibold mt-1">
+                    Quotation Ref: {quotationOrder.quotationNumber}
+                  </div>
+                )}
                 {effectiveOrderDiscount > 0 && (
                   <div className="small text-danger mt-1">
                     {activeDiscountSource === "COUPON" && appliedCoupon
@@ -378,7 +476,9 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 )}
               </div>
               <div className="text-end">
-                <span className="text-muted fs-12">New Invoice Payable:</span>
+                <span className="text-muted fs-12">
+                  {isQuotationMode ? "Order Payable Amount:" : "New Invoice Payable:"}
+                </span>
                 <h3 className="fw-bold text-primary mb-0">{fmt(grandTotal)}</h3>
               </div>
             </div>
@@ -423,7 +523,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 { key: "JAZZCASH", label: "JazzCash", icon: "feather-smartphone" },
                 { key: "EASYPAISA", label: "Easypaisa", icon: "feather-smartphone" },
                 { key: "CHEQUE", label: "Cheque", icon: "feather-file-text" },
-                { key: "SPLIT", label: "Split", icon: "feather-shuffle" },
+                { key: "SPLIT", label: isQuotationMode ? "Split Payment" : "Split", icon: "feather-shuffle" },
                 ...(isRegisteredCustomer ? [{ key: "CREDIT", label: "Full Credit", icon: "feather-clock" }] : []),
               ].map((m) => (
                 <div className="col-3" key={m.key}>
@@ -672,9 +772,13 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
             >
               {submitting
                 ? "Processing..."
-                : newInvoiceDue > 0
-                  ? `Complete Credit Sale (Due: ${fmt(newInvoiceDue)})`
-                  : `Complete Sale (${fmt(grandTotal)})`}
+                : isQuotationMode
+                  ? newInvoiceDue > 0
+                    ? `Confirm Order (Due: ${fmt(newInvoiceDue)})`
+                    : `Confirm Order (${fmt(grandTotal)})`
+                  : newInvoiceDue > 0
+                    ? `Complete Credit Sale (Due: ${fmt(newInvoiceDue)})`
+                    : `Complete Sale (${fmt(grandTotal)})`}
             </button>
           </div>
         </div>

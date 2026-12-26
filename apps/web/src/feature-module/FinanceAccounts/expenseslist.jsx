@@ -17,14 +17,45 @@ const STATUS_OPTIONS = [
   { key: "ALL", label: "All Statuses" },
   { key: "Recorded", label: "Recorded" },
   { key: "Posted", label: "Posted" },
+  { key: "Cancelled", label: "Cancelled" },
 ];
 
 const PAYMENT_METHODS = [
   { value: "CASH", label: "Cash" },
   { value: "BANK_TRANSFER", label: "Bank Transfer" },
-  { value: "CHEQUE", label: "Cheque" },
   { value: "CARD", label: "Card" },
+  { value: "JAZZCASH", label: "JazzCash" },
+  { value: "EASYPAISA", label: "Easypaisa" },
+  { value: "CHEQUE", label: "Cheque" },
+  { value: "SPLIT", label: "Split Payment" },
+  { value: "UNPAID", label: "Unpaid" },
 ];
+
+function isCashDrawerEligibleMethod(method) {
+  const m = String(method || "").toUpperCase();
+  return m === "CASH" || m === "SPLIT";
+}
+
+function formatPaymentMethodLabel(method) {
+  const found = PAYMENT_METHODS.find((p) => p.value === String(method || "").toUpperCase());
+  return found ? found.label : method || "Cash";
+}
+
+function formatPaymentSourceSummary(e) {
+  if (e.paymentSource === "POS_CASH_REGISTER") {
+    const branch = e.storeName ? `${e.storeName} — ` : "";
+    const reg = e.registerReference || e.registerName || "POS Register";
+    const splitNote =
+      String(e.paymentMethod || "").toUpperCase() === "SPLIT" && Number(e.cashRegisterAmount || 0) > 0
+        ? ` (Drawer: ${formatPkr(e.cashRegisterAmount)})`
+        : "";
+    return `POS Register: ${branch}${reg}${splitNote}`;
+  }
+  if (e.paymentSource === "CASH_ACCOUNT") {
+    return e.accountName ? `Cash Account: ${e.accountName}` : "Another Cash Account (Non-POS)";
+  }
+  return formatPaymentMethodLabel(e.paymentMethod);
+}
 
 function formatPkr(val) {
   return `Rs ${Number(val || 0).toLocaleString("en-PK", {
@@ -53,8 +84,22 @@ function mapExpenseRow(e, idx) {
     totalAmountNum,
     amount: formatPkr(totalAmountNum),
     paymentMethod: e.paymentMethod || "CASH",
+    paymentSource: e.paymentSource || null,
+    storeId: e.storeId || null,
+    storeName: e.storeName || "",
+    registerId: e.registerId || null,
+    registerName: e.registerName || "",
+    registerReference: e.registerReference || "",
+    registerSessionId: e.registerSessionId || null,
+    registerSessionStatus: e.registerSessionStatus || null,
+    accountId: e.accountId || null,
+    accountName: e.accountName || "",
+    cashRegisterAmount: Number(e.cashRegisterAmount ?? 0),
+    paymentSourceSummary: formatPaymentSourceSummary(e),
     referenceNumber: e.referenceNumber || "",
     isPosted: Boolean(e.isPosted),
+    isCancelled: Boolean(e.isCancelled) || e.status === "Cancelled",
+    isClosedShiftLocked: e.registerSessionStatus === "CLOSED",
     status: e.status || (e.isPosted ? "Posted" : "Recorded"),
   };
 }
@@ -65,6 +110,10 @@ const EMPTY_FORM = {
   amount: "",
   taxAmount: "0",
   paymentMethod: "CASH",
+  paymentSource: "CASH_ACCOUNT",
+  registerSessionId: "",
+  accountId: "",
+  cashRegisterAmount: "",
   referenceNumber: "",
   notes: "",
 };
@@ -72,14 +121,23 @@ const EMPTY_FORM = {
 const ExpensesList = () => {
   const [dataSource, setDataSource] = useState([]);
   const [categories, setCategories] = useState([]);
+  const [paymentSources, setPaymentSources] = useState({
+    activeRegisterSessions: [],
+    userActiveSessionId: null,
+    cashAccounts: [],
+  });
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [notice, setNotice] = useState(null);
 
   const [searchQuery, setSearchQuery] = useState("");
+  const [fromDate, setFromDate] = useState("");
+  const [toDate, setToDate] = useState("");
+  const [dateRangeError, setDateRangeError] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("ALL");
   const [statusFilter, setStatusFilter] = useState("ALL");
+  const [tableResetKey, setTableResetKey] = useState(0);
 
   // Add modal state
   const [addForm, setAddForm] = useState(EMPTY_FORM);
@@ -94,6 +152,10 @@ const ExpensesList = () => {
   const [editForm, setEditForm] = useState(EMPTY_FORM);
   const [editError, setEditError] = useState(null);
   const [editing, setEditing] = useState(false);
+
+  // Cancel modal state
+  const [cancelTarget, setCancelTarget] = useState(null);
+  const [cancelling, setCancelling] = useState(false);
 
   // Delete modal state
   const [deleteTarget, setDeleteTarget] = useState(null);
@@ -111,13 +173,40 @@ const ExpensesList = () => {
     }
   }, []);
 
+  const loadPaymentSources = useCallback(async () => {
+    try {
+      const res = await apiClient.get("/finance/expense-payment-sources");
+      const data = res.data?.data || {};
+      setPaymentSources({
+        activeRegisterSessions: Array.isArray(data.activeRegisterSessions)
+          ? data.activeRegisterSessions
+          : [],
+        userActiveSessionId: data.userActiveSessionId || null,
+        cashAccounts: Array.isArray(data.cashAccounts) ? data.cashAccounts : [],
+      });
+    } catch {
+      setPaymentSources({
+        activeRegisterSessions: [],
+        userActiveSessionId: null,
+        cashAccounts: [],
+      });
+    }
+  }, []);
+
   const fetchExpenses = useCallback(
     async ({
       isRefresh = false,
       search = searchQuery,
       categoryId = categoryFilter,
       status = statusFilter,
+      from = fromDate,
+      to = toDate,
     } = {}) => {
+      if (from && to && from > to) {
+        setDateRangeError("From Date cannot be later than To Date.");
+        return;
+      }
+      setDateRangeError("");
       if (isFetchingRef.current) return;
       isFetchingRef.current = true;
       if (isRefresh) setRefreshing(true);
@@ -125,10 +214,12 @@ const ExpensesList = () => {
       setNotice(null);
 
       try {
-        const params = { limit: 200 };
+        const params = { limit: 1000 };
         if (categoryId && categoryId !== "ALL") params.categoryId = categoryId;
         if (status && status !== "ALL") params.status = status;
         if (search && search.trim()) params.search = search.trim();
+        if (from) params.fromDate = from;
+        if (to) params.toDate = to;
 
         const res = await apiClient.get("/finance/expenses", { params });
         const items = res.data?.data?.items || [];
@@ -145,39 +236,56 @@ const ExpensesList = () => {
         isFetchingRef.current = false;
       }
     },
-    [searchQuery, categoryFilter, statusFilter]
+    [searchQuery, categoryFilter, statusFilter, fromDate, toDate]
   );
 
   useEffect(() => {
     loadCategories();
-  }, [loadCategories]);
+    loadPaymentSources();
+  }, [loadCategories, loadPaymentSources]);
 
   useEffect(() => {
+    if (fromDate && toDate && fromDate > toDate) {
+      setDateRangeError("From Date cannot be later than To Date.");
+      return;
+    }
+    setDateRangeError("");
+    setTableResetKey((k) => k + 1);
     const timer = setTimeout(() => {
       fetchExpenses({
         search: searchQuery,
         categoryId: categoryFilter,
         status: statusFilter,
+        from: fromDate,
+        to: toDate,
       });
     }, 200);
     return () => clearTimeout(timer);
-  }, [searchQuery, categoryFilter, statusFilter, fetchExpenses]);
+  }, [searchQuery, categoryFilter, statusFilter, fromDate, toDate, fetchExpenses]);
 
   const handleRefresh = useCallback(() => {
     loadCategories();
+    loadPaymentSources();
     fetchExpenses({
       isRefresh: true,
       search: searchQuery,
       categoryId: categoryFilter,
       status: statusFilter,
+      from: fromDate,
+      to: toDate,
     });
-  }, [loadCategories, fetchExpenses, searchQuery, categoryFilter, statusFilter]);
+  }, [loadCategories, loadPaymentSources, fetchExpenses, searchQuery, categoryFilter, statusFilter, fromDate, toDate]);
 
   const fetchAllMatchingForExport = async () => {
-    const params = { limit: 500 };
+    if (fromDate && toDate && fromDate > toDate) {
+      throw new Error("From Date cannot be later than To Date.");
+    }
+    const params = { limit: 2000 };
     if (categoryFilter && categoryFilter !== "ALL") params.categoryId = categoryFilter;
     if (statusFilter && statusFilter !== "ALL") params.status = statusFilter;
     if (searchQuery && searchQuery.trim()) params.search = searchQuery.trim();
+    if (fromDate) params.fromDate = fromDate;
+    if (toDate) params.toDate = toDate;
     const res = await apiClient.get("/finance/expenses", { params });
     return (res.data?.data?.items || []).map(mapExpenseRow);
   };
@@ -200,6 +308,8 @@ const ExpensesList = () => {
         categoryName: catName,
         status: statusFilter,
         search: searchQuery,
+        fromDate,
+        toDate,
       });
     } catch (err) {
       setNotice({
@@ -209,7 +319,7 @@ const ExpensesList = () => {
     } finally {
       setExporting(false);
     }
-  }, [exporting, categoryFilter, statusFilter, searchQuery, categories]);
+  }, [exporting, categoryFilter, statusFilter, searchQuery, fromDate, toDate, categories]);
 
   const handleExcelExport = useCallback(async () => {
     if (exporting) return;
@@ -221,7 +331,7 @@ const ExpensesList = () => {
         setNotice({ type: "warning", text: "No expense records match the current filters to export." });
         return;
       }
-      exportExpensesToExcel(rows);
+      exportExpensesToExcel(rows, { fromDate, toDate });
     } catch (err) {
       setNotice({
         type: "danger",
@@ -230,7 +340,7 @@ const ExpensesList = () => {
     } finally {
       setExporting(false);
     }
-  }, [exporting, categoryFilter, statusFilter, searchQuery]);
+  }, [exporting, categoryFilter, statusFilter, searchQuery, fromDate, toDate]);
 
   const handleAddSubmit = async (e) => {
     e.preventDefault();
@@ -252,19 +362,52 @@ const ExpensesList = () => {
       return;
     }
 
+    const method = addForm.paymentMethod || "CASH";
+    const eligibleForDrawer = isCashDrawerEligibleMethod(method);
+    const wantsPosDrawer = eligibleForDrawer && addForm.paymentSource === "POS_CASH_REGISTER";
+    const totalAmt = Math.round((amt + tax) * 100) / 100;
+
+    if (wantsPosDrawer && !addForm.registerSessionId) {
+      setAddError("Please select an active POS cash register shift or choose another cash account.");
+      return;
+    }
+
+    let splitCashDrawerAmt;
+    if (wantsPosDrawer && method === "SPLIT") {
+      const parsedSplit = Number(addForm.cashRegisterAmount);
+      if (!Number.isFinite(parsedSplit) || parsedSplit <= 0) {
+        setAddError("Enter the positive cash amount paid from the POS cash drawer for this split expense.");
+        return;
+      }
+      if (parsedSplit > totalAmt) {
+        setAddError("Cash paid from the POS drawer cannot exceed the total expense amount.");
+        return;
+      }
+      splitCashDrawerAmt = parsedSplit;
+    }
+
     setAdding(true);
     try {
       await apiClient.post("/finance/expenses", {
         categoryId: addForm.categoryId,
         amount: amt,
         taxAmount: tax,
-        paymentMethod: addForm.paymentMethod || "CASH",
+        paymentMethod: method,
+        paymentSource: eligibleForDrawer ? addForm.paymentSource : "OTHER",
+        registerSessionId: wantsPosDrawer ? addForm.registerSessionId : null,
+        accountId: !wantsPosDrawer && addForm.accountId ? addForm.accountId : null,
+        cashRegisterAmount: wantsPosDrawer
+          ? method === "SPLIT"
+            ? splitCashDrawerAmt
+            : totalAmt
+          : 0,
         referenceNumber: addForm.referenceNumber.trim() || undefined,
         date: addForm.date ? new Date(addForm.date).toISOString() : undefined,
         notes: addForm.notes.trim() || undefined,
       });
       setAddForm(EMPTY_FORM);
       document.querySelector("#add-units .btn-close, #add-units .close")?.click();
+      window.dispatchEvent(new CustomEvent("pos:financial-updated"));
       await fetchExpenses({ isRefresh: true });
       setNotice({ type: "success", text: "Expense recorded successfully." });
     } catch (err) {
@@ -291,6 +434,7 @@ const ExpensesList = () => {
 
   const openEditModal = async (record) => {
     setEditError(null);
+    loadPaymentSources();
     let target = record;
     try {
       const res = await apiClient.get(`/finance/expenses/${record.id}`);
@@ -307,6 +451,10 @@ const ExpensesList = () => {
       amount: String(target.amountNum ?? ""),
       taxAmount: String(target.taxAmountNum ?? 0),
       paymentMethod: target.paymentMethod || "CASH",
+      paymentSource: target.paymentSource || "CASH_ACCOUNT",
+      registerSessionId: target.registerSessionId || "",
+      accountId: target.accountId || "",
+      cashRegisterAmount: target.cashRegisterAmount > 0 ? String(target.cashRegisterAmount) : "",
       referenceNumber: target.referenceNumber || "",
       notes: target.notes || "",
     });
@@ -319,6 +467,14 @@ const ExpensesList = () => {
 
     if (editTarget.isPosted) {
       setEditError("Cannot edit an expense that has already been posted to a journal entry.");
+      return;
+    }
+    if (editTarget.isClosedShiftLocked) {
+      setEditError("Cannot edit an expense linked to a closed cash register shift.");
+      return;
+    }
+    if (editTarget.isCancelled) {
+      setEditError("Cannot edit a cancelled expense.");
       return;
     }
     const amt = Number(editForm.amount);
@@ -336,25 +492,79 @@ const ExpensesList = () => {
       return;
     }
 
+    const method = editForm.paymentMethod || "CASH";
+    const eligibleForDrawer = isCashDrawerEligibleMethod(method);
+    const wantsPosDrawer = eligibleForDrawer && editForm.paymentSource === "POS_CASH_REGISTER";
+    const totalAmt = Math.round((amt + tax) * 100) / 100;
+
+    if (wantsPosDrawer && !editForm.registerSessionId) {
+      setEditError("Please select an active POS cash register shift or choose another cash account.");
+      return;
+    }
+
+    let splitCashDrawerAmt;
+    if (wantsPosDrawer && method === "SPLIT") {
+      const parsedSplit = Number(editForm.cashRegisterAmount);
+      if (!Number.isFinite(parsedSplit) || parsedSplit <= 0) {
+        setEditError("Enter the positive cash amount paid from the POS cash drawer for this split expense.");
+        return;
+      }
+      if (parsedSplit > totalAmt) {
+        setEditError("Cash paid from the POS drawer cannot exceed the total expense amount.");
+        return;
+      }
+      splitCashDrawerAmt = parsedSplit;
+    }
+
     setEditing(true);
     try {
       await apiClient.put(`/finance/expenses/${editTarget.id}`, {
         categoryId: editForm.categoryId,
         amount: amt,
         taxAmount: tax,
-        paymentMethod: editForm.paymentMethod || "CASH",
+        paymentMethod: method,
+        paymentSource: eligibleForDrawer ? editForm.paymentSource : "OTHER",
+        registerSessionId: wantsPosDrawer ? editForm.registerSessionId : null,
+        accountId: !wantsPosDrawer && editForm.accountId ? editForm.accountId : null,
+        cashRegisterAmount: wantsPosDrawer
+          ? method === "SPLIT"
+            ? splitCashDrawerAmt
+            : totalAmt
+          : 0,
         referenceNumber: editForm.referenceNumber.trim() || null,
         date: editForm.date ? new Date(editForm.date).toISOString() : undefined,
         notes: editForm.notes.trim() || null,
       });
       const ref = editTarget.reference;
       setEditTarget(null);
+      window.dispatchEvent(new CustomEvent("pos:financial-updated"));
       await fetchExpenses({ isRefresh: true });
       setNotice({ type: "success", text: `Expense ${ref} updated successfully.` });
     } catch (err) {
       setEditError(err?.response?.data?.message || err?.message || "Failed to update expense");
     } finally {
       setEditing(false);
+    }
+  };
+
+  const confirmCancel = async () => {
+    if (!cancelTarget || cancelling) return;
+    setCancelling(true);
+    try {
+      await apiClient.post(`/finance/expenses/${cancelTarget.id}/cancel`);
+      const ref = cancelTarget.reference;
+      setCancelTarget(null);
+      window.dispatchEvent(new CustomEvent("pos:financial-updated"));
+      await fetchExpenses({ isRefresh: true });
+      setNotice({ type: "success", text: `Expense ${ref} cancelled and drawer impact reversed.` });
+    } catch (err) {
+      setNotice({
+        type: "danger",
+        text: err?.response?.data?.message || err?.message || "Failed to cancel expense",
+      });
+      setCancelTarget(null);
+    } finally {
+      setCancelling(false);
     }
   };
 
@@ -365,6 +575,7 @@ const ExpensesList = () => {
       await apiClient.delete(`/finance/expenses/${deleteTarget.id}`);
       const ref = deleteTarget.reference;
       setDeleteTarget(null);
+      window.dispatchEvent(new CustomEvent("pos:financial-updated"));
       await fetchExpenses({ isRefresh: true });
       setNotice({ type: "success", text: `Expense ${ref} deleted successfully.` });
     } catch (err) {
@@ -410,7 +621,11 @@ const ExpensesList = () => {
       render: (text) => (
         <span
           className={`badge badge-xs ${
-            text === "Posted" ? "bg-primary" : "bg-success"
+            text === "Cancelled"
+              ? "bg-danger"
+              : text === "Posted"
+              ? "bg-primary"
+              : "bg-success"
           }`}
         >
           {text}
@@ -435,7 +650,7 @@ const ExpensesList = () => {
             >
               <i className="ti ti-eye" />
             </Link>
-            {canEditOperationalRecords() && (
+            {canEditOperationalRecords() && !record.isCancelled && !record.isClosedShiftLocked && (
               <Link
                 className="me-2 p-2 mb-0"
                 to="#"
@@ -448,7 +663,20 @@ const ExpensesList = () => {
                 <i className="ti ti-edit" />
               </Link>
             )}
-            {canDeleteOperationalRecords() && (
+            {canEditOperationalRecords() && !record.isCancelled && !record.isPosted && !record.isClosedShiftLocked && (
+              <Link
+                className="me-2 p-2 mb-0 text-warning"
+                to="#"
+                title="Cancel Expense"
+                onClick={(e) => {
+                  e.preventDefault();
+                  setCancelTarget(record);
+                }}
+              >
+                <i className="ti ti-ban" />
+              </Link>
+            )}
+            {canDeleteOperationalRecords() && !record.isClosedShiftLocked && (
               <Link
                 className="p-2 mb-0 text-danger"
                 to="#"
@@ -500,7 +728,13 @@ const ExpensesList = () => {
                 data-bs-target="#add-units"
                 className="btn btn-primary"
                 onClick={() => {
-                  setAddForm(EMPTY_FORM);
+                  loadPaymentSources();
+                  const defaultSessionId = paymentSources.userActiveSessionId || "";
+                  setAddForm({
+                    ...EMPTY_FORM,
+                    paymentSource: defaultSessionId ? "POS_CASH_REGISTER" : "CASH_ACCOUNT",
+                    registerSessionId: defaultSessionId,
+                  });
                   setAddError(null);
                 }}
               >
@@ -545,8 +779,55 @@ const ExpensesList = () => {
                   />
                 </div>
               </div>
-              <div className="d-flex table-dropdown my-xl-auto right-content align-items-center flex-wrap row-gap-3">
-                <div className="dropdown me-2">
+              <div className="d-flex table-dropdown my-xl-auto right-content align-items-center flex-wrap gap-2">
+                <div className="d-flex align-items-center gap-1" style={{ flex: "0 0 auto" }}>
+                  <label htmlFor="exp-from-date" className="mb-0 text-muted fs-12 text-nowrap">
+                    From
+                  </label>
+                  <input
+                    id="exp-from-date"
+                    type="date"
+                    className="form-control form-control-sm"
+                    style={{ minWidth: 148, height: 36 }}
+                    aria-label="From Date"
+                    title="From Date"
+                    value={fromDate}
+                    max={toDate || undefined}
+                    onChange={(e) => setFromDate(e.target.value)}
+                  />
+                </div>
+                <div className="d-flex align-items-center gap-1" style={{ flex: "0 0 auto" }}>
+                  <label htmlFor="exp-to-date" className="mb-0 text-muted fs-12 text-nowrap">
+                    To
+                  </label>
+                  <input
+                    id="exp-to-date"
+                    type="date"
+                    className="form-control form-control-sm"
+                    style={{ minWidth: 148, height: 36 }}
+                    aria-label="To Date"
+                    title="To Date"
+                    value={toDate}
+                    min={fromDate || undefined}
+                    onChange={(e) => setToDate(e.target.value)}
+                  />
+                </div>
+                {(fromDate || toDate) && (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-outline-secondary"
+                    style={{ height: 36, flex: "0 0 auto" }}
+                    onClick={() => {
+                      setFromDate("");
+                      setToDate("");
+                      setDateRangeError("");
+                    }}
+                    title="Reset Dates"
+                  >
+                    Reset Dates
+                  </button>
+                )}
+                <div className="dropdown">
                   <Link
                     to="#"
                     className="dropdown-toggle btn btn-white btn-md d-inline-flex align-items-center"
@@ -612,13 +893,20 @@ const ExpensesList = () => {
               </div>
             </div>
             <div className="card-body pb-0">
+              {dateRangeError && (
+                <div className="alert alert-warning py-2 fs-13 mb-3">{dateRangeError}</div>
+              )}
               <div className="table-responsive">
                 {loading ? (
                   <div className="text-center py-5">
                     <div className="spinner-border text-primary" />
                   </div>
+                ) : dataSource.length === 0 ? (
+                  <div className="text-center py-5 text-muted">
+                    No expenses found for the selected filters.
+                  </div>
                 ) : (
-                  <Table columns={columns} dataSource={dataSource} hideSearch />
+                  <Table key={tableResetKey} columns={columns} dataSource={dataSource} hideSearch />
                 )}
               </div>
             </div>
@@ -714,7 +1002,23 @@ const ExpensesList = () => {
                     <select
                       className="form-select"
                       value={addForm.paymentMethod}
-                      onChange={(e) => setAddForm({ ...addForm, paymentMethod: e.target.value })}
+                      onChange={(e) => {
+                        const nextMethod = e.target.value;
+                        const eligible = isCashDrawerEligibleMethod(nextMethod);
+                        setAddForm({
+                          ...addForm,
+                          paymentMethod: nextMethod,
+                          paymentSource: eligible
+                            ? addForm.paymentSource === "POS_CASH_REGISTER" || paymentSources.userActiveSessionId
+                              ? "POS_CASH_REGISTER"
+                              : "CASH_ACCOUNT"
+                            : "OTHER",
+                          registerSessionId:
+                            eligible && !addForm.registerSessionId
+                              ? paymentSources.userActiveSessionId || ""
+                              : addForm.registerSessionId,
+                        });
+                      }}
                     >
                       {PAYMENT_METHODS.map((pm) => (
                         <option key={pm.value} value={pm.value}>
@@ -723,6 +1027,101 @@ const ExpensesList = () => {
                       ))}
                     </select>
                   </div>
+                  {isCashDrawerEligibleMethod(addForm.paymentMethod) && (
+                    <>
+                      <div className="col-md-6">
+                        <label className="form-label">
+                          Payment Source <span className="text-danger">*</span>
+                        </label>
+                        <select
+                          className="form-select"
+                          value={addForm.paymentSource}
+                          onChange={(e) =>
+                            setAddForm({
+                              ...addForm,
+                              paymentSource: e.target.value,
+                              registerSessionId:
+                                e.target.value === "POS_CASH_REGISTER"
+                                  ? addForm.registerSessionId ||
+                                    paymentSources.userActiveSessionId ||
+                                    paymentSources.activeRegisterSessions[0]?.sessionId ||
+                                    ""
+                                  : "",
+                            })
+                          }
+                        >
+                          <option value="POS_CASH_REGISTER">POS Cash Register (Active Shift)</option>
+                          <option value="CASH_ACCOUNT">Another Cash Account (Non-POS Drawer)</option>
+                        </select>
+                      </div>
+                      {addForm.paymentSource === "POS_CASH_REGISTER" ? (
+                        <div className="col-md-6">
+                          <label className="form-label">
+                            Active Cash Register Shift <span className="text-danger">*</span>
+                          </label>
+                          <select
+                            className="form-select"
+                            value={addForm.registerSessionId}
+                            onChange={(e) =>
+                              setAddForm({ ...addForm, registerSessionId: e.target.value })
+                            }
+                            required
+                          >
+                            <option value="">Select Active Cash Register</option>
+                            {paymentSources.activeRegisterSessions.map((s) => (
+                              <option key={s.sessionId} value={s.sessionId}>
+                                {s.label}
+                              </option>
+                            ))}
+                          </select>
+                          {paymentSources.activeRegisterSessions.length === 0 && (
+                            <div className="form-text text-warning">
+                              No active open cash register shift found. Open a shift or select &quot;Another Cash Account&quot;.
+                            </div>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="col-md-6">
+                          <label className="form-label">Cash Account (Optional)</label>
+                          <select
+                            className="form-select"
+                            value={addForm.accountId}
+                            onChange={(e) => setAddForm({ ...addForm, accountId: e.target.value })}
+                          >
+                            <option value="">Default Cash Account (Non-POS Drawer)</option>
+                            {paymentSources.cashAccounts.map((acc) => (
+                              <option key={acc.id} value={acc.id}>
+                                {acc.accountNumber} — {acc.name}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
+                      {addForm.paymentMethod === "SPLIT" &&
+                        addForm.paymentSource === "POS_CASH_REGISTER" && (
+                          <div className="col-md-6">
+                            <label className="form-label">
+                              Cash Paid from POS Drawer (Rs) <span className="text-danger">*</span>
+                            </label>
+                            <input
+                              type="number"
+                              min="0.01"
+                              step="0.01"
+                              className="form-control"
+                              placeholder="Enter portion paid from POS cash drawer"
+                              value={addForm.cashRegisterAmount}
+                              onChange={(e) =>
+                                setAddForm({ ...addForm, cashRegisterAmount: e.target.value })
+                              }
+                              required
+                            />
+                            <div className="form-text">
+                              Only this portion is deducted from the selected POS cash register.
+                            </div>
+                          </div>
+                        )}
+                    </>
+                  )}
                   <div className="col-md-6">
                     <label className="form-label">Reference Number (Optional)</label>
                     <input
@@ -789,7 +1188,11 @@ const ExpensesList = () => {
                     <tr><th>Reference</th><td>{viewTarget.reference}</td></tr>
                     <tr><th>Category Name</th><td>{viewTarget.categoryName}</td></tr>
                     <tr><th>Date</th><td>{viewTarget.date}</td></tr>
-                    <tr><th>Payment Method</th><td>{viewTarget.paymentMethod}</td></tr>
+                    <tr><th>Payment Method</th><td>{formatPaymentMethodLabel(viewTarget.paymentMethod)}</td></tr>
+                    <tr><th>Payment Source</th><td>{viewTarget.paymentSourceSummary}</td></tr>
+                    {viewTarget.paymentSource === "POS_CASH_REGISTER" && (
+                      <tr><th>POS Drawer Deduction</th><td className="text-danger fw-semibold">-{formatPkr(viewTarget.cashRegisterAmount)}</td></tr>
+                    )}
                     <tr><th>External Ref</th><td>{viewTarget.referenceNumber || "—"}</td></tr>
                     <tr><th>Amount</th><td>{formatPkr(viewTarget.amountNum)}</td></tr>
                     <tr><th>Tax</th><td>{formatPkr(viewTarget.taxAmountNum)}</td></tr>
@@ -831,6 +1234,11 @@ const ExpensesList = () => {
                       This expense is linked to a posted journal entry. Financial edits are blocked to preserve ledger integrity.
                     </div>
                   )}
+                  {editTarget.isClosedShiftLocked && (
+                    <div className="alert alert-warning py-2">
+                      This expense is linked to a closed cash register shift. Edits are locked to preserve historical shift reconciliation.
+                    </div>
+                  )}
                   <div className="row g-3">
                     <div className="col-md-6">
                       <label className="form-label">Category Name</label>
@@ -838,7 +1246,7 @@ const ExpensesList = () => {
                         className="form-select"
                         value={editForm.categoryId}
                         onChange={(e) => setEditForm({ ...editForm, categoryId: e.target.value })}
-                        disabled={editTarget.isPosted}
+                        disabled={editTarget.isPosted || editTarget.isClosedShiftLocked}
                         required
                       >
                         {categories.map((c) => (
@@ -855,7 +1263,7 @@ const ExpensesList = () => {
                         className="form-control"
                         value={editForm.date}
                         onChange={(e) => setEditForm({ ...editForm, date: e.target.value })}
-                        disabled={editTarget.isPosted}
+                        disabled={editTarget.isPosted || editTarget.isClosedShiftLocked}
                         required
                       />
                     </div>
@@ -868,7 +1276,7 @@ const ExpensesList = () => {
                         className="form-control"
                         value={editForm.amount}
                         onChange={(e) => setEditForm({ ...editForm, amount: e.target.value })}
-                        disabled={editTarget.isPosted}
+                        disabled={editTarget.isPosted || editTarget.isClosedShiftLocked}
                         required
                       />
                     </div>
@@ -881,7 +1289,7 @@ const ExpensesList = () => {
                         className="form-control"
                         value={editForm.taxAmount}
                         onChange={(e) => setEditForm({ ...editForm, taxAmount: e.target.value })}
-                        disabled={editTarget.isPosted}
+                        disabled={editTarget.isPosted || editTarget.isClosedShiftLocked}
                       />
                     </div>
                     <div className="col-md-4">
@@ -889,8 +1297,16 @@ const ExpensesList = () => {
                       <select
                         className="form-select"
                         value={editForm.paymentMethod}
-                        onChange={(e) => setEditForm({ ...editForm, paymentMethod: e.target.value })}
-                        disabled={editTarget.isPosted}
+                        onChange={(e) => {
+                          const nextMethod = e.target.value;
+                          const eligible = isCashDrawerEligibleMethod(nextMethod);
+                          setEditForm({
+                            ...editForm,
+                            paymentMethod: nextMethod,
+                            paymentSource: eligible ? editForm.paymentSource || "CASH_ACCOUNT" : "OTHER",
+                          });
+                        }}
+                        disabled={editTarget.isPosted || editTarget.isClosedShiftLocked}
                       >
                         {PAYMENT_METHODS.map((pm) => (
                           <option key={pm.value} value={pm.value}>
@@ -899,6 +1315,90 @@ const ExpensesList = () => {
                         ))}
                       </select>
                     </div>
+                    {isCashDrawerEligibleMethod(editForm.paymentMethod) && (
+                      <>
+                        <div className="col-md-6">
+                          <label className="form-label">Payment Source</label>
+                          <select
+                            className="form-select"
+                            value={editForm.paymentSource}
+                            onChange={(e) =>
+                              setEditForm({
+                                ...editForm,
+                                paymentSource: e.target.value,
+                                registerSessionId:
+                                  e.target.value === "POS_CASH_REGISTER"
+                                    ? editForm.registerSessionId ||
+                                      paymentSources.userActiveSessionId ||
+                                      paymentSources.activeRegisterSessions[0]?.sessionId ||
+                                      ""
+                                    : "",
+                              })
+                            }
+                            disabled={editTarget.isPosted || editTarget.isClosedShiftLocked}
+                          >
+                            <option value="POS_CASH_REGISTER">POS Cash Register (Active Shift)</option>
+                            <option value="CASH_ACCOUNT">Another Cash Account (Non-POS Drawer)</option>
+                          </select>
+                        </div>
+                        {editForm.paymentSource === "POS_CASH_REGISTER" ? (
+                          <div className="col-md-6">
+                            <label className="form-label">Active Cash Register Shift</label>
+                            <select
+                              className="form-select"
+                              value={editForm.registerSessionId}
+                              onChange={(e) =>
+                                setEditForm({ ...editForm, registerSessionId: e.target.value })
+                              }
+                              disabled={editTarget.isPosted || editTarget.isClosedShiftLocked}
+                              required
+                            >
+                              <option value="">Select Active Cash Register</option>
+                              {paymentSources.activeRegisterSessions.map((s) => (
+                                <option key={s.sessionId} value={s.sessionId}>
+                                  {s.label}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        ) : (
+                          <div className="col-md-6">
+                            <label className="form-label">Cash Account (Optional)</label>
+                            <select
+                              className="form-select"
+                              value={editForm.accountId}
+                              onChange={(e) => setEditForm({ ...editForm, accountId: e.target.value })}
+                              disabled={editTarget.isPosted || editTarget.isClosedShiftLocked}
+                            >
+                              <option value="">Default Cash Account (Non-POS Drawer)</option>
+                              {paymentSources.cashAccounts.map((acc) => (
+                                <option key={acc.id} value={acc.id}>
+                                  {acc.accountNumber} — {acc.name}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        )}
+                        {editForm.paymentMethod === "SPLIT" &&
+                          editForm.paymentSource === "POS_CASH_REGISTER" && (
+                            <div className="col-md-6">
+                              <label className="form-label">Cash Paid from POS Drawer (Rs)</label>
+                              <input
+                                type="number"
+                                min="0.01"
+                                step="0.01"
+                                className="form-control"
+                                value={editForm.cashRegisterAmount}
+                                onChange={(e) =>
+                                  setEditForm({ ...editForm, cashRegisterAmount: e.target.value })
+                                }
+                                disabled={editTarget.isPosted || editTarget.isClosedShiftLocked}
+                                required
+                              />
+                            </div>
+                          )}
+                      </>
+                    )}
                     <div className="col-md-6">
                       <label className="form-label">Reference Number</label>
                       <input
@@ -925,11 +1425,49 @@ const ExpensesList = () => {
                   <button type="button" className="btn btn-secondary btn-sm" onClick={() => setEditTarget(null)} disabled={editing}>
                     Cancel
                   </button>
-                  <button type="submit" className="btn btn-primary btn-sm" disabled={editing || editTarget.isPosted}>
+                  <button type="submit" className="btn btn-primary btn-sm" disabled={editing || editTarget.isPosted || editTarget.isClosedShiftLocked}>
                     {editing ? "Saving…" : "Save Changes"}
                   </button>
                 </div>
               </form>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── Safe Cancel Confirmation Modal ── */}
+      {cancelTarget && (
+        <div
+          className="modal fade show d-block"
+          style={{ background: "rgba(0,0,0,0.5)" }}
+          tabIndex={-1}
+          role="dialog"
+        >
+          <div className="modal-dialog modal-dialog-centered">
+            <div className="modal-content">
+              <div className="modal-header">
+                <h5 className="modal-title text-warning">
+                  <i className="ti ti-ban me-1" />
+                  Cancel Expense
+                </h5>
+                <button type="button" className="btn-close" onClick={() => setCancelTarget(null)} />
+              </div>
+              <div className="modal-body">
+                <p>
+                  Cancel expense <strong>{cancelTarget.reference}</strong> ({cancelTarget.amount})?
+                </p>
+                <p className="text-muted small mb-0">
+                  If paid from an open POS cash register shift, its automatic Cash Out deduction will be reversed immediately.
+                </p>
+              </div>
+              <div className="modal-footer">
+                <button type="button" className="btn btn-secondary btn-sm" onClick={() => setCancelTarget(null)} disabled={cancelling}>
+                  Keep Expense
+                </button>
+                <button type="button" className="btn btn-warning btn-sm" onClick={confirmCancel} disabled={cancelling}>
+                  {cancelling ? "Cancelling…" : "Confirm Cancel"}
+                </button>
+              </div>
             </div>
           </div>
         </div>

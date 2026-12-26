@@ -7,6 +7,7 @@ import CollapesIcon from "../../core/common/tooltip-content/collapes";
 import CommonFooter from "../../core/common/footer/commonFooter";
 import { apiClient } from "../../core/apiClient";
 import { NO_PRODUCT_IMAGE, resolveMediaUrl } from "../../core/utils/mediaUrl";
+import { validateProductPricingForm } from "../../core/utils/customerPricing";
 
 const AddProduct = () => {
   const route = all_routes;
@@ -30,6 +31,8 @@ const AddProduct = () => {
     fabric: "",
     gender: "Women",
     costPrice: "",
+    superWholesalePrice: "",
+    wholesalePrice: "",
     sellingPrice: "",
     taxRate: "0",
     taxType: "EXCLUSIVE",
@@ -38,6 +41,9 @@ const AddProduct = () => {
     description: "",
     image: "",
   });
+  const [customerPricingEnabled, setCustomerPricingEnabled] = useState(false);
+  const [showPrepTiers, setShowPrepTiers] = useState(false);
+  const [priceErrors, setPriceErrors] = useState({});
 
   const [uploadingImage, setUploadingImage] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
@@ -58,14 +64,16 @@ const AddProduct = () => {
     setLoadingLookups(true);
     setLookupError(null);
     try {
-      const [catRes, brandRes, unitRes] = await Promise.all([
+      const [catRes, brandRes, unitRes, settingsRes] = await Promise.all([
         apiClient.get("/catalog/categories"),
         apiClient.get("/catalog/brands"),
         apiClient.get("/catalog/units"),
+        apiClient.get("/settings").catch(() => ({ data: { data: null } })),
       ]);
       const cats = catRes.data?.data?.items || [];
       const brs = brandRes.data?.data?.items || [];
       const uns = unitRes.data?.data?.items || [];
+      setCustomerPricingEnabled(Boolean(settingsRes?.data?.data?.customerPricing?.enabled));
       setCategories(cats);
       setBrands(brs);
       setUnits(uns);
@@ -162,12 +170,19 @@ const AddProduct = () => {
       return;
     }
 
-    const costPrice = Number(form.costPrice || 0);
-    const sellingPrice = Number(form.sellingPrice || 0);
-    if (costPrice < 0 || sellingPrice < 0) {
-      setSubmitError("Cost price and selling price cannot be negative.");
+    const validationErrors = validateProductPricingForm(form, customerPricingEnabled);
+    setPriceErrors(validationErrors);
+    if (Object.keys(validationErrors).length > 0) {
+      setSubmitError("Please fix the highlighted pricing errors (Cost <= Super Wholesale <= Wholesale <= Retail / Walk-in).");
       return;
     }
+
+    const costPrice = Number(form.costPrice || 0);
+    const sellingPrice = Number(form.sellingPrice || 0);
+    const superWholesalePrice =
+      String(form.superWholesalePrice ?? "").trim() !== "" ? Number(form.superWholesalePrice) : null;
+    const wholesalePrice =
+      String(form.wholesalePrice ?? "").trim() !== "" ? Number(form.wholesalePrice) : null;
 
     const rawOpening = String(form.openingStock ?? "0").trim();
     const openingStock = rawOpening === "" ? 0 : Number(rawOpening);
@@ -188,6 +203,8 @@ const AddProduct = () => {
       fabric: form.fabric.trim() || undefined,
       gender: form.gender || undefined,
       costPrice,
+      ...(superWholesalePrice !== null ? { superWholesalePrice } : {}),
+      ...(wholesalePrice !== null ? { wholesalePrice } : {}),
       sellingPrice,
       taxRate: Number(form.taxRate || 0),
       taxType: form.taxType,
@@ -396,74 +413,208 @@ const AddProduct = () => {
           </div>
 
           <div className="card mb-4">
-            <div className="card-header">
+            <div className="card-header d-flex align-items-center justify-content-between flex-wrap gap-2">
               <h5 className="card-title mb-0">Pricing &amp; Alerts (PKR)</h5>
+              {!customerPricingEnabled && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-outline-secondary"
+                  onClick={() => setShowPrepTiers((prev) => !prev)}
+                >
+                  {showPrepTiers ? "Hide Customer Pricing Tiers" : "Prepare Customer Pricing Tiers (Optional)"}
+                </button>
+              )}
             </div>
             <div className="card-body">
-              <div className="row">
-                <div className="col-lg col-sm-6 mb-3">
-                  <label className="form-label">Cost Price (Rs)<span className="text-danger ms-1">*</span></label>
-                  <input
-                    type="number"
-                    min="0"
-                    step="0.01"
-                    className="form-control"
-                    placeholder="0.00"
-                    value={form.costPrice}
-                    onChange={(e) => setForm({ ...form, costPrice: e.target.value })}
-                    required
-                  />
+              {customerPricingEnabled || showPrepTiers ? (
+                <>
+                  <div className="row">
+                    <div className="col-lg-3 col-sm-6 mb-3">
+                      <label className="form-label">Cost Price (Rs.)<span className="text-danger ms-1">*</span></label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        className={`form-control ${priceErrors.costPrice ? "is-invalid" : ""}`}
+                        placeholder="0.00"
+                        value={form.costPrice}
+                        onChange={(e) => {
+                          setForm({ ...form, costPrice: e.target.value });
+                          if (priceErrors.costPrice) setPriceErrors((p) => ({ ...p, costPrice: undefined }));
+                        }}
+                        required
+                      />
+                      {priceErrors.costPrice && <div className="invalid-feedback d-block">{priceErrors.costPrice}</div>}
+                    </div>
+                    <div className="col-lg-3 col-sm-6 mb-3">
+                      <label className="form-label">
+                        Super Wholesale Price (Rs.)
+                        {customerPricingEnabled && <span className="text-danger ms-1">*</span>}
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        className={`form-control ${priceErrors.superWholesalePrice ? "is-invalid" : ""}`}
+                        placeholder="0.00"
+                        value={form.superWholesalePrice}
+                        onChange={(e) => {
+                          setForm({ ...form, superWholesalePrice: e.target.value });
+                          if (priceErrors.superWholesalePrice) setPriceErrors((p) => ({ ...p, superWholesalePrice: undefined }));
+                        }}
+                        required={customerPricingEnabled}
+                      />
+                      {priceErrors.superWholesalePrice && (
+                        <div className="invalid-feedback d-block">{priceErrors.superWholesalePrice}</div>
+                      )}
+                    </div>
+                    <div className="col-lg-3 col-sm-6 mb-3">
+                      <label className="form-label">
+                        Wholesale Price (Rs.)
+                        {customerPricingEnabled && <span className="text-danger ms-1">*</span>}
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        className={`form-control ${priceErrors.wholesalePrice ? "is-invalid" : ""}`}
+                        placeholder="0.00"
+                        value={form.wholesalePrice}
+                        onChange={(e) => {
+                          setForm({ ...form, wholesalePrice: e.target.value });
+                          if (priceErrors.wholesalePrice) setPriceErrors((p) => ({ ...p, wholesalePrice: undefined }));
+                        }}
+                        required={customerPricingEnabled}
+                      />
+                      {priceErrors.wholesalePrice && (
+                        <div className="invalid-feedback d-block">{priceErrors.wholesalePrice}</div>
+                      )}
+                    </div>
+                    <div className="col-lg-3 col-sm-6 mb-3">
+                      <label className="form-label">Retail / Walk-in Price (Rs.)<span className="text-danger ms-1">*</span></label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        className={`form-control ${priceErrors.sellingPrice ? "is-invalid" : ""}`}
+                        placeholder="0.00"
+                        value={form.sellingPrice}
+                        onChange={(e) => {
+                          setForm({ ...form, sellingPrice: e.target.value });
+                          if (priceErrors.sellingPrice) setPriceErrors((p) => ({ ...p, sellingPrice: undefined }));
+                        }}
+                        required
+                      />
+                      {priceErrors.sellingPrice && <div className="invalid-feedback d-block">{priceErrors.sellingPrice}</div>}
+                    </div>
+                  </div>
+                  <div className="row">
+                    <div className="col-lg-4 col-sm-6 mb-3">
+                      <label className="form-label">Tax Rate (%)</label>
+                      <input
+                        type="number"
+                        min="0"
+                        max="100"
+                        step="0.01"
+                        className="form-control"
+                        value={form.taxRate}
+                        onChange={(e) => setForm({ ...form, taxRate: e.target.value })}
+                      />
+                    </div>
+                    <div className="col-lg-4 col-sm-6 mb-3">
+                      <label className="form-label">Low Stock Alert Qty</label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="1"
+                        className="form-control"
+                        value={form.alertQuantity}
+                        onChange={(e) => setForm({ ...form, alertQuantity: e.target.value })}
+                      />
+                    </div>
+                    <div className="col-lg-4 col-sm-6 mb-3">
+                      <label className="form-label">Opening Stock</label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="1"
+                        inputMode="numeric"
+                        className="form-control"
+                        placeholder="0"
+                        value={form.openingStock}
+                        onChange={(e) => setForm({ ...form, openingStock: e.target.value })}
+                      />
+                    </div>
+                  </div>
+                </>
+              ) : (
+                <div className="row">
+                  <div className="col-lg col-sm-6 mb-3">
+                    <label className="form-label">Cost Price (Rs)<span className="text-danger ms-1">*</span></label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      className={`form-control ${priceErrors.costPrice ? "is-invalid" : ""}`}
+                      placeholder="0.00"
+                      value={form.costPrice}
+                      onChange={(e) => setForm({ ...form, costPrice: e.target.value })}
+                      required
+                    />
+                    {priceErrors.costPrice && <div className="invalid-feedback d-block">{priceErrors.costPrice}</div>}
+                  </div>
+                  <div className="col-lg col-sm-6 mb-3">
+                    <label className="form-label">Selling Price (Rs)<span className="text-danger ms-1">*</span></label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      className={`form-control ${priceErrors.sellingPrice ? "is-invalid" : ""}`}
+                      placeholder="0.00"
+                      value={form.sellingPrice}
+                      onChange={(e) => setForm({ ...form, sellingPrice: e.target.value })}
+                      required
+                    />
+                    {priceErrors.sellingPrice && <div className="invalid-feedback d-block">{priceErrors.sellingPrice}</div>}
+                  </div>
+                  <div className="col-lg col-sm-6 mb-3">
+                    <label className="form-label">Tax Rate (%)</label>
+                    <input
+                      type="number"
+                      min="0"
+                      max="100"
+                      step="0.01"
+                      className="form-control"
+                      value={form.taxRate}
+                      onChange={(e) => setForm({ ...form, taxRate: e.target.value })}
+                    />
+                  </div>
+                  <div className="col-lg col-sm-6 mb-3">
+                    <label className="form-label">Low Stock Alert Qty</label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="1"
+                      className="form-control"
+                      value={form.alertQuantity}
+                      onChange={(e) => setForm({ ...form, alertQuantity: e.target.value })}
+                    />
+                  </div>
+                  <div className="col-lg col-sm-6 mb-3">
+                    <label className="form-label">Opening Stock</label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="1"
+                      inputMode="numeric"
+                      className="form-control"
+                      placeholder="0"
+                      value={form.openingStock}
+                      onChange={(e) => setForm({ ...form, openingStock: e.target.value })}
+                    />
+                  </div>
                 </div>
-                <div className="col-lg col-sm-6 mb-3">
-                  <label className="form-label">Selling Price (Rs)<span className="text-danger ms-1">*</span></label>
-                  <input
-                    type="number"
-                    min="0"
-                    step="0.01"
-                    className="form-control"
-                    placeholder="0.00"
-                    value={form.sellingPrice}
-                    onChange={(e) => setForm({ ...form, sellingPrice: e.target.value })}
-                    required
-                  />
-                </div>
-                <div className="col-lg col-sm-6 mb-3">
-                  <label className="form-label">Tax Rate (%)</label>
-                  <input
-                    type="number"
-                    min="0"
-                    max="100"
-                    step="0.01"
-                    className="form-control"
-                    value={form.taxRate}
-                    onChange={(e) => setForm({ ...form, taxRate: e.target.value })}
-                  />
-                </div>
-                <div className="col-lg col-sm-6 mb-3">
-                  <label className="form-label">Low Stock Alert Qty</label>
-                  <input
-                    type="number"
-                    min="0"
-                    step="1"
-                    className="form-control"
-                    value={form.alertQuantity}
-                    onChange={(e) => setForm({ ...form, alertQuantity: e.target.value })}
-                  />
-                </div>
-                <div className="col-lg col-sm-6 mb-3">
-                  <label className="form-label">Opening Stock</label>
-                  <input
-                    type="number"
-                    min="0"
-                    step="1"
-                    inputMode="numeric"
-                    className="form-control"
-                    placeholder="0"
-                    value={form.openingStock}
-                    onChange={(e) => setForm({ ...form, openingStock: e.target.value })}
-                  />
-                </div>
-              </div>
+              )}
             </div>
           </div>
 

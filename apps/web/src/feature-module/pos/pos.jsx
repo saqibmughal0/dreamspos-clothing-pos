@@ -22,8 +22,43 @@ import {
   validatePosQuantityInput,
   validateManualOverallDiscountInput,
 } from '../../core/posDiscountProtection';
+import {
+  formatPricingCategoryLabel,
+  getPricingCategoryBadgeClass,
+  normalizePricingCategory,
+} from '../../core/utils/customerPricing';
 
-const WALK_IN_CUSTOMER = { value: null, label: "Walk-in Customer" };
+const PRICING_CATEGORY_OPTIONS = [
+  {
+    value: "__CAT_SUPER_WHOLESALE__",
+    customerId: null,
+    label: "Super Wholesale",
+    rawName: "Super Wholesale",
+    pricingCategory: "SUPER_WHOLESALE",
+    customerType: "SUPER_WHOLESALE",
+    isPricingCategory: true,
+  },
+  {
+    value: "__CAT_WHOLESALE__",
+    customerId: null,
+    label: "Wholesale",
+    rawName: "Wholesale",
+    pricingCategory: "WHOLESALE",
+    customerType: "WHOLESALE",
+    isPricingCategory: true,
+  },
+  {
+    value: "__CAT_WALK_IN__",
+    customerId: null,
+    label: "Retail / Walk-in",
+    rawName: "Retail / Walk-in",
+    pricingCategory: "WALK_IN",
+    customerType: "WALK_IN",
+    isPricingCategory: true,
+  },
+];
+
+const DEFAULT_WALK_IN_OPTION = PRICING_CATEGORY_OPTIONS[2];
 
 const Pos = () => {
   const [activeTab, setActiveTab] = useState('all');
@@ -31,7 +66,9 @@ const Pos = () => {
   const [products, setProducts] = useState([]);
   const [productsLoading, setProductsLoading] = useState(true);
   const [productsError, setProductsError] = useState(null);
-  const [customerOptions, setCustomerOptions] = useState([WALK_IN_CUSTOMER]);
+  const [customerOptions, setCustomerOptions] = useState([
+    { label: "Pricing Categories", options: PRICING_CATEGORY_OPTIONS },
+  ]);
   const [selectedVariants, setSelectedVariants] = useState({});
   const [scanMessage, setScanMessage] = useState('');
   const [businessSettings, setBusinessSettings] = useState(null);
@@ -214,8 +251,15 @@ const Pos = () => {
     }
   });
 
+  const customerPricingEnabled = Boolean(businessSettings?.customerPricing?.enabled);
+  const activeCustomerCategory = normalizePricingCategory(
+    customer?.pricingCategory || customer?.customerType
+  );
+  const productsReqSeqRef = useRef(0);
+  const pendingClearManualDiscountsRef = useRef(false);
+
   // Fetch live IN-STOCK products strictly scoped to the active register's store (never global combined stock)
-  const loadProducts = useCallback((overrideStoreId) => {
+  const loadProducts = useCallback((overrideStoreId, overrideCategory, syncOptions) => {
     const scopedStoreId = overrideStoreId || activeRegisterSession?.storeId || null;
     if (!scopedStoreId) {
       setProducts([]);
@@ -223,47 +267,88 @@ const Pos = () => {
       setProductsError(null);
       return;
     }
+    const targetCategory = overrideCategory || activeCustomerCategory;
+    const reqSeq = ++productsReqSeqRef.current;
+    const shouldClearDiscounts =
+      Boolean(syncOptions?.clearManualDiscounts) || pendingClearManualDiscountsRef.current;
+    pendingClearManualDiscountsRef.current = false;
+
     setProductsLoading(true);
     setProductsError(null);
-    apiClient.get('/products', { params: { storeId: scopedStoreId, inStockOnly: true, limit: 100 } })
+    apiClient.get('/products', {
+      params: {
+        storeId: scopedStoreId,
+        inStockOnly: true,
+        limit: 100,
+        customerCategory: targetCategory,
+      },
+    })
       .then((res) => {
+        if (reqSeq !== productsReqSeqRef.current) return;
         if (res.data?.success && res.data.data?.items) {
-          const inStockItems = res.data.data.items.filter((p) => Number(p.stockQuantity || 0) > 0);
+          const inStockItems = res.data.data.items
+            .filter((p) => Number(p.stockQuantity || 0) > 0)
+            .map((p) => ({
+              ...p,
+              sellingPrice:
+                p.customerPricingEnabled && p.effectiveSellingPrice !== undefined
+                  ? p.effectiveSellingPrice
+                  : p.sellingPrice,
+            }));
           setProducts(inStockItems);
-          syncCartWithCatalog(inStockItems);
+          syncCartWithCatalog(inStockItems, {
+            repriceItems: Boolean(inStockItems[0]?.customerPricingEnabled || customerPricingEnabled),
+            clearManualDiscounts: shouldClearDiscounts,
+          });
         } else {
           setProducts([]);
         }
       })
       .catch((err) => {
+        if (reqSeq !== productsReqSeqRef.current) return;
         setProductsError(err?.response?.data?.message || err.message || "Failed to load products. Check your connection.");
       })
-      .finally(() => setProductsLoading(false));
-  }, [activeRegisterSession?.storeId, syncCartWithCatalog]);
+      .finally(() => {
+        if (reqSeq === productsReqSeqRef.current) {
+          setProductsLoading(false);
+        }
+      });
+  }, [activeRegisterSession?.storeId, activeCustomerCategory, customerPricingEnabled, syncCartWithCatalog]);
 
   const loadCustomers = useCallback(async () => {
     try {
       const res = await apiClient.get('/customers', { params: { limit: 500 } });
       if (res.data?.success && res.data.data?.items) {
-        const opts = res.data.data.items.map((c) => {
+        const registeredOpts = res.data.data.items.map((c) => {
           const discType = c.discountType === 'FIXED' ? 'FIXED' : 'PERCENTAGE';
           const val = Number(c.discountValue ?? c.discountPercent ?? 0);
           const pctSuffix = val > 0 ? (discType === 'FIXED' ? ` [Rs ${val} off]` : ` [${val}% off]`) : '';
+          const pCat = normalizePricingCategory(c.pricingCategory || c.customerType);
+          const catLabel = formatPricingCategoryLabel(pCat);
           return {
             value: c.id,
-            label: `${c.phone ? `${c.name} (${c.phone})` : c.name}${pctSuffix}`,
+            customerId: c.id,
+            label: `${c.name} — ${catLabel}${c.phone ? ` (${c.phone})` : ''}${pctSuffix}`,
             rawName: c.name,
             phone: c.phone || '',
             email: c.email || '',
+            customerType: c.customerType || pCat,
+            pricingCategory: pCat,
             discountType: discType,
             discountPercent: val,
+            isPricingCategory: false,
           };
         });
-        setCustomerOptions([WALK_IN_CUSTOMER, ...opts]);
-        return opts;
+        setCustomerOptions([
+          { label: "Pricing Categories", options: PRICING_CATEGORY_OPTIONS },
+          ...(registeredOpts.length > 0
+            ? [{ label: "Registered Customers", options: registeredOpts }]
+            : []),
+        ]);
+        return registeredOpts;
       }
     } catch {
-      setCustomerOptions([WALK_IN_CUSTOMER]);
+      setCustomerOptions([{ label: "Pricing Categories", options: PRICING_CATEGORY_OPTIONS }]);
     }
     return [];
   }, []);
@@ -408,7 +493,10 @@ const Pos = () => {
       }
       try {
         const res = await apiClient.get(`/products/barcode/${encodeURIComponent(searchQuery.trim())}`, {
-          params: activeStoreId ? { storeId: activeStoreId } : undefined,
+          params: {
+            ...(activeStoreId ? { storeId: activeStoreId } : {}),
+            customerCategory: activeCustomerCategory,
+          },
         });
         if (res.data?.success && res.data.data) {
           const item = res.data.data;
@@ -436,7 +524,10 @@ const Pos = () => {
             size: item.size || null,
             color: item.color || null,
             sku: item.sku,
-            sellingPrice: item.sellingPrice,
+            sellingPrice:
+              item.customerPricingEnabled && item.effectiveSellingPrice !== undefined
+                ? item.effectiveSellingPrice
+                : item.sellingPrice,
             taxRate: itemTaxRate,
             taxType: businessSettings?.tax?.type || 'EXCLUSIVE',
             image: item.image,
@@ -707,9 +798,27 @@ const Pos = () => {
   };
 
   const selectedCustomerOption = useMemo(() => {
-    if (!customer?.id) return WALK_IN_CUSTOMER;
-    const found = customerOptions.find((opt) => opt.value === customer.id);
-    return found || { value: customer.id, label: customer.name };
+    if (!customer?.id) {
+      const cat = normalizePricingCategory(customer?.pricingCategory || customer?.customerType);
+      return (
+        PRICING_CATEGORY_OPTIONS.find((opt) => opt.pricingCategory === cat) ||
+        DEFAULT_WALK_IN_OPTION
+      );
+    }
+    for (const group of customerOptions) {
+      if (Array.isArray(group?.options)) {
+        const found = group.options.find((opt) => opt.value === customer.id);
+        if (found) return found;
+      } else if (group?.value === customer.id) {
+        return group;
+      }
+    }
+    return {
+      value: customer.id,
+      customerId: customer.id,
+      label: customer.name,
+      pricingCategory: normalizePricingCategory(customer.pricingCategory || customer.customerType),
+    };
   }, [customer, customerOptions]);
 
   const activeBranchName =
@@ -1049,7 +1158,17 @@ const Pos = () => {
 
                     {/* Customer Info */}
                     <div className="customer-info block-section mb-3">
-                      <h6 className="fs-13 fw-semibold mb-2">Customer Assignment</h6>
+                      <div className="d-flex align-items-center justify-content-between mb-2">
+                        <h6 className="fs-13 fw-semibold mb-0">Customer Assignment</h6>
+                        {customerPricingEnabled && (
+                          <span
+                            className={`badge ${getPricingCategoryBadgeClass(activeCustomerCategory)} fs-11 fw-semibold`}
+                            title="Active Customer Pricing Category"
+                          >
+                            {formatPricingCategoryLabel(activeCustomerCategory)}
+                          </span>
+                        )}
+                      </div>
                       <div className="d-flex align-items-center gap-2">
                         <div className="flex-grow-1">
                           <Select
@@ -1059,14 +1178,34 @@ const Pos = () => {
                             value={selectedCustomerOption}
                             onChange={(opt) => {
                               if (opt) {
+                                const prevCat = activeCustomerCategory;
+                                const nextCat = normalizePricingCategory(opt.pricingCategory || opt.customerType);
+                                const resolvedId = opt.isPricingCategory ? null : (opt.customerId ?? opt.value ?? null);
                                 setCustomer({
-                                  id: opt.value,
+                                  id: resolvedId,
                                   name: opt.rawName || opt.label,
-                                  phone: opt.phone || '',
-                                  email: opt.email || '',
-                                  discountType: opt.value && opt.discountType === 'FIXED' ? 'FIXED' : 'PERCENTAGE',
-                                  discountPercent: opt.value ? Number(opt.discountPercent || 0) : 0,
+                                  phone: resolvedId ? (opt.phone || '') : '',
+                                  email: resolvedId ? (opt.email || '') : '',
+                                  customerType: opt.customerType || nextCat,
+                                  pricingCategory: nextCat,
+                                  discountType: resolvedId && opt.discountType === 'FIXED' ? 'FIXED' : 'PERCENTAGE',
+                                  discountPercent: resolvedId ? Number(opt.discountPercent || 0) : 0,
                                 });
+                                if (customerPricingEnabled && nextCat !== prevCat) {
+                                  setDiscountDrafts({});
+                                  pendingClearManualDiscountsRef.current = cart.length > 0;
+                                  if (cart.length > 0) {
+                                    setScanMessage(
+                                      `Prices updated for ${formatPricingCategoryLabel(nextCat)}. Manual discounts cleared.`
+                                    );
+                                    setTimeout(() => setScanMessage(''), 4000);
+                                  }
+                                } else if (!customerPricingEnabled && nextCat !== "WALK_IN") {
+                                  setScanMessage(
+                                    'Customer-Based Pricing is currently OFF in Settings → POS Settings. Standard selling prices apply until activated by Super Admin.'
+                                  );
+                                  setTimeout(() => setScanMessage(''), 5000);
+                                }
                               }
                             }}
                           />
@@ -1112,19 +1251,19 @@ const Pos = () => {
                         ) : (
                           <div className="product-list border-0 p-0" style={{ maxHeight: "280px", overflowY: "auto" }}>
                             <div className="table-responsive">
-                              <table className="table table-borderless align-middle mb-0">
+                              <table className="table table-borderless align-middle mb-0 w-100" style={{ tableLayout: "fixed" }}>
                                 <thead>
                                   <tr>
-                                    <th className="fw-bold bg-light fs-12 py-2">Item</th>
-                                    <th className="fw-bold bg-light fs-12 py-2 text-center">QTY</th>
+                                    <th className="fw-bold bg-light fs-12 py-2" style={{ width: "34%" }}>Item</th>
+                                    <th className="fw-bold bg-light fs-12 py-2 text-center" style={{ width: "25%" }}>QTY</th>
                                     <th
                                       className="fw-bold bg-light fs-12 py-2 text-end"
-                                      style={{ whiteSpace: "nowrap" }}
+                                      style={{ width: "23%", whiteSpace: "nowrap" }}
                                       title="Discount amount applied to each individual piece. Total item discount = Quantity × Item Disc / Pcs."
                                     >
                                       Item Disc / Pcs
                                     </th>
-                                    <th className="fw-bold bg-light fs-12 py-2 text-end">Price</th>
+                                    <th className="fw-bold bg-light fs-12 py-2 text-end" style={{ width: "18%" }}>Price</th>
                                   </tr>
                                 </thead>
                                 <tbody>
@@ -1264,7 +1403,7 @@ const Pos = () => {
                                             );
                                           })()}
                                         </td>
-                                        <td className="py-2 text-end" style={{ width: "92px" }}>
+                                        <td className="py-2 text-end align-top" style={{ width: "22%", maxWidth: "110px", minWidth: "90px" }}>
                                           {(() => {
                                             const discDraftVal = Object.prototype.hasOwnProperty.call(discountDrafts, item.cartKey)
                                               ? discountDrafts[item.cartKey]
@@ -1272,8 +1411,19 @@ const Pos = () => {
                                                 ? ""
                                                 : String(item.unitDiscount);
                                             const discErr = cartValidation.itemDiscountErrors[item.cartKey];
+                                            const maxAllowedPerPiece =
+                                              item.maxDiscountPerPiece !== null &&
+                                              item.maxDiscountPerPiece !== undefined &&
+                                              Number.isFinite(Number(item.maxDiscountPerPiece))
+                                                ? Math.max(0, Math.floor(Number(item.maxDiscountPerPiece)))
+                                                : null;
+                                            const inlineDiscErr = discErr
+                                              ? discErr.includes("Maximum allowed discount") && maxAllowedPerPiece !== null
+                                                ? `Max discount: Rs ${maxAllowedPerPiece.toLocaleString("en-PK")}`
+                                                : discErr
+                                              : null;
                                             return (
-                                              <>
+                                              <div className="d-flex flex-column align-items-end w-100" style={{ minWidth: 0, maxWidth: "100%" }}>
                                                 <input
                                                   type="number"
                                                   min="0"
@@ -1281,7 +1431,7 @@ const Pos = () => {
                                                   inputMode="numeric"
                                                   aria-label={`Item discount per piece for ${displayArticle}`}
                                                   className={`form-control form-control-sm text-end px-1 pos-no-spinner ${discErr ? "is-invalid border-danger" : ""}`}
-                                                  style={{ width: "78px", marginLeft: "auto", fontSize: "12px" }}
+                                                  style={{ width: "78px", maxWidth: "100%", marginLeft: "auto", fontSize: "12px" }}
                                                   value={discDraftVal}
                                                   placeholder="0"
                                                   title="Whole-number discount per piece in PKR. Total line discount = Qty × Discount / Pcs."
@@ -1316,16 +1466,27 @@ const Pos = () => {
                                                     }
                                                   }}
                                                 />
-                                                {discErr ? (
-                                                  <div className="text-danger mt-1 text-end" style={{ fontSize: "10px", lineHeight: 1.15 }}>
-                                                    {discErr}
+                                                {inlineDiscErr ? (
+                                                  <div
+                                                    className="text-danger mt-1 text-end w-100"
+                                                    style={{
+                                                      fontSize: "11px",
+                                                      lineHeight: 1.25,
+                                                      whiteSpace: "normal",
+                                                      overflowWrap: "break-word",
+                                                      wordBreak: "break-word",
+                                                      maxWidth: "100%",
+                                                    }}
+                                                    title={discErr}
+                                                  >
+                                                    {inlineDiscErr}
                                                   </div>
                                                 ) : Number(item.discount || 0) > 0 ? (
                                                   <div className="text-danger mt-1" style={{ fontSize: "10px", lineHeight: 1.1 }}>
                                                     -{formatCurrency(item.discount, businessSettings?.currency, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
                                                   </div>
                                                 ) : null}
-                                              </>
+                                              </div>
                                             );
                                           })()}
                                         </td>

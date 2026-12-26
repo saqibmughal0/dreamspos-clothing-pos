@@ -203,10 +203,9 @@ describe("Accountant Role Permission Matrix — Backend RBAC Enforcement", () =>
     expect((await runRouter(userRouter, "GET", "/")).status).toBe(403);
 
     // POS billing, checkout & Cash Register Shift Management strictly 403 for Accountant
+    // (Read-only Today's Sales & Profit summaries are authorized for Accountant)
     expect((await runRouter(posRouter, "POST", "/checkout", { body: {} })).status).toBe(403);
     expect((await runRouter(posRouter, "GET", "/receipt/latest")).status).toBe(403);
-    expect((await runRouter(posRouter, "GET", "/today-sales-summary")).status).toBe(403);
-    expect((await runRouter(posRouter, "GET", "/today-profit-summary")).status).toBe(403);
     expect((await runRouter(posRouter, "GET", "/register/context")).status).toBe(403);
     expect((await runRouter(posRouter, "POST", "/register/open", { body: {} })).status).toBe(403);
     expect((await runRouter(posRouter, "POST", "/register/close", { body: {} })).status).toBe(403);
@@ -252,6 +251,7 @@ describe("Accountant Role Permission Matrix — Backend RBAC Enforcement", () =>
   it("7. Company-wide Accountant (storeId=null) can read Sales, Returns, Ledger & Reports without POS config; branch-restricted Accountant & unassigned Cashier stay isolated", async () => {
     // Company-wide Accountant (no assigned store or register) -> 200 across all company stores
     const findManySpy = vi.spyOn(prisma.sale, "findMany").mockResolvedValue([] as any);
+    vi.spyOn(prisma.sale, "count").mockResolvedValue(0);
     const companyWideSales = await runRouter(saleRouter, "GET", "/", {
       role: UserRole.ACCOUNTANT,
       storeId: null,

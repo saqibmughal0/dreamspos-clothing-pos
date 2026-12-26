@@ -251,7 +251,7 @@ const SLIP_PRINT_STYLES = `
     grid-template-columns: repeat(3, 1fr);
     gap: 20px;
     margin-top: 28px;
-    margin-bottom: 18px;
+    margin-bottom: 0;
     page-break-inside: avoid;
     break-inside: avoid;
   }
@@ -272,16 +272,20 @@ const SLIP_PRINT_STYLES = `
     font-weight: 700;
     color: #334155;
   }
-  .srs-footer {
-    border-top: 1px solid #e2e8f0;
-    padding-top: 8px;
-    text-align: center;
-    font-size: 10.5px;
-    color: #64748b;
-    page-break-inside: avoid;
-    break-inside: avoid;
-  }
 `;
+
+export function buildStockReceivingPrintHtml(sheetElement, title = "Stock Receiving Slip") {
+  if (!sheetElement) return "";
+  return `<!DOCTYPE html>
+      <html>
+        <head>
+          <meta charset="utf-8" />
+          <title>${title}</title>
+          <style>${SLIP_PRINT_STYLES}</style>
+        </head>
+        <body>${sheetElement.outerHTML}</body>
+      </html>`;
+}
 
 /**
  * Read-only A4 Portrait Printable Stock Receiving Slip Modal.
@@ -311,10 +315,10 @@ const StockReceivingSlipModal = ({
 
   const handlePrint = useCallback(() => {
     if (typeof document === "undefined" || !sheetRef.current) return;
-    const htmlContent = sheetRef.current.outerHTML;
     const receiptTitle = activeReceipt?.receiptNumber
       ? `Stock Receiving Slip - ${activeReceipt.receiptNumber}`
       : "Stock Receiving Slip";
+    const printDocumentHtml = buildStockReceivingPrintHtml(sheetRef.current, receiptTitle);
 
     const iframe = document.createElement("iframe");
     iframe.style.position = "fixed";
@@ -333,15 +337,7 @@ const StockReceivingSlipModal = ({
     }
 
     doc.open();
-    doc.write(`<!DOCTYPE html>
-      <html>
-        <head>
-          <meta charset="utf-8" />
-          <title>${receiptTitle}</title>
-          <style>${SLIP_PRINT_STYLES}</style>
-        </head>
-        <body>${htmlContent}</body>
-      </html>`);
+    doc.write(printDocumentHtml);
     doc.close();
 
     const triggerPrint = () => {
@@ -425,6 +421,46 @@ const StockReceivingSlipModal = ({
   const items = Array.isArray(activeReceipt.items) ? activeReceipt.items : [];
   const summary = activeReceipt.summary || {};
   const cumulative = slipData.cumulativeSummary || {};
+
+  // Resolve separate physical receiver vs authenticated recorder without fabricating legacy values
+  const isSeparatelyRecorded =
+    activeReceipt.physicalReceiverSeparatelyRecorded !== undefined
+      ? Boolean(activeReceipt.physicalReceiverSeparatelyRecorded)
+      : Boolean(activeReceipt.receiverType || activeReceipt.physicalReceiverName);
+  const recordedByName =
+    activeReceipt.recordedByName || activeReceipt.receivedByName || "Not Recorded";
+  const recordedByRole =
+    activeReceipt.recordedByRole !== undefined
+      ? activeReceipt.recordedByRole
+      : activeReceipt.receivedByRole;
+
+  let physicalReceiverDisplay;
+  let physicalReceiverDesignationDisplay;
+  let signatureReceiverName;
+
+  if (activeReceipt.physicalReceiverSeparatelyRecorded === false) {
+    physicalReceiverDisplay = "Not Separately Recorded";
+    physicalReceiverDesignationDisplay = "Not Specified";
+    signatureReceiverName = "";
+  } else if (isSeparatelyRecorded) {
+    const physName = String(activeReceipt.physicalReceiverName || "").trim();
+    physicalReceiverDisplay = physName || "Not Recorded";
+    const physDesig = String(activeReceipt.physicalReceiverDesignation || "").trim();
+    physicalReceiverDesignationDisplay = physDesig || "Not Specified";
+    signatureReceiverName =
+      physName && physName !== "Not Recorded" ? physName : "";
+  } else {
+    // Legacy mocked/pre-migration slip object without explicit flag
+    physicalReceiverDisplay = recordedByName;
+    physicalReceiverDesignationDisplay =
+      activeReceipt.physicalReceiverDesignation
+        ? String(activeReceipt.physicalReceiverDesignation).trim()
+        : recordedByRole
+          ? formatRoleLabel(recordedByRole)
+          : "Not Specified";
+    signatureReceiverName =
+      recordedByName && recordedByName !== "Not Recorded" ? recordedByName : "";
+  }
 
   return (
     <>
@@ -560,11 +596,19 @@ const StockReceivingSlipModal = ({
                       </div>
                       <div className="srs-meta-row">
                         <span className="srs-meta-label">Received By:</span>
-                        <span className="srs-meta-value">{activeReceipt.receivedByName || "Not Recorded"}</span>
+                        <span className="srs-meta-value">{physicalReceiverDisplay}</span>
                       </div>
                       <div className="srs-meta-row">
-                        <span className="srs-meta-label">Receiver Role:</span>
-                        <span className="srs-meta-value">{formatRoleLabel(activeReceipt.receivedByRole)}</span>
+                        <span className="srs-meta-label">Receiver Designation:</span>
+                        <span className="srs-meta-value">{physicalReceiverDesignationDisplay}</span>
+                      </div>
+                      <div className="srs-meta-row">
+                        <span className="srs-meta-label">Recorded By:</span>
+                        <span className="srs-meta-value">{recordedByName}</span>
+                      </div>
+                      <div className="srs-meta-row">
+                        <span className="srs-meta-label">Recorded By Role:</span>
+                        <span className="srs-meta-value">{formatRoleLabel(recordedByRole)}</span>
                       </div>
                       <div className="srs-meta-row">
                         <span className="srs-meta-label">Receiving Location:</span>
@@ -680,9 +724,7 @@ const StockReceivingSlipModal = ({
                     </div>
                     <div className="srs-sig-col">
                       <div className="srs-sig-name">
-                        {activeReceipt.receivedByName && activeReceipt.receivedByName !== "Not Recorded"
-                          ? activeReceipt.receivedByName
-                          : ""}
+                        {signatureReceiverName}
                       </div>
                       <div className="srs-sig-line">Received By</div>
                     </div>
@@ -690,12 +732,6 @@ const StockReceivingSlipModal = ({
                       <div className="srs-sig-name">{activeReceipt.verifiedByName || ""}</div>
                       <div className="srs-sig-line">Verified By</div>
                     </div>
-                  </div>
-
-                  {/* Footer */}
-                  <div className="srs-footer">
-                    <div>This is a system-generated stock receiving document.</div>
-                    <div>Powered by Blank Slate Technology Pvt. Ltd.</div>
                   </div>
                 </div>
               </div>

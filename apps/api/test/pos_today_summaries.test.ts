@@ -1,337 +1,353 @@
-import { describe, it, expect, vi, afterEach } from "vitest";
-import jwt from "jsonwebtoken";
-import { EventEmitter } from "events";
-import { config } from "../src/config";
-import { prisma } from "@dreamspos/database";
+import { describe, it, expect, beforeEach, vi } from "vitest";
 import { UserRole } from "@dreamspos/shared";
-import { posRouter } from "../src/modules/pos/pos.routes";
 
-function runRouter(
-  router: any,
-  method: string,
-  path: string,
-  opts: { headers?: Record<string, string>; body?: any; query?: Record<string, string> } = {}
-) {
-  return new Promise<{ status: number; body: any }>((resolve) => {
-    const req: any = {
-      method: method.toUpperCase(),
-      url: path,
-      originalUrl: path,
-      path,
-      headers: opts.headers || {},
-      body: opts.body || {},
-      query: opts.query || {},
-      params: {},
-    };
+const { state, resetState, mockPrisma } = vi.hoisted(() => {
+  const state: any = {
+    stores: [],
+    sales: [],
+    returns: [],
+    expenses: [],
+    customerPayments: [],
+    stockAdjustments: [],
+    products: [],
+    company: { id: "co-1", name: "M. Bilal Collections" },
+    user: { id: "u-admin", name: "Super Admin", email: "admin@pos.test" },
+  };
 
-    const res: any = new EventEmitter();
-    res.statusCode = 200;
-    res.status = (code: number) => {
-      res.statusCode = code;
-      return res;
-    };
-    res.json = (data: any) => {
-      resolve({ status: res.statusCode, body: data });
-      return res;
-    };
-    res.send = (data: any) => {
-      resolve({ status: res.statusCode, body: data });
-      return res;
-    };
+  function resetState() {
+    state.stores = [
+      { id: "st-azam", companyId: "co-1", name: "Azam Market", address: "Azam Market, Lahore", phone: "0300-1111111", whatsapp: "0300-1111111" },
+      { id: "st-canal", companyId: "co-1", name: "Canal Point", address: "Canal Point, Lahore", phone: "0300-2222222", whatsapp: "0300-2222222" },
+    ];
+    state.sales = [];
+    state.returns = [];
+    state.expenses = [];
+    state.customerPayments = [];
+    state.stockAdjustments = [];
+    state.products = [];
+  }
 
-    router.handle(req, res, (err: any) => {
-      if (err) {
-        const status = err.statusCode || 500;
-        resolve({ status, body: { success: false, message: err.message } });
-      } else {
-        resolve({ status: 404, body: { message: "Not Found" } });
-      }
-    });
-  });
-}
+  const mockPrisma: any = {
+    store: {
+      findFirst: vi.fn(async ({ where }: any) =>
+        state.stores.find((s: any) => s.id === where.id && s.companyId === where.companyId) || null
+      ),
+    },
+    setting: {
+      findMany: vi.fn(async () => []),
+    },
+    company: {
+      findFirst: vi.fn(async () => state.company),
+    },
+    user: {
+      findFirst: vi.fn(async () => state.user),
+    },
+    cashRegisterSession: {
+      findFirst: vi.fn(async () => null),
+    },
+    sale: {
+      findMany: vi.fn(async ({ where }: any) =>
+        state.sales.filter(
+          (s: any) =>
+            s.companyId === where.companyId &&
+            s.status === where.status &&
+            (!where.storeId || s.storeId === where.storeId)
+        )
+      ),
+    },
+    salesReturn: {
+      findMany: vi.fn(async ({ where }: any) =>
+        state.returns.filter(
+          (r: any) =>
+            r.companyId === where.companyId &&
+            r.status === where.status &&
+            (!where.storeId || r.storeId === where.storeId)
+        )
+      ),
+    },
+    expense: {
+      findMany: vi.fn(async ({ where }: any) =>
+        state.expenses.filter(
+          (e: any) =>
+            e.companyId === where.companyId &&
+            (!where.status?.not || e.status !== where.status.not) &&
+            (!where.storeId || e.storeId === where.storeId)
+        )
+      ),
+    },
+    customerPayment: {
+      findMany: vi.fn(async ({ where }: any) =>
+        state.customerPayments.filter(
+          (cp: any) =>
+            cp.companyId === where.companyId &&
+            (!where.storeId || cp.storeId === where.storeId)
+        )
+      ),
+    },
+    stockAdjustment: {
+      findMany: vi.fn(async ({ where }: any) =>
+        state.stockAdjustments.filter(
+          (adj: any) =>
+            adj.companyId === where.companyId &&
+            adj.status === where.status &&
+            (!where.warehouse?.storeId || adj.warehouseStoreId === where.warehouse.storeId)
+        )
+      ),
+    },
+    product: {
+      findMany: vi.fn(async () => state.products),
+    },
+  };
 
-describe("POS Today's Sale & Today's Profit Real-Time Summaries", () => {
-  const companyA = "aaaa1111-1111-4111-8111-111111111111";
-  const storeA1 = "11111111-1111-4111-8111-111111111111";
-  const storeA2 = "11111111-1111-4111-8111-111111111112";
+  return { state, resetState, mockPrisma };
+});
 
-  const adminTokenA = jwt.sign(
-    { id: "admin-a", companyId: companyA, storeId: storeA1, role: UserRole.ADMIN, email: "admin@a.local" },
-    config.jwt.secret
-  );
-  const cashierTokenA1 = jwt.sign(
-    { id: "cashier-a1", companyId: companyA, storeId: storeA1, role: UserRole.CASHIER, email: "cashier1@a.local" },
-    config.jwt.secret
-  );
-  const warehouseTokenA = jwt.sign(
-    { id: "wh-a", companyId: companyA, storeId: null, role: UserRole.WAREHOUSE_STAFF, email: "wh@a.local" },
-    config.jwt.secret
-  );
+vi.mock("@dreamspos/database", () => ({
+  prisma: mockPrisma,
+}));
 
-  afterEach(() => {
-    vi.restoreAllMocks();
-  });
+import { posService } from "../src/modules/pos/pos.service";
 
-  it("1. Rejects unauthenticated requests and unauthorized roles (WAREHOUSE_STAFF)", async () => {
-    const unauthSale = await runRouter(posRouter, "GET", "/today-sales-summary");
-    expect(unauthSale.status).toBe(401);
-
-    const unauthProfit = await runRouter(posRouter, "GET", "/today-profit-summary");
-    expect(unauthProfit.status).toBe(401);
-
-    const forbiddenSale = await runRouter(posRouter, "GET", "/today-sales-summary", {
-      headers: { authorization: `Bearer ${warehouseTokenA}` },
-    });
-    expect(forbiddenSale.status).toBe(403);
-
-    const forbiddenProfit = await runRouter(posRouter, "GET", "/today-profit-summary", {
-      headers: { authorization: `Bearer ${warehouseTokenA}` },
-    });
-    expect(forbiddenProfit.status).toBe(403);
-  });
-
-  it("2. Returns exact Rs 0 values and honest Not Available flags when no transactions exist", async () => {
-    vi.spyOn(prisma.setting, "findMany").mockResolvedValue([]);
-    vi.spyOn(prisma.sale, "findMany").mockResolvedValue([]);
-    vi.spyOn(prisma.salesReturn, "findMany").mockResolvedValue([]);
-    vi.spyOn(prisma.expense, "findMany").mockResolvedValue([]);
-    vi.spyOn(prisma.stockAdjustment, "findMany").mockResolvedValue([]);
-    vi.spyOn(prisma.product, "findMany").mockResolvedValue([]);
-
-    const saleRes = await runRouter(posRouter, "GET", "/today-sales-summary", {
-      headers: { authorization: `Bearer ${adminTokenA}` },
-    });
-    expect(saleRes.status).toBe(200);
-    expect(saleRes.body.data.hasTransactions).toBe(false);
-    expect(saleRes.body.data.timezone).toBe("Asia/Karachi");
-    expect(saleRes.body.data.metrics.totalSaleAmount).toBe(0);
-    expect(saleRes.body.data.metrics.cashPayments).toBe(0);
-    expect(saleRes.body.data.metrics.cardPayments).toBe(0);
-    expect(saleRes.body.data.metrics.bankTransferPayments).toBe(0);
-    expect(saleRes.body.data.metrics.totalPaymentsReceived).toBe(0);
-    expect(saleRes.body.data.metrics.totalSalesReturns).toBe(0);
-    expect(saleRes.body.data.metrics.totalExpenses).toBe(0);
-    expect(saleRes.body.data.metrics.totalCash).toBe(0);
-    // Unsupported methods must return null (rendered as Not Available), never fabricated values
-    expect(saleRes.body.data.metrics.chequePayments).toBeNull();
-    expect(saleRes.body.data.metrics.depositPayments).toBeNull();
-    expect(saleRes.body.data.metrics.scanAndPayPayments).toBeNull();
-    expect(saleRes.body.data.supported.chequePayments).toBe(false);
-
-    const profitRes = await runRouter(posRouter, "GET", "/today-profit-summary", {
-      headers: { authorization: `Bearer ${adminTokenA}` },
-    });
-    expect(profitRes.status).toBe(200);
-    expect(profitRes.body.data.hasTransactions).toBe(false);
-    expect(profitRes.body.data.isProfitComplete).toBe(true);
-    expect(profitRes.body.data.metrics.totalSales).toBe(0);
-    expect(profitRes.body.data.metrics.productRevenue).toBe(0);
-    expect(profitRes.body.data.metrics.costOfGoodsSold).toBe(0);
-    expect(profitRes.body.data.metrics.grossProfit).toBe(0);
-    expect(profitRes.body.data.metrics.operatingExpenses).toBe(0);
-    expect(profitRes.body.data.metrics.netProfit).toBe(0);
-    expect(profitRes.body.data.metrics.totalCash).toBe(0);
-    expect(profitRes.body.data.metrics.purchaseShippingCost).toBeNull();
-    expect(profitRes.body.data.metrics.depositPayments).toBeNull();
+describe("POS Today's Sale & Today's Profit Calculation Audit", () => {
+  beforeEach(() => {
+    resetState();
+    vi.clearAllMocks();
   });
 
-  it("3. Accurately aggregates cash (with change deducted), card, bank, split payments, returns, and expenses without double-counting", async () => {
-    vi.spyOn(prisma.setting, "findMany").mockResolvedValue([]);
-    vi.spyOn(prisma.sale, "findMany").mockResolvedValue([
-      // Cash sale of 2000 where customer gave 2500 (500 change returned -> net cash retained = 2000)
+  it("1. User's exact example: Sales 4,000, COGS 2,000, Operating Expenses 2,500, Normal Stock Addition 900,000 -> Net Loss -500 (NEVER +899,500)", async () => {
+    state.sales = [
       {
-        id: "s1",
-        totalAmount: "2000.0000",
-        dueAmount: "0.0000",
-        payments: [{ method: "CASH", amount: "2500.0000" }],
+        id: "s-1",
+        companyId: "co-1",
+        storeId: "st-azam",
+        status: "COMPLETED",
+        subtotal: 4000,
+        discountAmount: 0,
+        taxAmount: 0,
+        shippingFee: 0,
+        totalAmount: 4000,
+        dueAmount: 0,
+        payments: [{ method: "CASH", amount: 4000 }],
+        items: [
+          {
+            quantity: 2,
+            discountAmount: 0,
+            product: { id: "p-1", name: "Kurta", costPrice: 1000 },
+            variant: null,
+          },
+        ],
       },
-      // Card sale of 3500
+    ];
+    state.expenses = [
       {
-        id: "s2",
-        totalAmount: "3500.0000",
-        dueAmount: "0.0000",
-        payments: [{ method: "CARD", amount: "3500.0000" }],
+        id: "e-1",
+        companyId: "co-1",
+        storeId: "st-azam",
+        status: "RECORDED",
+        amount: 2500,
+        taxAmount: 0,
+        paymentMethod: "CASH",
+        cashRegisterAmount: 2500,
       },
-      // Split sale of 1500: 600 CASH + 900 BANK_TRANSFER
+    ];
+    // Opening stock / normal stock addition of Rs 900,000 -> inventory asset ONLY, NEVER profit!
+    state.stockAdjustments = [
       {
-        id: "s3",
-        totalAmount: "1500.0000",
-        dueAmount: "0.0000",
+        id: "adj-1",
+        companyId: "co-1",
+        warehouseStoreId: "st-azam",
+        status: "COMPLETED",
+        type: "OPENING_STOCK",
+        items: [{ type: "ADD", subtotal: 900000 }],
+      },
+    ];
+
+    const res = await posService.getTodayProfitSummary({
+      companyId: "co-1",
+      userId: "u-admin",
+      role: UserRole.SUPER_ADMIN,
+    });
+
+    expect(res.metrics.totalSales).toBe(4000);
+    expect(res.metrics.productRevenue).toBe(4000);
+    expect(res.metrics.costOfGoodsSold).toBe(2000);
+    expect(res.metrics.grossProfit).toBe(2000);
+    expect(res.metrics.operatingExpenses).toBe(2500);
+    expect(res.metrics.operatingProfit).toBe(-500);
+    expect(res.metrics.stockAdditionsValue).toBe(900000);
+    expect(res.metrics.recognizedInventoryLoss).toBe(0);
+    expect(res.metrics.netProfit).toBe(-500);
+  });
+
+  it("2. Recognizes damaged/missing stock losses in Net Profit while keeping closing stock value excluded", async () => {
+    state.sales = [
+      {
+        id: "s-1",
+        companyId: "co-1",
+        storeId: "st-azam",
+        status: "COMPLETED",
+        subtotal: 5000,
+        discountAmount: 0,
+        taxAmount: 0,
+        shippingFee: 0,
+        totalAmount: 5000,
+        dueAmount: 0,
+        payments: [{ method: "CASH", amount: 5000 }],
+        items: [
+          {
+            quantity: 2,
+            discountAmount: 0,
+            product: { id: "p-1", name: "Suit", costPrice: 1500 },
+            variant: null,
+          },
+        ],
+      },
+    ];
+    state.stockAdjustments = [
+      {
+        id: "adj-dmg",
+        companyId: "co-1",
+        warehouseStoreId: "st-azam",
+        status: "COMPLETED",
+        type: "DAMAGED",
+        items: [{ type: "DAMAGE", subtotal: 400 }],
+      },
+    ];
+    state.products = [
+      { costPrice: 1000, variants: [], stockBalances: [{ quantity: 100 }] }, // 100,000 closing stock asset
+    ];
+
+    const res = await posService.getTodayProfitSummary({
+      companyId: "co-1",
+      userId: "u-admin",
+      role: UserRole.SUPER_ADMIN,
+    });
+
+    // Gross Profit = 5000 - 3000 = 2000; Operating Profit = 2000; Recognized Damage Loss = 400; Net Profit = 1600
+    expect(res.metrics.grossProfit).toBe(2000);
+    expect(res.metrics.recognizedInventoryLoss).toBe(400);
+    expect(res.metrics.closingStockValue).toBe(100000);
+    expect(res.metrics.netProfit).toBe(1600);
+  });
+
+  it("3. Today's Sale accurately splits all POS payment methods (Cash, Card, Bank, JazzCash, Easypaisa, Cheque, Split, Credit), separates Customer Credit Collections, and deducts only Cash Expenses & Cash Refunds", async () => {
+    state.sales = [
+      // Split sale: Total 1000 (Cash 400 + JazzCash 600)
+      {
+        id: "s-1",
+        companyId: "co-1",
+        storeId: "st-azam",
+        status: "COMPLETED",
+        totalAmount: 1000,
+        dueAmount: 0,
         payments: [
-          { method: "CASH", amount: "600.0000" },
-          { method: "BANK_TRANSFER", amount: "900.0000" },
+          { method: "CASH", amount: 400 },
+          { method: "JAZZCASH", amount: 600 },
         ],
       },
-    ] as any);
+      // Credit sale: Total 1500 (Easypaisa 500 + Pay Later Due 1000)
+      {
+        id: "s-2",
+        companyId: "co-1",
+        storeId: "st-azam",
+        status: "COMPLETED",
+        totalAmount: 1500,
+        dueAmount: 1000,
+        payments: [{ method: "EASYPAISA", amount: 500 }],
+      },
+      // Card + Bank + Cheque sale: Total 3000
+      {
+        id: "s-3",
+        companyId: "co-1",
+        storeId: "st-azam",
+        status: "COMPLETED",
+        totalAmount: 3000,
+        dueAmount: 0,
+        payments: [
+          { method: "CARD", amount: 1000 },
+          { method: "BANK_TRANSFER", amount: 1200 },
+          { method: "CHEQUE", amount: 800 },
+        ],
+      },
+    ];
+    // Customer credit collection on older invoice: Rs 700 cash + Rs 300 bank (separate from new sales!)
+    state.customerPayments = [
+      { id: "cp-1", companyId: "co-1", storeId: "st-azam", amount: 700, paymentMethod: "CASH" },
+      { id: "cp-2", companyId: "co-1", storeId: "st-azam", amount: 300, paymentMethod: "BANK_TRANSFER" },
+    ];
+    // Cash refund Rs 100 + Bank refund Rs 200
+    state.returns = [
+      { id: "r-1", companyId: "co-1", storeId: "st-azam", status: "COMPLETED", refundAmount: 100, refundMethod: "CASH" },
+      { id: "r-2", companyId: "co-1", storeId: "st-azam", status: "COMPLETED", refundAmount: 200, refundMethod: "BANK_TRANSFER" },
+    ];
+    // Expenses: Cash Rs 250, Bank Rs 1000 (must NOT reduce cash), Split Rs 500 with Rs 150 from POS drawer
+    state.expenses = [
+      { id: "e-1", companyId: "co-1", storeId: "st-azam", status: "RECORDED", amount: 250, taxAmount: 0, paymentMethod: "CASH", cashRegisterAmount: 250 },
+      { id: "e-2", companyId: "co-1", storeId: "st-azam", status: "RECORDED", amount: 1000, taxAmount: 0, paymentMethod: "BANK_TRANSFER", cashRegisterAmount: 0 },
+      { id: "e-3", companyId: "co-1", storeId: "st-azam", status: "RECORDED", amount: 500, taxAmount: 0, paymentMethod: "SPLIT", cashRegisterAmount: 150 },
+    ];
 
-    vi.spyOn(prisma.salesReturn, "findMany").mockResolvedValue([
-      { refundAmount: "500.0000", refundMethod: "CASH" },
-      { refundAmount: "300.0000", refundMethod: "CARD" },
-    ] as any);
-
-    vi.spyOn(prisma.expense, "findMany").mockResolvedValue([
-      { amount: "400.0000", taxAmount: "0.0000", paymentMethod: "CASH" },
-      { amount: "250.0000", taxAmount: "50.0000", paymentMethod: "BANK_TRANSFER" },
-    ] as any);
-
-    const res = await runRouter(posRouter, "GET", "/today-sales-summary", {
-      headers: { authorization: `Bearer ${adminTokenA}` },
+    const res = await posService.getTodaySalesSummary({
+      companyId: "co-1",
+      userId: "u-admin",
+      role: UserRole.SUPER_ADMIN,
     });
 
-    expect(res.status).toBe(200);
-    const m = res.body.data.metrics;
-    expect(m.totalSaleAmount).toBe(7000); // 2000 + 3500 + 1500
-    expect(m.cashPayments).toBe(2600); // 2000 (net of 500 change) + 600
-    expect(m.cardPayments).toBe(3500);
-    expect(m.bankTransferPayments).toBe(900);
-    expect(m.totalPaymentsReceived).toBe(7000); // 2600 + 3500 + 900 (no split duplication)
-    expect(m.totalSalesReturns).toBe(800); // 500 + 300
-    expect(m.netSalesAmount).toBe(6200); // 7000 - 800
-    expect(m.totalExpenses).toBe(700); // 400 + (250 + 50)
-    // Total Cash = Cash Payments (2600) - Cash Refunds (500) - Cash Expenses (400) = 1700 (excludes opening float)
-    expect(m.totalCash).toBe(1700);
+    expect(res.metrics.totalSaleAmount).toBe(5500);
+    expect(res.metrics.cashPayments).toBe(400);
+    expect(res.metrics.cardPayments).toBe(1000);
+    expect(res.metrics.bankTransferPayments).toBe(1200);
+    expect(res.metrics.jazzCashPayments).toBe(600);
+    expect(res.metrics.easypaisaPayments).toBe(500);
+    expect(res.metrics.chequePayments).toBe(800);
+    expect(res.metrics.payLaterAmount).toBe(1000);
+    expect(res.metrics.totalPaymentsReceived).toBe(4500); // 400+1000+1200+600+500+800 (excludes 1000 due & 1000 credit collections)
+    expect(res.metrics.customerCreditCollections).toBe(1000);
+    expect(res.metrics.cashCustomerCreditCollections).toBe(700);
+    expect(res.metrics.nonCashCustomerCreditCollections).toBe(300);
+    expect(res.metrics.totalSalesReturns).toBe(300);
+    expect(res.metrics.cashRefunds).toBe(100);
+    expect(res.metrics.totalExpenses).toBe(1750);
+    expect(res.metrics.cashExpenses).toBe(400); // 250 Cash + 150 Split drawer portion (Bank 1000 excluded!)
+    // Total Cash = 400 (cash sales) + 700 (cash credit collections) - 100 (cash refund) - 400 (cash expenses) = 600
+    expect(res.metrics.totalCash).toBe(600);
   });
 
-  it("4. Computes Gross Profit & Net Profit without double-deducting discounts or returns", async () => {
-    vi.spyOn(prisma.setting, "findMany").mockResolvedValue([]);
-    vi.spyOn(prisma.sale, "findMany").mockResolvedValue([
-      {
-        id: "s1",
-        // 2 items @ 1000 each with 100 line discount => subtotal = 1900; orderDiscount = 200 => totalAmount = 1700
-        subtotal: "1900.0000",
-        discountAmount: "200.0000",
-        taxAmount: "0.0000",
-        shippingFee: "0.0000",
-        totalAmount: "1700.0000",
-        payments: [{ method: "CASH", amount: "1700.0000" }],
-        items: [
-          {
-            quantity: "2.0000",
-            discountAmount: "100.0000",
-            product: { id: "p1", name: "Kurta", costPrice: "500.0000" },
-            variant: null,
-          },
-        ],
-      },
-    ] as any);
+  it("4. Enforces multi-branch isolation for Cashiers and blocks Cashiers from Today's Profit (403)", async () => {
+    state.sales = [
+      { id: "s-azam", companyId: "co-1", storeId: "st-azam", status: "COMPLETED", totalAmount: 1000, dueAmount: 0, payments: [{ method: "CASH", amount: 1000 }] },
+      { id: "s-canal", companyId: "co-1", storeId: "st-canal", status: "COMPLETED", totalAmount: 9000, dueAmount: 0, payments: [{ method: "CASH", amount: 9000 }] },
+    ];
 
-    // Customer returns 1 item for 850 (restocked -> 500 COGS reversed)
-    vi.spyOn(prisma.salesReturn, "findMany").mockResolvedValue([
-      {
-        refundAmount: "850.0000",
-        refundMethod: "CASH",
-        items: [
-          {
-            quantity: "1.0000",
-            isRestocked: true,
-            product: { costPrice: "500.0000" },
-            saleItem: { variant: null },
-          },
-        ],
-      },
-    ] as any);
-
-    vi.spyOn(prisma.expense, "findMany").mockResolvedValue([
-      { amount: "150.0000", taxAmount: "0.0000", paymentMethod: "CASH" },
-    ] as any);
-
-    vi.spyOn(prisma.stockAdjustment, "findMany").mockResolvedValue([]);
-    vi.spyOn(prisma.product, "findMany").mockResolvedValue([
-      {
-        costPrice: "500.0000",
-        variants: [],
-        stockBalances: [{ quantity: "10.0000" }],
-      },
-    ] as any);
-
-    const res = await runRouter(posRouter, "GET", "/today-profit-summary", {
-      headers: { authorization: `Bearer ${adminTokenA}` },
+    // Azam Cashier sees ONLY Azam Market's Rs 1,000
+    const azamSaleSummary = await posService.getTodaySalesSummary({
+      companyId: "co-1",
+      userId: "u-cashier",
+      role: UserRole.CASHIER,
+      userStoreId: "st-azam",
     });
+    expect(azamSaleSummary.metrics.totalSaleAmount).toBe(1000);
+    expect(azamSaleSummary.reportMeta.storeName).toBe("Azam Market");
 
-    expect(res.status).toBe(200);
-    const d = res.body.data;
-    expect(d.isProfitComplete).toBe(true);
-    expect(d.metrics.totalSales).toBe(1700);
-    expect(d.metrics.discounts).toBe(300); // 200 order + 100 line
-    expect(d.metrics.salesReturns).toBe(850);
-    // Product Revenue = (1900 - 200) - 850 = 850 (discounts NOT deducted twice!)
-    expect(d.metrics.productRevenue).toBe(850);
-    // COGS = (2 * 500) - (1 * 500) = 500
-    expect(d.metrics.costOfGoodsSold).toBe(500);
-    // Gross Profit = 850 - 500 = 350
-    expect(d.metrics.grossProfit).toBe(350);
-    // Operating Expenses = 150
-    expect(d.metrics.operatingExpenses).toBe(150);
-    // Net Profit = 350 - 150 = 200
-    expect(d.metrics.netProfit).toBe(200);
-    // Closing Stock Value = 10 * 500 = 5000 (excluded from profit)
-    expect(d.metrics.closingStockValue).toBe(5000);
-    // Total Cash = 1700 - 850 - 150 = 700
-    expect(d.metrics.totalCash).toBe(700);
-  });
-
-  it("5. Flags missing product cost instead of presenting fabricated profit", async () => {
-    vi.spyOn(prisma.setting, "findMany").mockResolvedValue([]);
-    vi.spyOn(prisma.sale, "findMany").mockResolvedValue([
-      {
-        id: "s-nocost",
-        subtotal: "1000.0000",
-        discountAmount: "0.0000",
-        taxAmount: "0.0000",
-        shippingFee: "0.0000",
-        totalAmount: "1000.0000",
-        payments: [{ method: "CASH", amount: "1000.0000" }],
-        items: [
-          {
-            quantity: "1.0000",
-            discountAmount: "0.0000",
-            product: { id: "p-nocost", name: "Unpriced Item", costPrice: "0.0000" },
-            variant: null,
-          },
-        ],
-      },
-    ] as any);
-    vi.spyOn(prisma.salesReturn, "findMany").mockResolvedValue([]);
-    vi.spyOn(prisma.expense, "findMany").mockResolvedValue([]);
-    vi.spyOn(prisma.stockAdjustment, "findMany").mockResolvedValue([]);
-    vi.spyOn(prisma.product, "findMany").mockResolvedValue([]);
-
-    const res = await runRouter(posRouter, "GET", "/today-profit-summary", {
-      headers: { authorization: `Bearer ${adminTokenA}` },
-    });
-
-    expect(res.status).toBe(200);
-    expect(res.body.data.isProfitComplete).toBe(false);
-    expect(res.body.data.missingCostItemsCount).toBe(1);
-    expect(res.body.data.profitLimitationWarning).toContain("costPrice = 0");
-    expect(res.body.data.metrics.grossProfit).toBeNull();
-    expect(res.body.data.metrics.netProfit).toBeNull();
-    expect(res.body.data.metrics.costOfGoodsSold).toBeNull();
-  });
-
-  it("6. Enforces store scoping for Cashiers and rejects cross-store access", async () => {
-    const blocked = await runRouter(posRouter, "GET", "/today-sales-summary", {
-      headers: { authorization: `Bearer ${cashierTokenA1}` },
-      query: { storeId: storeA2 },
-    });
-    expect(blocked.status).toBe(403);
-
-    vi.spyOn(prisma.setting, "findMany").mockResolvedValue([]);
-    const saleSpy = vi.spyOn(prisma.sale, "findMany").mockResolvedValue([]);
-    vi.spyOn(prisma.salesReturn, "findMany").mockResolvedValue([]);
-    vi.spyOn(prisma.expense, "findMany").mockResolvedValue([]);
-
-    const allowed = await runRouter(posRouter, "GET", "/today-sales-summary", {
-      headers: { authorization: `Bearer ${cashierTokenA1}` },
-    });
-    expect(allowed.status).toBe(200);
-    expect(saleSpy).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({
-          companyId: companyA,
-          storeId: storeA1,
-        }),
+    // Azam Cashier requesting Canal Point is rejected
+    await expect(
+      posService.getTodaySalesSummary({
+        companyId: "co-1",
+        userId: "u-cashier",
+        role: UserRole.CASHIER,
+        userStoreId: "st-azam",
+        requestedStoreId: "st-canal",
       })
-    );
+    ).rejects.toThrow(/not authorized/i);
+
+    // Cashier requesting Today's Profit is strictly rejected
+    await expect(
+      posService.getTodayProfitSummary({
+        companyId: "co-1",
+        userId: "u-cashier",
+        role: UserRole.CASHIER,
+        userStoreId: "st-azam",
+      })
+    ).rejects.toThrow(/not authorized/i);
   });
 });

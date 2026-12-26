@@ -127,17 +127,30 @@ export function exportProductsToPdf(products, filters = {}) {
  * Exports real filtered product records into a valid .xlsx workbook with numeric types
  * and formula-injection sanitization.
  */
-export function exportProductsToExcel(products) {
-  const rows = products.map((p) => ({
-    SKU: escapeSpreadsheetCell(p.sku || ""),
-    "Product Name": escapeSpreadsheetCell(p.name || ""),
-    Category: escapeSpreadsheetCell(p.category || ""),
-    Brand: escapeSpreadsheetCell(p.brand || ""),
-    "Selling Price (PKR)": Number(p.sellingPrice || 0),
-    Unit: escapeSpreadsheetCell(p.unit || "Pc"),
-    "Stock Quantity": Number(p.totalStock ?? p.stockQuantity ?? 0),
-    Status: escapeSpreadsheetCell(p.status || "Active"),
-  }));
+export function exportProductsToExcel(products, options = {}) {
+  const includeCostAndTiers = options.includeSensitivePricing !== false;
+  const rows = products.map((p) => {
+    const row = {
+      SKU: escapeSpreadsheetCell(p.sku || ""),
+      "Product Name": escapeSpreadsheetCell(p.name || ""),
+      Category: escapeSpreadsheetCell(p.category || ""),
+      Brand: escapeSpreadsheetCell(p.brand || ""),
+    };
+    if (includeCostAndTiers && p.costPrice !== undefined && p.costPrice !== null) {
+      row["Cost Price (PKR)"] = Number(p.costPrice || 0);
+    }
+    if (includeCostAndTiers && p.superWholesalePrice !== undefined && p.superWholesalePrice !== null) {
+      row["Super Wholesale Price (PKR)"] = Number(p.superWholesalePrice);
+    }
+    if (includeCostAndTiers && p.wholesalePrice !== undefined && p.wholesalePrice !== null) {
+      row["Wholesale Price (PKR)"] = Number(p.wholesalePrice);
+    }
+    row["Retail / Walk-in Price (PKR)"] = Number(p.sellingPrice || 0);
+    row.Unit = escapeSpreadsheetCell(p.unit || "Pc");
+    row["Stock Quantity"] = Number(p.totalStock ?? p.stockQuantity ?? 0);
+    row.Status = escapeSpreadsheetCell(p.status || "Active");
+    return row;
+  });
 
   const worksheet = XLSX.utils.json_to_sheet(rows);
   worksheet["!cols"] = [
@@ -170,6 +183,8 @@ export function downloadProductImportTemplate() {
       "brand",
       "unit",
       "costPrice",
+      "superWholesalePrice",
+      "wholesalePrice",
       "sellingPrice",
       "stockQty",
       "taxRate",
@@ -191,7 +206,8 @@ export function downloadProductImportTemplate() {
 /**
  * Parses an uploaded CSV or Excel (.xlsx/.xls) file into normalized product rows with row-level validation.
  */
-export async function parseProductImportFile(file) {
+export async function parseProductImportFile(file, options = {}) {
+  const customerPricingEnabled = Boolean(options?.customerPricingEnabled);
   const buffer = await file.arrayBuffer();
   const workbook = XLSX.read(buffer, { type: "array" });
   const firstSheetName = workbook.SheetNames[0];
@@ -225,7 +241,20 @@ export async function parseProductImportFile(file) {
     const brand = String(normalizeKey(raw, ["brand", "brandname"])).trim();
     const unit = String(normalizeKey(raw, ["unit", "unitname", "uom"])).trim() || "Pc";
     const costRaw = normalizeKey(raw, ["costprice", "cost", "purchaseprice"]);
-    const priceRaw = normalizeKey(raw, ["sellingprice", "price", "saleprice"]);
+    const superWholesaleRaw = normalizeKey(raw, [
+      "superwholesaleprice",
+      "superwholesale",
+      "superwholesalepricepkr",
+    ]);
+    const wholesaleRaw = normalizeKey(raw, ["wholesaleprice", "wholesale", "wholesalepricepkr"]);
+    const priceRaw = normalizeKey(raw, [
+      "sellingprice",
+      "retailprice",
+      "retailwalkinprice",
+      "retailwalkinpricepkr",
+      "price",
+      "saleprice",
+    ]);
     const stockRaw = normalizeKey(raw, ["stockqty", "stock", "openingstock", "quantity", "qty"]);
     const taxRaw = normalizeKey(raw, ["taxrate", "tax"]);
     const alertRaw = normalizeKey(raw, ["alertquantity", "alertqty", "minstock"]);
@@ -235,6 +264,8 @@ export async function parseProductImportFile(file) {
     const color = String(normalizeKey(raw, ["color", "colour"])).trim();
 
     const costPrice = costRaw === "" ? 0 : Number(costRaw);
+    const superWholesalePrice = superWholesaleRaw === "" ? null : Number(superWholesaleRaw);
+    const wholesalePrice = wholesaleRaw === "" ? null : Number(wholesaleRaw);
     const sellingPrice = priceRaw === "" ? NaN : Number(priceRaw);
     const stockQty = stockRaw === "" ? 0 : Number(stockRaw);
     const taxRate = taxRaw === "" ? 0 : Number(taxRaw);
@@ -249,10 +280,55 @@ export async function parseProductImportFile(file) {
       seenSkus.add(k);
     }
     if (!Number.isFinite(sellingPrice) || sellingPrice < 0) {
-      rowErrors.push("Valid non-negative Selling Price is required");
+      rowErrors.push("Valid non-negative Retail / Walk-in Selling Price is required");
     }
     if (!Number.isFinite(costPrice) || costPrice < 0) {
       rowErrors.push("Cost Price must be non-negative");
+    }
+    if (customerPricingEnabled) {
+      if (costPrice <= 0) rowErrors.push("Cost Price must be greater than 0");
+      if (superWholesalePrice === null || !Number.isFinite(superWholesalePrice) || superWholesalePrice < 0) {
+        rowErrors.push("Super Wholesale Price is required");
+      }
+      if (wholesalePrice === null || !Number.isFinite(wholesalePrice) || wholesalePrice < 0) {
+        rowErrors.push("Wholesale Price is required");
+      }
+    } else {
+      if (superWholesalePrice !== null && (!Number.isFinite(superWholesalePrice) || superWholesalePrice < 0)) {
+        rowErrors.push("Super Wholesale Price must be a valid non-negative number");
+      }
+      if (wholesalePrice !== null && (!Number.isFinite(wholesalePrice) || wholesalePrice < 0)) {
+        rowErrors.push("Wholesale Price must be a valid non-negative number");
+      }
+    }
+
+    if (Number.isFinite(costPrice) && Number.isFinite(sellingPrice) && sellingPrice < costPrice) {
+      rowErrors.push("Selling Price cannot be lower than Cost Price");
+    }
+    if (
+      superWholesalePrice !== null &&
+      Number.isFinite(superWholesalePrice) &&
+      Number.isFinite(costPrice) &&
+      superWholesalePrice < costPrice
+    ) {
+      rowErrors.push("Super Wholesale Price cannot be lower than Cost Price");
+    }
+    if (
+      wholesalePrice !== null &&
+      Number.isFinite(wholesalePrice) &&
+      superWholesalePrice !== null &&
+      Number.isFinite(superWholesalePrice) &&
+      wholesalePrice < superWholesalePrice
+    ) {
+      rowErrors.push("Wholesale Price cannot be lower than Super Wholesale Price");
+    }
+    if (
+      wholesalePrice !== null &&
+      Number.isFinite(wholesalePrice) &&
+      Number.isFinite(sellingPrice) &&
+      sellingPrice < wholesalePrice
+    ) {
+      rowErrors.push("Retail / Walk-in Price cannot be lower than Wholesale Price");
     }
     if (!Number.isFinite(stockQty) || stockQty < 0) {
       rowErrors.push("Stock Qty must be non-negative");
@@ -266,6 +342,10 @@ export async function parseProductImportFile(file) {
       brand,
       unit,
       costPrice: Number.isFinite(costPrice) ? costPrice : 0,
+      ...(superWholesalePrice !== null && Number.isFinite(superWholesalePrice)
+        ? { superWholesalePrice }
+        : {}),
+      ...(wholesalePrice !== null && Number.isFinite(wholesalePrice) ? { wholesalePrice } : {}),
       sellingPrice: Number.isFinite(sellingPrice) ? sellingPrice : 0,
       stockQty: Number.isFinite(stockQty) ? stockQty : 0,
       taxRate: Number.isFinite(taxRate) ? taxRate : 0,
@@ -1119,7 +1199,7 @@ export function exportStockTransfersToPdf(rows, filters = {}) {
  * Exports real filtered Stock Transfer records into a valid .xlsx workbook with numeric quantities
  * and formula-injection escaping.
  */
-export function exportStockTransfersToExcel(rows) {
+export function exportStockTransfersToExcel(rows, filters = {}) {
   const data = rows.map((r) => ({
     "Transfer Reference": escapeSpreadsheetCell(r.refNumber || r.transferNumber || ""),
     "Date & Time": escapeSpreadsheetCell(r.dateTimeDisplay || r.date || ""),
@@ -1135,12 +1215,12 @@ export function exportStockTransfersToExcel(rows) {
   const worksheet = XLSX.utils.json_to_sheet(data);
   worksheet["!cols"] = [
     { wch: 20 },
-    { wch: 14 },
+    { wch: 18 },
     { wch: 24 },
     { wch: 24 },
     { wch: 18 },
-    { wch: 24 },
     { wch: 14 },
+    { wch: 16 },
     { wch: 20 },
     { wch: 30 },
   ];
@@ -1148,7 +1228,10 @@ export function exportStockTransfersToExcel(rows) {
   const workbook = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(workbook, worksheet, "Stock Transfers");
 
-  const dateTag = new Date().toISOString().slice(0, 10);
+  const dateTag =
+    filters.fromDate || filters.toDate
+      ? `${filters.fromDate || "start"}_to_${filters.toDate || "end"}`
+      : new Date().toISOString().slice(0, 10);
   XLSX.writeFile(workbook, `MR-BILAL-Stock-Transfers-${dateTag}.xlsx`);
 }
 
@@ -3654,6 +3737,13 @@ export function exportExpensesToPdf(rows, filters = {}) {
   doc.setFont("helvetica", "normal");
   doc.setFontSize(9.5);
   const filterParts = [];
+  if (filters.fromDate && filters.toDate) {
+    filterParts.push(`Date Range: ${filters.fromDate} to ${filters.toDate}`);
+  } else if (filters.fromDate) {
+    filterParts.push(`From: ${filters.fromDate}`);
+  } else if (filters.toDate) {
+    filterParts.push(`Up to: ${filters.toDate}`);
+  }
   if (filters.categoryName && filters.categoryName !== "ALL") {
     filterParts.push(`Category: ${filters.categoryName}`);
   }
@@ -3663,9 +3753,10 @@ export function exportExpensesToPdf(rows, filters = {}) {
   if (filters.search) {
     filterParts.push(`Search: "${filters.search}"`);
   }
+  const grandTotal = rows.reduce((sum, e) => sum + Number(e.totalAmountNum ?? e.amountNum ?? 0), 0);
   const filterSuffix = filterParts.length ? `   |   ${filterParts.join(" | ")}` : "";
   doc.text(
-    `Generated: ${new Date().toLocaleString("en-PK")}   |   Total Expenses: ${rows.length}${filterSuffix}`,
+    `Generated: ${new Date().toLocaleString("en-PK")}   |   Total Expenses: ${rows.length}   |   Filtered Total: Rs ${grandTotal.toLocaleString("en-PK", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}${filterSuffix}`,
     36,
     48
   );
@@ -3734,7 +3825,7 @@ export function exportExpensesToPdf(rows, filters = {}) {
   doc.save(`MR_BILAL_Expenses_${dateTag}.pdf`);
 }
 
-export function exportExpensesToExcel(rows) {
+export function exportExpensesToExcel(rows, filters = {}) {
   const data = rows.map((e) => ({
     "Expense Reference": escapeSpreadsheetCell(e.reference || e.expenseNumber || ""),
     "Category Name": escapeSpreadsheetCell(e.categoryName || ""),
@@ -3765,8 +3856,126 @@ export function exportExpensesToExcel(rows) {
   const workbook = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(workbook, worksheet, "Expenses");
 
-  const dateTag = new Date().toISOString().slice(0, 10);
-  XLSX.writeFile(workbook, `MR_BILAL_Expenses_${dateTag}.xlsx`);
+  const rangeTag =
+    filters.fromDate || filters.toDate
+      ? `${filters.fromDate || "start"}_to_${filters.toDate || "end"}`
+      : new Date().toISOString().slice(0, 10);
+  XLSX.writeFile(workbook, `MR_BILAL_Expenses_${rangeTag}.xlsx`);
+}
+
+// ─── ACCOUNT STATEMENT ───────────────────────────────────────────────────────
+
+export function exportAccountStatementToPdf(rows, filters = {}) {
+  const doc = new jsPDF({ orientation: "landscape", unit: "pt", format: "a4" });
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+
+  doc.setFillColor(14, 27, 66);
+  doc.rect(0, 0, pageWidth, 64, "F");
+
+  doc.setTextColor(255, 255, 255);
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(18);
+  doc.text("M. BILAL — ACCOUNT STATEMENT", 36, 30);
+
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(9.5);
+  const rangeLabel =
+    filters.fromDate && filters.toDate
+      ? `Date Range: ${filters.fromDate} to ${filters.toDate}`
+      : filters.fromDate
+        ? `From: ${filters.fromDate}`
+        : filters.toDate
+          ? `Up to: ${filters.toDate}`
+          : "All Dates";
+
+  const totalCredits = rows
+    .filter((r) => r.Transaction_Type === "CREDIT")
+    .reduce((sum, r) => sum + Number(r.amountNum ?? 0), 0);
+  const totalDebits = rows
+    .filter((r) => r.Transaction_Type === "DEBIT")
+    .reduce((sum, r) => sum + Number(r.amountNum ?? 0), 0);
+
+  const filterParts = [rangeLabel];
+  if (filters.category && filters.category !== "ALL") filterParts.push(`Category: ${filters.category}`);
+  if (filters.paymentStatus && filters.paymentStatus !== "ALL") filterParts.push(`Payment: ${filters.paymentStatus}`);
+  if (filters.type && filters.type !== "ALL") filterParts.push(`Type: ${filters.type}`);
+  if (filters.search) filterParts.push(`Search: "${filters.search}"`);
+
+  doc.text(
+    `Generated: ${new Date().toLocaleString("en-PK")}   |   ${filterParts.join(" | ")}   |   Entries: ${rows.length}   |   Credits: Rs ${totalCredits.toLocaleString("en-PK", { minimumFractionDigits: 2 })}   |   Debits: Rs ${totalDebits.toLocaleString("en-PK", { minimumFractionDigits: 2 })}`,
+    36,
+    48
+  );
+
+  autoTable(doc, {
+    startY: 78,
+    head: [["#", "Reference Number", "Date", "Category", "Description", "Amount (PKR)", "Type"]],
+    body: rows.map((r, i) => [
+      i + 1,
+      r.Reference_Number || "—",
+      r.Date || "—",
+      r.Category || "—",
+      r.Description || "—",
+      r.Amount || `Rs ${Number(r.amountNum || 0).toFixed(2)}`,
+      r.Transaction_Type || "—",
+    ]),
+    styles: { fontSize: 8.5, cellPadding: 5, textColor: [30, 41, 59] },
+    headStyles: { fillColor: [16, 30, 64], textColor: [255, 255, 255], fontStyle: "bold" },
+    alternateRowStyles: { fillColor: [244, 247, 252] },
+    columnStyles: {
+      0: { cellWidth: 28, halign: "center" },
+      1: { cellWidth: 120 },
+      2: { cellWidth: 85, halign: "center" },
+      3: { cellWidth: 115 },
+      4: { cellWidth: 245 },
+      5: { cellWidth: 105, halign: "right" },
+      6: { cellWidth: 72, halign: "center" },
+    },
+    margin: { left: 36, right: 36 },
+    didDrawPage: (data) => {
+      doc.setFontSize(8);
+      doc.setTextColor(90, 100, 120);
+      doc.text("M. BILAL POS — Account Statement (Powered by Blank Slate Technology Pvt. Ltd.)", 36, pageHeight - 20);
+      doc.text(`Page ${data.pageNumber}`, pageWidth - 70, pageHeight - 20);
+    },
+  });
+
+  const rangeTag =
+    filters.fromDate || filters.toDate
+      ? `${filters.fromDate || "start"}_to_${filters.toDate || "end"}`
+      : new Date().toISOString().slice(0, 10);
+  doc.save(`MR_BILAL_Account_Statement_${rangeTag}.pdf`);
+}
+
+export function exportAccountStatementToExcel(rows, filters = {}) {
+  const data = rows.map((r) => ({
+    "Reference Number": escapeSpreadsheetCell(r.Reference_Number || ""),
+    "Date": escapeSpreadsheetCell(r.Date || ""),
+    "Category": escapeSpreadsheetCell(r.Category || ""),
+    "Description": escapeSpreadsheetCell(r.Description || ""),
+    "Amount (PKR)": Number(r.amountNum ?? 0),
+    "Type": escapeSpreadsheetCell(r.Transaction_Type || ""),
+  }));
+
+  const worksheet = XLSX.utils.json_to_sheet(data);
+  worksheet["!cols"] = [
+    { wch: 22 },
+    { wch: 14 },
+    { wch: 20 },
+    { wch: 36 },
+    { wch: 16 },
+    { wch: 14 },
+  ];
+
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, worksheet, "Account Statement");
+
+  const rangeTag =
+    filters.fromDate || filters.toDate
+      ? `${filters.fromDate || "start"}_to_${filters.toDate || "end"}`
+      : new Date().toISOString().slice(0, 10);
+  XLSX.writeFile(workbook, `MR_BILAL_Account_Statement_${rangeTag}.xlsx`);
 }
 
 // ─── EXPENSE CATEGORIES ──────────────────────────────────────────────────────

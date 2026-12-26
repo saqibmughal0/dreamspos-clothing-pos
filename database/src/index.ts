@@ -15,3 +15,4 @@ global.prisma = prisma;
 
 export * from "@prisma/client";
 export * from "./archivedProductCleanup";
+export * from "./handoverCleanup";

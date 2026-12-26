@@ -18,17 +18,17 @@ const PHONE_CHARS_RE = /^\+?[\d\s()-]{7,20}$/;
 const CUSTOMER_TYPE_OPTIONS = [
   { value: "SUPER_WHOLESALE", label: "Super Wholesale" },
   { value: "WHOLESALE", label: "Wholesale" },
-  { value: "WALK_IN", label: "Walk-in Customer" },
+  { value: "WALK_IN", label: "Retail / Walk-in" },
 ];
 
 const CUSTOMER_TYPE_LABELS = {
   SUPER_WHOLESALE: "Super Wholesale",
   WHOLESALE: "Wholesale",
-  WALK_IN: "Walk-in Customer",
+  WALK_IN: "Retail / Walk-in",
 };
 
 function formatCustomerType(val) {
-  return CUSTOMER_TYPE_LABELS[val] || "Not Assigned";
+  return CUSTOMER_TYPE_LABELS[val] || "Retail / Walk-in";
 }
 
 function getCustomerTypeBadgeClass(val) {
@@ -978,15 +978,23 @@ const Customers = () => {
                     </div>
                     <div className="col-md-6 mb-3">
                       <label className="form-label">
-                        Customer Type <span className="text-danger ms-1">*</span>
+                        Customer Category <span className="text-danger ms-1">*</span>
                       </label>
                       <select
                         className="form-select"
-                        value={addForm.customerType}
+                        value={addForm.customerType || "WALK_IN"}
+                        disabled={(() => {
+                          try {
+                            const u = JSON.parse(localStorage.getItem("user") || "{}");
+                            return String(u?.role || "").toUpperCase() === "CASHIER";
+                          } catch {
+                            return false;
+                          }
+                        })()}
                         onChange={(e) => setAddForm({ ...addForm, customerType: e.target.value })}
                         required
                       >
-                        <option value="">Select Customer Type</option>
+                        <option value="">Select Customer Category</option>
                         {CUSTOMER_TYPE_OPTIONS.map((opt) => (
                           <option key={opt.value} value={opt.value}>
                             {opt.label}

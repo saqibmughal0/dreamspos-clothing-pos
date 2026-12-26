@@ -1,9 +1,16 @@
 import { prisma } from "@dreamspos/database";
 import { UserRole } from "@dreamspos/shared";
 import { addMoney, subMoney, mulMoney, roundMoney } from "../../utils/decimal";
+import {
+  assertLinesRespectPricingFloor,
+  normalizePricingCategory,
+  resolveProductPricingForCustomer,
+} from "../../utils/customerPricing";
+import { settingsService } from "../settings/settings.service";
 import { AppError, BadRequestError, ForbiddenError, NotFoundError } from "../../utils/errors";
 import { isMultiBranchRole, resolveAuthorizedStoreScope } from "../../utils/branchScope";
 import { postLedgerEntryTx } from "../customer-credit/customerCredit.service";
+import { parseKarachiDateRange } from "../finance/finance.service";
 
 function roundQty(v: number): number {
   return Math.round((Number(v || 0) + Number.EPSILON) * 10000) / 10000;
@@ -12,19 +19,42 @@ function roundQty(v: number): number {
 export class SalesOrderService {
   async listOrders(
     companyId: string,
-    scope: { role: UserRole; userStoreId?: string | null },
-    filters: { status?: string; storeId?: string; search?: string } = {}
+    scope: { role: UserRole; userStoreId?: string | null; branchScope?: string | null },
+    filters: {
+      status?: string;
+      storeId?: string;
+      search?: string;
+      fromDate?: string;
+      toDate?: string;
+      page?: number;
+      limit?: number;
+    } = {}
   ) {
+    const rawStoreId = typeof filters.storeId === "string" ? filters.storeId.trim() : "";
+    const requestedStoreId = rawStoreId && rawStoreId.toUpperCase() !== "ALL" ? rawStoreId : undefined;
+
     const effectiveStoreId = resolveAuthorizedStoreScope(
       scope.role,
       scope.userStoreId,
-      filters.storeId,
-      "You are not authorized to view sales orders for another branch."
+      requestedStoreId,
+      "You are not authorized to view sales orders for another branch.",
+      scope.branchScope
     );
+
+    const dateRange = parseKarachiDateRange(filters.fromDate, filters.toDate);
+    const page = Math.max(1, filters.page || 1);
+    const limit = Math.min(500, Math.max(1, filters.limit || 150));
+    const skip = (page - 1) * limit;
 
     const where: any = { companyId };
     if (effectiveStoreId) where.storeId = effectiveStoreId;
     if (filters.status && filters.status !== "ALL") where.status = filters.status;
+    if (dateRange.gte || dateRange.lte) {
+      where.orderDate = {
+        ...(dateRange.gte ? { gte: dateRange.gte } : {}),
+        ...(dateRange.lte ? { lte: dateRange.lte } : {}),
+      };
+    }
     if (filters.search && filters.search.trim()) {
       const q = filters.search.trim();
       where.OR = [
@@ -35,20 +65,35 @@ export class SalesOrderService {
       ];
     }
 
-    const rows = await prisma.salesOrder.findMany({
-      where,
-      include: {
-        store: { select: { id: true, name: true } },
-        warehouse: { select: { id: true, name: true } },
-        customer: { select: { id: true, name: true, phone: true, advanceBalance: true, discountType: true, discountPercent: true } },
-        items: { include: { product: { include: { unit: true } } } },
-        fulfillments: { orderBy: { createdAt: "desc" } },
-      },
-      orderBy: { createdAt: "desc" },
-      take: 150,
-    });
+    const [rows, total] = await Promise.all([
+      prisma.salesOrder.findMany({
+        where,
+        include: {
+          store: { select: { id: true, name: true } },
+          warehouse: { select: { id: true, name: true } },
+          customer: { select: { id: true, name: true, phone: true, advanceBalance: true, discountType: true, discountPercent: true } },
+          items: { include: { product: { include: { unit: true } } } },
+          fulfillments: { orderBy: { createdAt: "desc" } },
+        },
+        orderBy: { orderDate: "desc" },
+        skip,
+        take: limit,
+      }),
+      prisma.salesOrder.count({ where }),
+    ]);
 
-    return { items: rows.map((o) => this.formatOrder(o)) };
+    return {
+      items: rows.map((o) => this.formatOrder(o)),
+      meta: {
+        total,
+        page,
+        limit,
+        totalPages: Math.ceil(total / limit),
+        fromDate: dateRange.fromDate || null,
+        toDate: dateRange.toDate || null,
+        timezone: "Asia/Karachi",
+      },
+    };
   }
 
   async createOrder(
@@ -101,15 +146,51 @@ export class SalesOrderService {
     });
     const prodMap = new Map(products.map((p) => [p.id, p]));
 
+    const customerPricingEnabled = await settingsService.isCustomerPricingEnabled(companyId);
+    const customerPricingCategory = normalizePricingCategory((customer as any)?.customerType);
+
     let grossAmount = 0;
     let itemDiscountTotal = 0;
     let subtotal = 0;
+    const floorCheckLines: Array<{
+      productName: string;
+      quantity: number;
+      unitPrice: number;
+      minPermittedUnitPrice: number;
+      lineDiscount: number;
+      appliedPricingCategory: any;
+    }> = [];
     const itemCreates = input.items.map((req) => {
       const prod = prodMap.get(req.productId);
       if (!prod) throw new NotFoundError(`Product not found: ${req.productId}`);
       const qty = Number(req.orderedQty || 0);
       if (!Number.isFinite(qty) || qty <= 0) throw new BadRequestError("Ordered quantity must be greater than zero.");
-      const unitPrice = roundMoney(req.unitPrice !== undefined ? Number(req.unitPrice) : Number(prod.sellingPrice || 0));
+
+      let unitPrice = roundMoney(req.unitPrice !== undefined ? Number(req.unitPrice) : Number(prod.sellingPrice || 0));
+      let minPermitted = Number(prod.costPrice || 0);
+      let appliedCat: any = null;
+      if (customerPricingEnabled) {
+        const resolved = resolveProductPricingForCustomer(
+          {
+            name: prod.name,
+            costPrice: prod.costPrice,
+            superWholesalePrice: (prod as any).superWholesalePrice,
+            wholesalePrice: (prod as any).wholesalePrice,
+            sellingPrice: prod.sellingPrice,
+          },
+          customerPricingCategory,
+          true
+        );
+        if (!resolved.hasValidPricing) {
+          throw new BadRequestError(
+            `Pricing tiers are missing or invalid for "${prod.name}". Configure all required pricing tiers before creating a sales order.`
+          );
+        }
+        unitPrice = roundMoney(resolved.defaultUnitPrice);
+        minPermitted = resolved.minPermittedUnitPrice;
+        appliedCat = resolved.appliedPricingCategory;
+      }
+
       const perUnitDisc = roundMoney(Math.max(0, Number(req.perUnitDiscount || 0)));
       if (perUnitDisc > unitPrice) throw new BadRequestError("Item Disc / Pcs cannot exceed unit price.");
       const lineGross = mulMoney(qty, unitPrice);
@@ -119,6 +200,15 @@ export class SalesOrderService {
       grossAmount = addMoney(grossAmount, lineGross);
       itemDiscountTotal = addMoney(itemDiscountTotal, lineDisc);
       subtotal = addMoney(subtotal, lineNet);
+
+      floorCheckLines.push({
+        productName: prod.name,
+        quantity: qty,
+        unitPrice,
+        minPermittedUnitPrice: minPermitted,
+        lineDiscount: lineDisc,
+        appliedPricingCategory: appliedCat,
+      });
 
       return {
         productId: prod.id,
@@ -143,6 +233,10 @@ export class SalesOrderService {
       effectiveOrderDiscount = Math.min(subtotal, Math.max(0, autoDisc));
     } else {
       effectiveOrderDiscount = Math.min(subtotal, Math.max(0, roundMoney(Number(input.orderDiscount || 0))));
+    }
+
+    if (customerPricingEnabled) {
+      assertLinesRespectPricingFloor(floorCheckLines, effectiveOrderDiscount, true);
     }
 
     const taxAmount = Math.max(0, roundMoney(Number(input.orderTax || 0)));

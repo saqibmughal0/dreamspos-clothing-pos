@@ -90,9 +90,24 @@ const StockReceiving = () => {
   // Receiving modal state
   const [receivingTransfer, setReceivingTransfer] = useState(null);
   const [receiveLines, setReceiveLines] = useState([]);
+  const [receiverType, setReceiverType] = useState("SELF");
+  const [physicalReceiverName, setPhysicalReceiverName] = useState("");
+  const [physicalReceiverDesignation, setPhysicalReceiverDesignation] = useState("");
+  const [receiverError, setReceiverError] = useState("");
   const [receiveNotes, setReceiveNotes] = useState("");
   const [confirmMissing, setConfirmMissing] = useState(false);
   const [submittingReceive, setSubmittingReceive] = useState(false);
+
+  const authenticatedUserName = useMemo(() => {
+    const raw = currentUser?.name || currentUser?.fullName || currentUser?.email || "Logged-in User";
+    return String(raw).trim() || "Logged-in User";
+  }, [currentUser]);
+
+  const authenticatedUserRoleLabel = useMemo(() => {
+    const raw = currentUser?.role ? String(currentUser.role).replace(/_/g, " ").toLowerCase() : "";
+    if (!raw) return "User";
+    return raw.replace(/\b\w/g, (ch) => ch.toUpperCase());
+  }, [currentUser]);
 
   useEffect(() => {
     if (!dateMenuOpen) return undefined;
@@ -119,6 +134,10 @@ const StockReceiving = () => {
         return;
       }
       setReceivingTransfer(tr);
+      setReceiverType("SELF");
+      setPhysicalReceiverName("");
+      setPhysicalReceiverDesignation("");
+      setReceiverError("");
       setReceiveNotes("");
       setConfirmMissing(false);
       setError("");
@@ -221,6 +240,11 @@ const StockReceiving = () => {
   const handleConfirmReceive = async (e) => {
     e.preventDefault();
     if (!receivingTransfer || submittingReceive) return;
+    if (receiverType === "OTHER" && !physicalReceiverName.trim()) {
+      setReceiverError("Receiver Full Name is required when Other Person is selected.");
+      return;
+    }
+    setReceiverError("");
     if (totalConfirmedMissingInForm > 0 && !confirmMissing) {
       setError("Please check the confirmation box before reporting stock as missing.");
       return;
@@ -229,6 +253,12 @@ const StockReceiving = () => {
     setError("");
     try {
       await apiClient.post(`/inventory/transfers/${receivingTransfer.id}/receive`, {
+        receiverType,
+        physicalReceiverName: receiverType === "OTHER" ? physicalReceiverName.trim() : undefined,
+        physicalReceiverDesignation:
+          receiverType === "OTHER" && physicalReceiverDesignation.trim()
+            ? physicalReceiverDesignation.trim()
+            : undefined,
         notes: receiveNotes.trim() || undefined,
         confirmMissing: totalConfirmedMissingInForm > 0 ? confirmMissing : false,
         items: receiveLines.map((l) => ({
@@ -827,6 +857,99 @@ const StockReceiving = () => {
                         </div>
                       </div>
                     )}
+
+                    {/* Receiver Details Section (directly below product table and above Receiving Notes) */}
+                    <div className="border rounded p-3 mt-3 mb-2 bg-light">
+                      <div className="fw-semibold fs-13 text-dark mb-2">Receiver Details</div>
+
+                      <div className="mb-1">
+                        <label className="form-label fs-13 fw-medium mb-1 d-block">
+                          Stock Received By <span className="text-danger">*</span>
+                        </label>
+                        <div className="d-flex flex-wrap align-items-center gap-4">
+                          <div className="form-check mb-0">
+                            <input
+                              id="receiver-type-self"
+                              type="radio"
+                              name="stockReceiverType"
+                              className="form-check-input"
+                              value="SELF"
+                              checked={receiverType === "SELF"}
+                              onChange={() => {
+                                setReceiverType("SELF");
+                                setReceiverError("");
+                              }}
+                            />
+                            <label htmlFor="receiver-type-self" className="form-check-label fs-13">
+                              Self — {authenticatedUserName}
+                            </label>
+                          </div>
+
+                          <div className="form-check mb-0">
+                            <input
+                              id="receiver-type-other"
+                              type="radio"
+                              name="stockReceiverType"
+                              className="form-check-input"
+                              value="OTHER"
+                              checked={receiverType === "OTHER"}
+                              onChange={() => {
+                                setReceiverType("OTHER");
+                                setReceiverError("");
+                              }}
+                            />
+                            <label htmlFor="receiver-type-other" className="form-check-label fs-13">
+                              Other Person
+                            </label>
+                          </div>
+                        </div>
+                      </div>
+
+                      {receiverType === "OTHER" && (
+                        <div className="row g-2 mt-2">
+                          <div className="col-12 col-md-6">
+                            <label htmlFor="physical-receiver-name" className="form-label fs-12 fw-medium mb-1">
+                              Receiver Full Name <span className="text-danger">*</span>
+                            </label>
+                            <input
+                              id="physical-receiver-name"
+                              type="text"
+                              className={`form-control form-control-sm ${receiverError ? "is-invalid" : ""}`}
+                              placeholder="Enter full name of person who physically received stock"
+                              maxLength={120}
+                              value={physicalReceiverName}
+                              onChange={(e) => {
+                                setPhysicalReceiverName(e.target.value);
+                                if (receiverError && e.target.value.trim()) {
+                                  setReceiverError("");
+                                }
+                              }}
+                            />
+                            {receiverError && (
+                              <div className="invalid-feedback d-block fs-12">{receiverError}</div>
+                            )}
+                          </div>
+                          <div className="col-12 col-md-6">
+                            <label htmlFor="physical-receiver-designation" className="form-label fs-12 fw-medium mb-1">
+                              Designation / Relationship <span className="text-muted fw-normal">(Optional)</span>
+                            </label>
+                            <input
+                              id="physical-receiver-designation"
+                              type="text"
+                              className="form-control form-control-sm"
+                              placeholder="e.g. Store Helper, Runner, Driver"
+                              maxLength={120}
+                              value={physicalReceiverDesignation}
+                              onChange={(e) => setPhysicalReceiverDesignation(e.target.value)}
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="mt-2 pt-1 border-top fs-12 text-muted">
+                        Recorded By: {authenticatedUserName} ({authenticatedUserRoleLabel})
+                      </div>
+                    </div>
 
                     <div className="mt-2">
                       <label className="form-label fs-13 fw-medium">Receiving Notes</label>

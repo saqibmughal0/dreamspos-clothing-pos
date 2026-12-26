@@ -72,6 +72,8 @@ inventoryRouter.get("/stock-buckets", stockLifecycleController.getStockBuckets);
 
 // Multi-Branch Stock Transfer Lifecycle (Draft -> Dispatch -> In-Transit -> Receiving -> Discrepancy Resolution)
 inventoryRouter.post("/transfers/draft", requireRoles(adjustmentWriteRoles), stockLifecycleController.createDraftTransfer);
+inventoryRouter.put("/transfers/:id", requireRoles(adjustmentWriteRoles), stockLifecycleController.updateDraftTransfer);
+inventoryRouter.delete("/transfers/:id", requireRoles(adjustmentWriteRoles), stockLifecycleController.deleteDraftTransfer);
 inventoryRouter.post("/transfers/dispatch-new", requireRoles(adjustmentWriteRoles), stockLifecycleController.createAndDispatchTransfer);
 inventoryRouter.post("/transfers/:id/dispatch", requireRoles(adjustmentWriteRoles), stockLifecycleController.dispatchTransfer);
 inventoryRouter.post("/transfers/:id/receive", requireRoles(adjustmentWriteRoles), stockLifecycleController.receiveTransfer);

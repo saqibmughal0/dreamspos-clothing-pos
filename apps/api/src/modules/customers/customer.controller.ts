@@ -1,5 +1,7 @@
 import { Request, Response, NextFunction } from "express";
 import { prisma } from "@dreamspos/database";
+import { UserRole } from "@dreamspos/shared";
+import { formatPricingCategoryLabel, normalizePricingCategory } from "../../utils/customerPricing";
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const PHONE_CHARS_RE = /^\+?[\d\s()-]{7,20}$/;
@@ -16,7 +18,17 @@ const CUSTOMER_TYPE_ALIASES: Record<string, CustomerTypeValue> = {
   "WALK-IN CUSTOMER": "WALK_IN",
   "WALK IN CUSTOMER": "WALK_IN",
   WALK_IN_CUSTOMER: "WALK_IN",
+  RETAIL: "WALK_IN",
+  "RETAIL / WALK-IN": "WALK_IN",
+  "RETAIL/WALK-IN": "WALK_IN",
 };
+
+const PRICING_CATEGORY_MANAGE_ROLES = new Set<string>([
+  UserRole.SUPER_ADMIN,
+  UserRole.ADMIN,
+  UserRole.STORE_MANAGER,
+  UserRole.ACCOUNTANT,
+]);
 
 function normalizeCustomerType(val: unknown): CustomerTypeValue | null {
   if (val === undefined || val === null || String(val).trim() === "") return null;
@@ -166,6 +178,8 @@ export class CustomerController {
           code: `CU${String(seq).padStart(3, "0")}`,
           name: c.name,
           customerType: c.customerType || null,
+          pricingCategory: normalizePricingCategory(c.customerType),
+          pricingCategoryLabel: formatPricingCategoryLabel(c.customerType),
           email: c.email,
           phone: c.phone,
           address: c.address,
@@ -243,6 +257,8 @@ export class CustomerController {
           id: customer.id,
           name: customer.name,
           customerType: customer.customerType || null,
+          pricingCategory: normalizePricingCategory(customer.customerType),
+          pricingCategoryLabel: formatPricingCategoryLabel(customer.customerType),
           email: customer.email,
           phone: customer.phone,
           address: customer.address,
@@ -305,7 +321,20 @@ export class CustomerController {
       if (!resolvedCustomerType) {
         res.status(400).json({
           success: false,
-          message: "Customer type must be Super Wholesale, Wholesale, or Walk-in Customer.",
+          message: "Customer type must be Super Wholesale, Wholesale, or Retail / Walk-in.",
+        });
+        return;
+      }
+
+      const actorRole = String(req.user?.role || "").toUpperCase();
+      if (
+        resolvedCustomerType !== "WALK_IN" &&
+        !PRICING_CATEGORY_MANAGE_ROLES.has(actorRole)
+      ) {
+        res.status(403).json({
+          success: false,
+          message:
+            "You are not authorized to assign Wholesale or Super Wholesale pricing categories. Please contact an administrator.",
         });
         return;
       }
@@ -408,7 +437,18 @@ export class CustomerController {
         if (!normalizedType) {
           res.status(400).json({
             success: false,
-            message: "Customer type must be Super Wholesale, Wholesale, or Walk-in Customer.",
+            message: "Customer type must be Super Wholesale, Wholesale, or Retail / Walk-in.",
+          });
+          return;
+        }
+        const actorRole = String(req.user?.role || "").toUpperCase();
+        if (
+          normalizedType !== normalizePricingCategory(existing.customerType) &&
+          !PRICING_CATEGORY_MANAGE_ROLES.has(actorRole)
+        ) {
+          res.status(403).json({
+            success: false,
+            message: "You are not authorized to change a customer's pricing category.",
           });
           return;
         }
@@ -491,11 +531,36 @@ export class CustomerController {
         } as any,
       });
 
+      if (
+        resolvedCustomerTypeInput &&
+        resolvedCustomerTypeInput !== normalizePricingCategory(existing.customerType) &&
+        (prisma as any).auditLog?.create
+      ) {
+        await (prisma as any).auditLog
+          .create({
+            data: {
+              userId: req.user?.id || null,
+              action: "CUSTOMER_PRICING_CATEGORY_CHANGED",
+              entityType: "CUSTOMER",
+              entityId: customer.id,
+              oldValues: JSON.stringify({
+                customerType: existing.customerType || "WALK_IN",
+              }),
+              newValues: JSON.stringify({
+                customerType: resolvedCustomerTypeInput,
+              }),
+            },
+          })
+          .catch(() => {});
+      }
+
       const outDiscount = Number((customer as any).discountPercent ?? parsedDiscount.value);
       res.status(200).json({
         success: true,
         data: {
           ...customer,
+          pricingCategory: normalizePricingCategory(customer.customerType),
+          pricingCategoryLabel: formatPricingCategoryLabel(customer.customerType),
           discountType: ((customer as any).discountType === "FIXED" ? "FIXED" : parsedType.value),
           discountPercent: outDiscount,
           discountValue: outDiscount,

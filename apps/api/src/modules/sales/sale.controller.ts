@@ -3,6 +3,7 @@ import { prisma } from "@dreamspos/database";
 import { PosCheckoutSchema } from "@dreamspos/shared";
 import { saleService } from "./sale.service";
 import { posService } from "../pos/pos.service";
+import { parseKarachiDateRange } from "../finance/finance.service";
 import {
   isMultiBranchRole,
   resolveAuthorizedStoreScope,
@@ -13,12 +14,33 @@ export class SaleController {
   async list(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const companyId = req.user!.companyId;
-      const { channel, customerId, storeId, status, paymentStatus, search, date, limit } = req.query;
+      const {
+        channel,
+        customerId,
+        storeId,
+        status,
+        paymentStatus,
+        search,
+        date,
+        fromDate,
+        toDate,
+        startDate,
+        endDate,
+        sortBy,
+        exportAll,
+        page,
+        limit
+      } = req.query;
+
+      const rawStoreId = typeof storeId === "string" ? storeId.trim() : "";
+      const requestedStoreId = rawStoreId && rawStoreId.toUpperCase() !== "ALL" ? rawStoreId : undefined;
+
       const effectiveStoreId = resolveReadOnlyStoreScope(
         req.user!.role,
         req.user!.storeId,
-        typeof storeId === "string" ? storeId : undefined,
-        "Forbidden: You cannot view sales for another store/branch."
+        requestedStoreId,
+        "Forbidden: You cannot view sales for another store/branch.",
+        req.user!.branchScope
       );
 
       const where: any = { companyId };
@@ -28,26 +50,28 @@ export class SaleController {
       if (channel && String(channel).trim() && String(channel).trim().toUpperCase() !== "ALL") {
         where.channel = String(channel).trim().toUpperCase();
       }
-      if (customerId && String(customerId).trim()) {
+      if (customerId && String(customerId).trim() && String(customerId).trim().toUpperCase() !== "ALL") {
         const cid = String(customerId).trim();
         where.customerId = cid === "WALK_IN" ? null : cid;
       }
-      if (status && String(status).trim()) {
+      if (status && String(status).trim() && String(status).trim().toUpperCase() !== "ALL") {
         where.status = String(status).trim().toUpperCase();
       }
-      if (paymentStatus && String(paymentStatus).trim()) {
+      if (paymentStatus && String(paymentStatus).trim() && String(paymentStatus).trim().toUpperCase() !== "ALL") {
         where.paymentStatus = String(paymentStatus).trim().toUpperCase();
       }
-      if (date && String(date).trim()) {
-        const dStr = String(date).trim();
-        if (/^\d{4}-\d{2}-\d{2}$/.test(dStr)) {
-          const dayStart = new Date(`${dStr}T00:00:00+05:00`);
-          const dayEnd = new Date(`${dStr}T23:59:59.999+05:00`);
-          if (!Number.isNaN(dayStart.getTime()) && !Number.isNaN(dayEnd.getTime())) {
-            where.createdAt = { gte: dayStart, lte: dayEnd };
-          }
-        }
+
+      // Server-side Asia/Karachi date range filtering on actual sale transaction date (createdAt)
+      const effectiveFrom = (fromDate || startDate || date) as string | undefined;
+      const effectiveTo = (toDate || endDate || date) as string | undefined;
+      const dateRange = parseKarachiDateRange(effectiveFrom, effectiveTo);
+      if (dateRange.gte || dateRange.lte) {
+        where.createdAt = {
+          ...(dateRange.gte ? { gte: dateRange.gte } : {}),
+          ...(dateRange.lte ? { lte: dateRange.lte } : {}),
+        };
       }
+
       if (search && String(search).trim()) {
         const q = String(search).trim();
         where.OR = [
@@ -59,28 +83,51 @@ export class SaleController {
         ];
       }
 
-      const take = Math.min(200, Math.max(1, parseInt(String(limit || "100"), 10) || 100));
+      const isExportAll = String(exportAll || "").toLowerCase() === "true";
+      const pageNum = isExportAll ? 1 : Math.max(1, parseInt(String(page || "1"), 10) || 1);
+      const maxTake = isExportAll ? 5000 : 500;
+      const take = isExportAll
+        ? 5000
+        : Math.min(maxTake, Math.max(1, parseInt(String(limit || "200"), 10) || 200));
+      const skip = (pageNum - 1) * take;
+      const sortDir = String(sortBy || "").toUpperCase() === "OLDEST" ? "asc" : "desc";
 
-      const sales = await prisma.sale.findMany({
-        where,
-        take,
-        orderBy: { createdAt: "desc" },
-        include: {
-          store: { select: { id: true, name: true, code: true, address: true, phone: true, whatsapp: true } },
-          customer: true,
-          cashier: {
-            select: { id: true, name: true, email: true, avatar: true }
-          },
-          registerSession: {
-            select: { id: true, status: true, register: { select: { id: true, name: true, terminalId: true } } }
-          },
-          items: { include: { product: true, variant: true } },
-          payments: true,
-          returns: { include: { items: true } }
-        }
+      const [sales, total] = await Promise.all([
+        prisma.sale.findMany({
+          where,
+          skip,
+          take,
+          orderBy: { createdAt: sortDir },
+          include: {
+            store: { select: { id: true, name: true, code: true, address: true, phone: true, whatsapp: true } },
+            customer: true,
+            cashier: {
+              select: { id: true, name: true, email: true, avatar: true }
+            },
+            registerSession: {
+              select: { id: true, status: true, register: { select: { id: true, name: true, terminalId: true } } }
+            },
+            items: { include: { product: true, variant: true } },
+            payments: true,
+            returns: { include: { items: true } }
+          }
+        }),
+        prisma.sale.count({ where })
+      ]);
+
+      res.status(200).json({
+        success: true,
+        data: sales,
+        meta: {
+          total,
+          page: pageNum,
+          limit: take,
+          totalPages: Math.ceil(total / take),
+          fromDate: dateRange.fromDate || null,
+          toDate: dateRange.toDate || null,
+          timezone: "Asia/Karachi",
+        },
       });
-
-      res.status(200).json({ success: true, data: sales });
     } catch (err) {
       next(err);
     }

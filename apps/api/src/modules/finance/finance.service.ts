@@ -2,9 +2,81 @@ import { prisma } from "@dreamspos/database";
 import {
   ExpenseCategoryCreateInput,
   ExpenseCreateInput,
-  JournalEntryCreateInput
+  JournalEntryCreateInput,
+  UserRole
 } from "@dreamspos/shared";
 import { AppError } from "../../utils/errors";
+import { formatRegisterDisplay, isCentralAccountantUser } from "../../utils/branchScope";
+import { roundMoney } from "../../utils/decimal";
+
+export interface ExpenseActorScope {
+  userId?: string;
+  role?: UserRole;
+  storeId?: string | null;
+  branchScope?: string | null;
+}
+
+const NON_DRAWER_PAYMENT_METHODS = new Set([
+  "BANK_TRANSFER",
+  "CARD",
+  "JAZZCASH",
+  "EASYPAISA",
+  "CHEQUE",
+  "UNPAID"
+]);
+
+function isMultiBranchExpenseActor(actor?: ExpenseActorScope): boolean {
+  if (!actor?.role) return true;
+  if (actor.role === UserRole.SUPER_ADMIN || actor.role === UserRole.ADMIN) return true;
+  return isCentralAccountantUser(actor.role, actor.branchScope);
+}
+
+function normalizeExpensePaymentMethod(raw?: string | null): string {
+  const m = String(raw || "CASH").trim().toUpperCase();
+  return m || "CASH";
+}
+
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * Parses YYYY-MM-DD date range bounds in Asia/Karachi (+05:00) timezone.
+ * - Includes the entire To Date (up to 23:59:59.999+05:00).
+ * - Rejects invalid formats or ranges where fromDate > toDate.
+ */
+export function parseKarachiDateRange(
+  fromDateRaw?: string | null,
+  toDateRaw?: string | null
+): { gte?: Date; lte?: Date; fromDate?: string; toDate?: string } {
+  const fromStr = typeof fromDateRaw === "string" ? fromDateRaw.trim() : "";
+  const toStr = typeof toDateRaw === "string" ? toDateRaw.trim() : "";
+
+  if (fromStr && !ISO_DATE_RE.test(fromStr)) {
+    throw new AppError(400, "Invalid From Date format. Expected YYYY-MM-DD.");
+  }
+  if (toStr && !ISO_DATE_RE.test(toStr)) {
+    throw new AppError(400, "Invalid To Date format. Expected YYYY-MM-DD.");
+  }
+
+  const gte = fromStr ? new Date(`${fromStr}T00:00:00.000+05:00`) : undefined;
+  const lte = toStr ? new Date(`${toStr}T23:59:59.999+05:00`) : undefined;
+
+  if (gte && Number.isNaN(gte.getTime())) {
+    throw new AppError(400, "Invalid From Date.");
+  }
+  if (lte && Number.isNaN(lte.getTime())) {
+    throw new AppError(400, "Invalid To Date.");
+  }
+  if (gte && lte && gte.getTime() > lte.getTime()) {
+    throw new AppError(400, "From Date cannot be later than To Date.");
+  }
+
+  return {
+    ...(gte ? { gte } : {}),
+    ...(lte ? { lte } : {}),
+    ...(fromStr ? { fromDate: fromStr } : {}),
+    ...(toStr ? { toDate: toStr } : {}),
+  };
+}
 
 export class FinanceService {
   /**
@@ -267,6 +339,282 @@ export class FinanceService {
     return { deleted: true, name: existing.name };
   }
 
+  // --- Expense Payment Sources (Active POS Cash Registers + Cash Accounts) ---
+  async listExpensePaymentSources(companyId: string, actor?: ExpenseActorScope) {
+    await this.ensureChartOfAccounts(companyId);
+
+    const multiBranch = isMultiBranchExpenseActor(actor);
+    const storeFilter = !multiBranch && actor?.storeId ? { id: actor.storeId } : undefined;
+    const canSeeRegisters = multiBranch || Boolean(actor?.storeId);
+
+    const [openSessions, cashAccounts] = await Promise.all([
+      canSeeRegisters
+        ? prisma.cashRegisterSession.findMany({
+            where: {
+              status: "OPEN",
+              register: {
+                isActive: true,
+                store: {
+                  companyId,
+                  isActive: true,
+                  ...(storeFilter ? storeFilter : {})
+                }
+              }
+            },
+            include: {
+              register: { include: { store: true } },
+              user: { select: { id: true, name: true, email: true } }
+            },
+            orderBy: { openedAt: "desc" }
+          })
+        : Promise.resolve([]),
+      prisma.account.findMany({
+        where: { companyId, type: "ASSET" },
+        orderBy: { accountNumber: "asc" }
+      })
+    ]);
+
+    const activeRegisterSessions = openSessions.map((s) => {
+      const regDisplay = formatRegisterDisplay(s.register);
+      return {
+        sessionId: s.id,
+        registerId: s.registerId,
+        storeId: s.register.storeId,
+        storeName: s.register.store?.name || "",
+        registerName: regDisplay.registerName,
+        registerReference: regDisplay.registerReference,
+        cashierId: s.userId,
+        cashierName: s.user?.name || s.user?.email || "Cashier",
+        openedAt: s.openedAt.toISOString(),
+        label: `${s.register.store?.name || "Store"} — ${regDisplay.registerReference} (${s.user?.name || s.user?.email || "Cashier"})`
+      };
+    });
+
+    const userActiveSession = actor?.userId
+      ? activeRegisterSessions.find((s) => s.cashierId === actor.userId) || null
+      : null;
+
+    return {
+      activeRegisterSessions,
+      userActiveSessionId: userActiveSession?.sessionId || null,
+      cashAccounts: cashAccounts.map((a) => ({
+        id: a.id,
+        accountNumber: a.accountNumber,
+        name: a.name,
+        type: a.type,
+        balance: Number(a.balance)
+      }))
+    };
+  }
+
+  private async resolveExpensePaymentLinkageTx(
+    tx: any,
+    companyId: string,
+    input: {
+      amount: number;
+      taxAmount: number;
+      paymentMethod?: string | null;
+      paymentSource?: string | null;
+      storeId?: string | null;
+      registerId?: string | null;
+      registerSessionId?: string | null;
+      accountId?: string | null;
+      cashRegisterAmount?: number | null;
+    },
+    actor?: ExpenseActorScope
+  ) {
+    const paymentMethod = normalizeExpensePaymentMethod(input.paymentMethod);
+    const totalExpense = roundMoney(Number(input.amount) + Number(input.taxAmount || 0));
+    const requestedSource = input.paymentSource
+      ? String(input.paymentSource).trim().toUpperCase()
+      : null;
+
+    // Non-drawer payment methods NEVER link to or deduct from any POS cash register drawer
+    if (NON_DRAWER_PAYMENT_METHODS.has(paymentMethod)) {
+      let validAccountId: string | null = null;
+      if (input.accountId) {
+        const acc = await tx.account.findFirst({
+          where: { id: input.accountId, companyId },
+          select: { id: true }
+        });
+        if (!acc) {
+          throw new AppError(404, "Selected payment account was not found for your company.");
+        }
+        validAccountId = acc.id;
+      }
+      return {
+        paymentMethod,
+        paymentSource: paymentMethod === "UNPAID" ? "OTHER" : (validAccountId ? "CASH_ACCOUNT" : "OTHER"),
+        storeId: input.storeId || actor?.storeId || null,
+        registerId: null,
+        registerSessionId: null,
+        accountId: validAccountId,
+        cashRegisterAmount: 0
+      };
+    }
+
+    // CASH or SPLIT payment
+    const isSplit = paymentMethod === "SPLIT";
+    const wantsPosRegister = requestedSource === "POS_CASH_REGISTER";
+
+    if (wantsPosRegister) {
+      const multiBranch = isMultiBranchExpenseActor(actor);
+
+      let targetSession: any = null;
+      if (input.registerSessionId) {
+        targetSession = await tx.cashRegisterSession.findFirst({
+          where: {
+            id: input.registerSessionId,
+            register: { store: { companyId } }
+          },
+          include: { register: { include: { store: true } } }
+        });
+        if (!targetSession) {
+          throw new AppError(404, "Selected cash register shift session was not found.");
+        }
+        if (targetSession.status !== "OPEN") {
+          throw new AppError(
+            400,
+            "Selected cash register shift is already closed. Cash expenses can only be deducted from an active (OPEN) shift."
+          );
+        }
+      } else if (input.registerId) {
+        targetSession = await tx.cashRegisterSession.findFirst({
+          where: {
+            registerId: input.registerId,
+            status: "OPEN",
+            register: { store: { companyId } }
+          },
+          include: { register: { include: { store: true } } },
+          orderBy: { openedAt: "desc" }
+        });
+        if (!targetSession) {
+          throw new AppError(
+            400,
+            "The selected cash register does not have an active open shift. Open the register shift first or select another payment source."
+          );
+        }
+      } else if (actor?.userId) {
+        targetSession = await tx.cashRegisterSession.findFirst({
+          where: {
+            userId: actor.userId,
+            status: "OPEN",
+            register: { store: { companyId } }
+          },
+          include: { register: { include: { store: true } } },
+          orderBy: { openedAt: "desc" }
+        });
+      }
+
+      if (!targetSession) {
+        throw new AppError(
+          400,
+          "Please select an active POS cash register shift or choose another cash account as the payment source."
+        );
+      }
+
+      // Enforce multi-branch isolation
+      if (!multiBranch) {
+        if (!actor?.storeId || targetSession.register.storeId !== actor.storeId) {
+          throw new AppError(
+            403,
+            "You are not authorized to deduct cash expenses from another store's cash register."
+          );
+        }
+      }
+
+      let drawerAmount = totalExpense;
+      if (isSplit) {
+        const rawSplitCash = Number(input.cashRegisterAmount ?? 0);
+        if (!Number.isFinite(rawSplitCash) || rawSplitCash <= 0) {
+          throw new AppError(
+            400,
+            "For split payments paid partially from a POS cash register, enter the positive cash amount taken from the drawer."
+          );
+        }
+        if (roundMoney(rawSplitCash) > totalExpense) {
+          throw new AppError(
+            400,
+            "Cash paid from the POS drawer cannot exceed the total expense amount."
+          );
+        }
+        drawerAmount = roundMoney(rawSplitCash);
+      }
+
+      return {
+        paymentMethod,
+        paymentSource: "POS_CASH_REGISTER",
+        storeId: targetSession.register.storeId,
+        registerId: targetSession.registerId,
+        registerSessionId: targetSession.id,
+        accountId: null,
+        cashRegisterAmount: drawerAmount
+      };
+    }
+
+    // Paid from another cash account (Non-POS Drawer) or legacy/unspecified cash source -> NEVER auto-deduct from POS drawer
+    let validAccountId: string | null = null;
+    if (input.accountId) {
+      const acc = await tx.account.findFirst({
+        where: { id: input.accountId, companyId },
+        select: { id: true }
+      });
+      if (!acc) {
+        throw new AppError(404, "Selected cash account was not found for your company.");
+      }
+      validAccountId = acc.id;
+    }
+
+    return {
+      paymentMethod,
+      paymentSource: requestedSource === "OTHER" ? "OTHER" : "CASH_ACCOUNT",
+      storeId: input.storeId || actor?.storeId || null,
+      registerId: null,
+      registerSessionId: null,
+      accountId: validAccountId,
+      cashRegisterAmount: 0
+    };
+  }
+
+  private mapExpenseResponse(e: any, isPosted: boolean) {
+    const amount = Number(e.amount);
+    const taxAmount = Number(e.taxAmount);
+    const cashRegisterAmount = Number(e.cashRegisterAmount || 0);
+    const regDisplay = e.register ? formatRegisterDisplay(e.register) : null;
+    const rawStatus = String(e.status || "RECORDED").toUpperCase();
+    const displayStatus =
+      rawStatus === "CANCELLED" ? "Cancelled" : isPosted ? "Posted" : "Recorded";
+
+    return {
+      id: e.id,
+      expenseNumber: e.expenseNumber,
+      categoryId: e.categoryId,
+      categoryName: e.category?.name || "",
+      storeId: e.storeId || null,
+      storeName: e.store?.name || "",
+      registerId: e.registerId || null,
+      registerName: regDisplay?.registerName || "",
+      registerReference: regDisplay?.registerReference || "",
+      registerSessionId: e.registerSessionId || null,
+      registerSessionStatus: e.registerSession?.status || null,
+      accountId: e.accountId || null,
+      accountName: e.account?.name || "",
+      paymentSource: e.paymentSource || null,
+      cashRegisterAmount,
+      amount,
+      taxAmount,
+      totalAmount: roundMoney(amount + taxAmount),
+      paymentMethod: e.paymentMethod,
+      referenceNumber: e.referenceNumber,
+      date: e.date instanceof Date ? e.date.toISOString() : e.date,
+      notes: e.notes,
+      isPosted,
+      isCancelled: rawStatus === "CANCELLED",
+      status: displayStatus,
+      createdAt: e.createdAt instanceof Date ? e.createdAt.toISOString() : e.createdAt
+    };
+  }
+
   // --- Expenses ---
   async listExpenses(
     companyId: string,
@@ -274,23 +622,45 @@ export class FinanceService {
       categoryId?: string;
       status?: string;
       search?: string;
+      fromDate?: string;
+      toDate?: string;
       page?: number;
       limit?: number;
-    }
+    },
+    actor?: ExpenseActorScope
   ) {
     const page = Math.max(1, options.page || 1);
-    const limit = Math.min(500, Math.max(1, options.limit || 20));
+    const limit = Math.min(2000, Math.max(1, options.limit || 20));
     const search = (options.search || "").trim().toLowerCase();
     const statusFilter = (options.status || "").trim();
+
+    const dateRange = parseKarachiDateRange(options.fromDate, options.toDate);
+    const multiBranch = isMultiBranchExpenseActor(actor);
 
     const where: any = { companyId };
     if (options.categoryId && options.categoryId !== "ALL") {
       where.categoryId = options.categoryId;
     }
+    if (dateRange.gte || dateRange.lte) {
+      where.date = {
+        ...(dateRange.gte ? { gte: dateRange.gte } : {}),
+        ...(dateRange.lte ? { lte: dateRange.lte } : {}),
+      };
+    }
+    // Enforce branch-level isolation for non-central / single-branch users
+    if (!multiBranch && actor?.storeId) {
+      where.storeId = actor.storeId;
+    }
 
     const expenses = await prisma.expense.findMany({
       where,
-      include: { category: true },
+      include: {
+        category: true,
+        store: true,
+        register: true,
+        registerSession: { select: { id: true, status: true } },
+        account: { select: { id: true, name: true, accountNumber: true } }
+      },
       orderBy: { date: "desc" }
     });
 
@@ -311,27 +681,7 @@ export class FinanceService {
       }
     }
 
-    let mapped = expenses.map(e => {
-      const isPosted = postedIds.has(e.id);
-      const amount = Number(e.amount);
-      const taxAmount = Number(e.taxAmount);
-      return {
-        id: e.id,
-        expenseNumber: e.expenseNumber,
-        categoryId: e.categoryId,
-        categoryName: e.category?.name || "",
-        amount,
-        taxAmount,
-        totalAmount: amount + taxAmount,
-        paymentMethod: e.paymentMethod,
-        referenceNumber: e.referenceNumber,
-        date: e.date.toISOString(),
-        notes: e.notes,
-        isPosted,
-        status: isPosted ? "Posted" : "Recorded",
-        createdAt: e.createdAt.toISOString()
-      };
-    });
+    let mapped = expenses.map(e => this.mapExpenseResponse(e, postedIds.has(e.id)));
 
     if (statusFilter && statusFilter !== "ALL") {
       mapped = mapped.filter(e => e.status === statusFilter);
@@ -343,6 +693,8 @@ export class FinanceService {
           e.expenseNumber.toLowerCase().includes(search) ||
           (e.referenceNumber || "").toLowerCase().includes(search) ||
           e.categoryName.toLowerCase().includes(search) ||
+          (e.storeName || "").toLowerCase().includes(search) ||
+          (e.registerReference || "").toLowerCase().includes(search) ||
           (e.notes || "").toLowerCase().includes(search) ||
           String(e.totalAmount).includes(search) ||
           String(e.amount).includes(search)
@@ -367,7 +719,13 @@ export class FinanceService {
   async getExpenseById(companyId: string, id: string) {
     const e = await prisma.expense.findFirst({
       where: { id, companyId },
-      include: { category: true }
+      include: {
+        category: true,
+        store: true,
+        register: true,
+        registerSession: { select: { id: true, status: true } },
+        account: { select: { id: true, name: true, accountNumber: true } }
+      }
     });
     if (!e) return null;
 
@@ -380,27 +738,10 @@ export class FinanceService {
       isPosted = Boolean(je);
     }
 
-    const amount = Number(e.amount);
-    const taxAmount = Number(e.taxAmount);
-    return {
-      id: e.id,
-      expenseNumber: e.expenseNumber,
-      categoryId: e.categoryId,
-      categoryName: e.category?.name || "",
-      amount,
-      taxAmount,
-      totalAmount: amount + taxAmount,
-      paymentMethod: e.paymentMethod,
-      referenceNumber: e.referenceNumber,
-      date: e.date.toISOString(),
-      notes: e.notes,
-      isPosted,
-      status: isPosted ? "Posted" : "Recorded",
-      createdAt: e.createdAt.toISOString()
-    };
+    return this.mapExpenseResponse(e, isPosted);
   }
 
-  async createExpense(companyId: string, input: ExpenseCreateInput) {
+  async createExpense(companyId: string, input: ExpenseCreateInput, actor?: ExpenseActorScope) {
     const category = await prisma.expenseCategory.findFirst({
       where: { id: input.categoryId, companyId }
     });
@@ -414,38 +755,86 @@ export class FinanceService {
       throw new AppError(400, "Tax amount cannot be negative.");
     }
 
-    const expenseNumber = `EXP-${Date.now().toString().slice(-6)}-${Math.floor(Math.random() * 90 + 10)}`;
-
-    const created = await prisma.expense.create({
-      data: {
+    const created = await prisma.$transaction(async (tx) => {
+      const linkage = await this.resolveExpensePaymentLinkageTx(
+        tx,
         companyId,
-        categoryId: input.categoryId,
-        expenseNumber,
-        amount: input.amount,
-        taxAmount: input.taxAmount || 0,
-        paymentMethod: input.paymentMethod || "CASH",
-        referenceNumber: input.referenceNumber || null,
-        date: input.date ? new Date(input.date) : new Date(),
-        notes: input.notes || null
-      },
-      include: { category: true }
+        {
+          amount: Number(input.amount),
+          taxAmount: Number(input.taxAmount || 0),
+          paymentMethod: input.paymentMethod,
+          paymentSource: (input as any).paymentSource,
+          storeId: (input as any).storeId,
+          registerId: (input as any).registerId,
+          registerSessionId: (input as any).registerSessionId,
+          accountId: (input as any).accountId,
+          cashRegisterAmount: (input as any).cashRegisterAmount
+        },
+        actor
+      );
+
+      const expenseNumber = `EXP-${Date.now().toString().slice(-6)}-${Math.floor(Math.random() * 90 + 10)}`;
+
+      return await tx.expense.create({
+        data: {
+          companyId,
+          categoryId: input.categoryId,
+          storeId: linkage.storeId,
+          registerId: linkage.registerId,
+          registerSessionId: linkage.registerSessionId,
+          accountId: linkage.accountId,
+          expenseNumber,
+          amount: roundMoney(Number(input.amount)),
+          taxAmount: roundMoney(Number(input.taxAmount || 0)),
+          paymentMethod: linkage.paymentMethod,
+          paymentSource: linkage.paymentSource,
+          cashRegisterAmount: linkage.cashRegisterAmount,
+          status: "RECORDED",
+          referenceNumber: input.referenceNumber || null,
+          date: input.date ? new Date(input.date) : new Date(),
+          notes: input.notes || null
+        },
+        include: {
+          category: true,
+          store: true,
+          register: true,
+          registerSession: { select: { id: true, status: true } },
+          account: { select: { id: true, name: true, accountNumber: true } }
+        }
+      });
     });
 
-    return {
-      ...created,
-      amount: Number(created.amount),
-      taxAmount: Number(created.taxAmount),
-      categoryName: created.category?.name || "",
-      status: "Recorded"
-    };
+    return this.mapExpenseResponse(created, false);
   }
 
-  async updateExpense(companyId: string, id: string, input: Partial<ExpenseCreateInput>) {
+  async updateExpense(
+    companyId: string,
+    id: string,
+    input: Partial<ExpenseCreateInput>,
+    actor?: ExpenseActorScope
+  ) {
     const existing = await prisma.expense.findFirst({
-      where: { id, companyId }
+      where: { id, companyId },
+      include: { registerSession: { select: { id: true, status: true } } }
     });
     if (!existing) {
       throw new AppError(404, "Expense not found");
+    }
+
+    if (String((existing as any).status || "RECORDED").toUpperCase() === "CANCELLED") {
+      throw new AppError(400, "Cannot edit a cancelled expense.");
+    }
+
+    if (existing.registerSession?.status === "CLOSED") {
+      throw new AppError(
+        400,
+        "Cannot edit an expense linked to a closed cash register shift. Please record an authorized adjustment or reversal entry to preserve historical shift reconciliation."
+      );
+    }
+
+    const multiBranch = isMultiBranchExpenseActor(actor);
+    if (!multiBranch && existing.storeId && actor?.storeId && existing.storeId !== actor.storeId) {
+      throw new AppError(403, "You are not authorized to edit an expense belonging to another store.");
     }
 
     if (prisma.journalEntry?.findFirst) {
@@ -476,35 +865,97 @@ export class FinanceService {
       throw new AppError(400, "Tax amount cannot be negative.");
     }
 
-    const updated = await prisma.expense.update({
-      where: { id: existing.id },
-      data: {
-        categoryId: input.categoryId ?? existing.categoryId,
-        amount: input.amount ?? existing.amount,
-        taxAmount: input.taxAmount ?? existing.taxAmount,
-        paymentMethod: input.paymentMethod ?? existing.paymentMethod,
-        referenceNumber: input.referenceNumber !== undefined ? input.referenceNumber : existing.referenceNumber,
-        date: input.date ? new Date(input.date) : existing.date,
-        notes: input.notes !== undefined ? input.notes : existing.notes
-      },
-      include: { category: true }
+    const nextAmount = input.amount !== undefined ? roundMoney(Number(input.amount)) : Number(existing.amount);
+    const nextTax = input.taxAmount !== undefined ? roundMoney(Number(input.taxAmount)) : Number(existing.taxAmount);
+    const nextPaymentMethod = input.paymentMethod !== undefined ? input.paymentMethod : existing.paymentMethod;
+    const nextPaymentSource =
+      (input as any).paymentSource !== undefined ? (input as any).paymentSource : existing.paymentSource;
+    const nextRegisterSessionId =
+      (input as any).registerSessionId !== undefined
+        ? (input as any).registerSessionId
+        : existing.registerSessionId;
+    const nextRegisterId =
+      (input as any).registerId !== undefined ? (input as any).registerId : existing.registerId;
+    const nextAccountId =
+      (input as any).accountId !== undefined ? (input as any).accountId : existing.accountId;
+    const nextStoreId =
+      (input as any).storeId !== undefined ? (input as any).storeId : existing.storeId;
+    const nextCashRegisterAmount =
+      (input as any).cashRegisterAmount !== undefined
+        ? (input as any).cashRegisterAmount
+        : Number(existing.cashRegisterAmount || 0);
+
+    const updated = await prisma.$transaction(async (tx) => {
+      const linkage = await this.resolveExpensePaymentLinkageTx(
+        tx,
+        companyId,
+        {
+          amount: nextAmount,
+          taxAmount: nextTax,
+          paymentMethod: nextPaymentMethod,
+          paymentSource: nextPaymentSource,
+          storeId: nextStoreId,
+          registerId: nextRegisterId,
+          registerSessionId: nextRegisterSessionId,
+          accountId: nextAccountId,
+          cashRegisterAmount: nextCashRegisterAmount
+        },
+        actor
+      );
+
+      return await tx.expense.update({
+        where: { id: existing.id },
+        data: {
+          categoryId: input.categoryId ?? existing.categoryId,
+          storeId: linkage.storeId,
+          registerId: linkage.registerId,
+          registerSessionId: linkage.registerSessionId,
+          accountId: linkage.accountId,
+          amount: nextAmount,
+          taxAmount: nextTax,
+          paymentMethod: linkage.paymentMethod,
+          paymentSource: linkage.paymentSource,
+          cashRegisterAmount: linkage.cashRegisterAmount,
+          referenceNumber: input.referenceNumber !== undefined ? input.referenceNumber : existing.referenceNumber,
+          date: input.date ? new Date(input.date) : existing.date,
+          notes: input.notes !== undefined ? input.notes : existing.notes
+        },
+        include: {
+          category: true,
+          store: true,
+          register: true,
+          registerSession: { select: { id: true, status: true } },
+          account: { select: { id: true, name: true, accountNumber: true } }
+        }
+      });
     });
 
-    return {
-      ...updated,
-      amount: Number(updated.amount),
-      taxAmount: Number(updated.taxAmount),
-      categoryName: updated.category?.name || "",
-      status: "Recorded"
-    };
+    return this.mapExpenseResponse(updated, false);
   }
 
-  async deleteExpense(companyId: string, id: string) {
+  async cancelExpense(companyId: string, id: string, actor?: ExpenseActorScope) {
     const existing = await prisma.expense.findFirst({
-      where: { id, companyId }
+      where: { id, companyId },
+      include: { registerSession: { select: { id: true, status: true } } }
     });
     if (!existing) {
       throw new AppError(404, "Expense not found");
+    }
+
+    if (String((existing as any).status || "RECORDED").toUpperCase() === "CANCELLED") {
+      throw new AppError(400, "Expense is already cancelled.");
+    }
+
+    if (existing.registerSession?.status === "CLOSED") {
+      throw new AppError(
+        400,
+        "Cannot cancel an expense linked to a closed cash register shift. Please record an authorized reversal entry to preserve historical shift reconciliation."
+      );
+    }
+
+    const multiBranch = isMultiBranchExpenseActor(actor);
+    if (!multiBranch && existing.storeId && actor?.storeId && existing.storeId !== actor.storeId) {
+      throw new AppError(403, "You are not authorized to cancel an expense belonging to another store.");
     }
 
     if (prisma.journalEntry?.findFirst) {
@@ -515,7 +966,56 @@ export class FinanceService {
       if (je) {
         throw new AppError(
           400,
-          "Cannot delete an expense with posted journal entries. A schema status/void migration is required for controlled cancellation."
+          "Cannot cancel an expense that is already posted to a journal entry. Reverse the journal entry first."
+        );
+      }
+    }
+
+    const updated = await prisma.expense.update({
+      where: { id: existing.id },
+      data: { status: "CANCELLED" },
+      include: {
+        category: true,
+        store: true,
+        register: true,
+        registerSession: { select: { id: true, status: true } },
+        account: { select: { id: true, name: true, accountNumber: true } }
+      }
+    });
+
+    return this.mapExpenseResponse(updated, false);
+  }
+
+  async deleteExpense(companyId: string, id: string, actor?: ExpenseActorScope) {
+    const existing = await prisma.expense.findFirst({
+      where: { id, companyId },
+      include: { registerSession: { select: { id: true, status: true } } }
+    });
+    if (!existing) {
+      throw new AppError(404, "Expense not found");
+    }
+
+    if (existing.registerSession?.status === "CLOSED") {
+      throw new AppError(
+        400,
+        "Cannot delete an expense linked to a closed cash register shift. Please record an authorized reversal entry to preserve historical shift reconciliation."
+      );
+    }
+
+    const multiBranch = isMultiBranchExpenseActor(actor);
+    if (!multiBranch && existing.storeId && actor?.storeId && existing.storeId !== actor.storeId) {
+      throw new AppError(403, "You are not authorized to delete an expense belonging to another store.");
+    }
+
+    if (prisma.journalEntry?.findFirst) {
+      const je = await prisma.journalEntry.findFirst({
+        where: { companyId, referenceType: "EXPENSE", referenceId: id },
+        select: { id: true }
+      });
+      if (je) {
+        throw new AppError(
+          400,
+          "Cannot delete an expense with posted journal entries. Reverse the journal entry first."
         );
       }
     }
@@ -688,9 +1188,9 @@ export class FinanceService {
     const grossProfit = netRevenue - cogs;
     const grossMargin = netRevenue > 0 ? (grossProfit / netRevenue) * 100 : 0;
 
-    // 3. Operating Expenses
+    // 3. Operating Expenses (exclude cancelled expenses)
     const expenses = await prisma.expense.findMany({
-      where: { companyId },
+      where: { companyId, status: { not: "CANCELLED" } },
       include: { category: true }
     });
 

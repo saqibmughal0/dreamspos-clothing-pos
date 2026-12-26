@@ -20,6 +20,7 @@ import {
   isInventoryUser,
 } from "../../core/utils/rbac";
 import {
+  canManageDraftTransfer,
   formatDateFilterLabel,
   formatDateKeyDDMMYYYY,
   formatTransferLocationLabel,
@@ -64,60 +65,35 @@ const StockTransfer = () => {
   const [notice, setNotice] = useState(null);
 
   const [searchTerm, setSearchTerm] = useState("");
-  const [datePreset, setDatePreset] = useState("ALL");
-  const [specificDate, setSpecificDate] = useState("");
-  const [customStartDate, setCustomStartDate] = useState("");
-  const [customEndDate, setCustomEndDate] = useState("");
-  const [dateMenuOpen, setDateMenuOpen] = useState(false);
-  const dateMenuRef = useRef(null);
+  const [fromDate, setFromDate] = useState("");
+  const [toDate, setToDate] = useState("");
+  const [dateRangeError, setDateRangeError] = useState("");
   const [fromFilter, setFromFilter] = useState("ALL");
   const [toFilter, setToFilter] = useState("ALL");
   const [sortBy, setSortBy] = useState("NEWEST");
 
-  useEffect(() => {
-    if (!dateMenuOpen) return undefined;
-    const handleOutsideClick = (event) => {
-      if (dateMenuRef.current && !dateMenuRef.current.contains(event.target)) {
-        setDateMenuOpen(false);
-      }
-    };
-    const handleEscape = (event) => {
-      if (event.key === "Escape") {
-        setDateMenuOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", handleOutsideClick);
-    document.addEventListener("keydown", handleEscape);
-    return () => {
-      document.removeEventListener("mousedown", handleOutsideClick);
-      document.removeEventListener("keydown", handleEscape);
-    };
-  }, [dateMenuOpen]);
+  const isDateFilterActive = Boolean(fromDate || toDate);
 
-  const dateFilterConfig = {
-    preset: datePreset,
-    specificDate,
-    startDate: customStartDate,
-    endDate: customEndDate,
-  };
-
-  const isDateFilterActive =
-    datePreset !== "ALL" &&
-    (datePreset !== "SPECIFIC_DATE" || Boolean(specificDate)) &&
-    (datePreset !== "CUSTOM_RANGE" || Boolean(customStartDate || customEndDate));
-
-  const dateFilterLabel = formatDateFilterLabel(dateFilterConfig);
+  const dateFilterLabel =
+    fromDate && toDate
+      ? fromDate === toDate
+        ? `${formatDateKeyDDMMYYYY(fromDate)}`
+        : `${formatDateKeyDDMMYYYY(fromDate)} to ${formatDateKeyDDMMYYYY(toDate)}`
+      : fromDate
+        ? `From ${formatDateKeyDDMMYYYY(fromDate)}`
+        : toDate
+          ? `Up to ${formatDateKeyDDMMYYYY(toDate)}`
+          : "All Dates";
 
   const handleClearDateFilter = () => {
-    setDatePreset("ALL");
-    setSpecificDate("");
-    setCustomStartDate("");
-    setCustomEndDate("");
-    setDateMenuOpen(false);
+    setFromDate("");
+    setToDate("");
+    setDateRangeError("");
   };
 
-  // Add New Transfer Modal (4 transfer combinations: WH↔WH, WH↔Store, Store↔WH, Store↔Store)
+  // Add / Edit Stock Transfer Modal (4 transfer combinations: WH↔WH, WH↔Store, Store↔WH, Store↔Store)
   const [addModalOpen, setAddModalOpen] = useState(false);
+  const [editingTransfer, setEditingTransfer] = useState(null);
   const [fromLocationType, setFromLocationType] = useState("WAREHOUSE");
   const [fromWarehouseId, setFromWarehouseId] = useState("");
   const [fromStoreId, setFromStoreId] = useState("");
@@ -140,6 +116,12 @@ const StockTransfer = () => {
 
   // Dispatch Draft Action
   const [dispatchingId, setDispatchingId] = useState(null);
+
+  // Delete Draft Confirmation Modal
+  const [deleteDraftTarget, setDeleteDraftTarget] = useState(null);
+  const [deletingDraft, setDeletingDraft] = useState(false);
+  const [deleteDraftError, setDeleteDraftError] = useState("");
+  const deletingDraftRef = useRef(false);
 
   // Import Transfer Modal
   const [importModalOpen, setImportModalOpen] = useState(false);
@@ -183,7 +165,32 @@ const StockTransfer = () => {
     }, 5000);
   };
 
+  const buildTransferQueryParams = useCallback(
+    ({ exportAll = false } = {}) => {
+      const params = { limit: exportAll ? 5000 : 500, sortBy };
+      if (exportAll) params.exportAll = "true";
+      if (fromDate) params.fromDate = fromDate;
+      if (toDate) params.toDate = toDate;
+      if (searchTerm.trim()) params.search = searchTerm.trim();
+      if (fromFilter && fromFilter !== "ALL") {
+        if (fromFilter.startsWith("ST:")) params.fromStoreId = fromFilter.slice(3);
+        else if (fromFilter.startsWith("WH:")) params.fromWarehouseId = fromFilter.slice(3);
+      }
+      if (toFilter && toFilter !== "ALL") {
+        if (toFilter.startsWith("ST:")) params.toStoreId = toFilter.slice(3);
+        else if (toFilter.startsWith("WH:")) params.toWarehouseId = toFilter.slice(3);
+      }
+      return params;
+    },
+    [fromDate, toDate, searchTerm, fromFilter, toFilter, sortBy]
+  );
+
   const fetchData = useCallback(async ({ silent = false } = {}) => {
+    if (fromDate && toDate && fromDate > toDate) {
+      setDateRangeError("From Date cannot be later than To Date.");
+      return;
+    }
+    setDateRangeError("");
     if (silent) {
       setRefreshing(true);
     } else {
@@ -191,8 +198,9 @@ const StockTransfer = () => {
     }
     setError(null);
     try {
+      const transferParams = buildTransferQueryParams({ exportAll: false });
       const [trfRes, whRes, storeRes, valRes] = await Promise.all([
-        apiClient.get("/inventory/transfers", { params: { limit: 200 } }),
+        apiClient.get("/inventory/transfers", { params: transferParams }),
         apiClient.get("/catalog/warehouses").catch(() => ({ data: { data: { items: [] } } })),
         apiClient.get("/catalog/stores").catch(() => ({ data: { data: { items: [] } } })),
         apiClient.get("/inventory/valuation").catch(() => ({ data: { data: { items: [] } } })),
@@ -353,7 +361,11 @@ const StockTransfer = () => {
         if (!matches) return false;
       }
 
-      if (!matchesTransferDateFilter(item, dateFilterConfig)) return false;
+      if (fromDate || toDate) {
+        if (!matchesTransferDateFilter(item, { preset: "CUSTOM_RANGE", startDate: fromDate, endDate: toDate })) {
+          return false;
+        }
+      }
       if (!matchesLocationFilter(item, fromFilter, "from")) return false;
       if (!matchesLocationFilter(item, toFilter, "to")) return false;
       return true;
@@ -373,42 +385,86 @@ const StockTransfer = () => {
     fetchData({ silent: true });
   };
 
-  const handleExportPdf = () => {
-    if (filteredData.length === 0) {
-      showNotice("warning", "No matching stock transfers available to export to PDF.");
-      return;
+  const fetchAllTransfersForExport = async () => {
+    if (fromDate && toDate && fromDate > toDate) {
+      throw new Error("From Date cannot be later than To Date.");
     }
+    const res = await apiClient.get("/inventory/transfers", {
+      params: buildTransferQueryParams({ exportAll: true }),
+    });
+    const rawItems = res.data?.data?.items || [];
+    const mapped = rawItems.map((t) => {
+      const fromType = t.fromLocationType || "WAREHOUSE";
+      const toType = t.toLocationType || "WAREHOUSE";
+      const fromLabel =
+        t.fromLocationLabel ||
+        formatTransferLocationLabel(t.fromLocationName || t.fromWarehouseName, fromType);
+      const toLabel =
+        t.toLocationLabel ||
+        formatTransferLocationLabel(t.toLocationName || t.toWarehouseName, toType);
+      const tsInfo = resolveTransferTimestamp(t);
+      return {
+        id: t.id,
+        refNumber: t.transferNumber,
+        transferNumber: t.transferNumber,
+        fromLocationLabel: fromLabel,
+        toLocationLabel: toLabel,
+        fromWarehouse: fromLabel,
+        toWarehouse: toLabel,
+        noOfProducts: t.itemCount,
+        totalQuantity: t.totalQuantity,
+        status: t.status || "COMPLETED",
+        createdByName: t.createdBy?.name || "System",
+        notes: t.notes || "",
+        dateTimeDisplay: tsInfo.displayWithLabel || tsInfo.combined,
+        date: tsInfo.dateOnly,
+        sortMs: tsInfo.sortMs,
+      };
+    });
+    return sortBy === "OLDEST"
+      ? mapped.sort((a, b) => (a.sortMs || 0) - (b.sortMs || 0))
+      : mapped.sort((a, b) => (b.sortMs || 0) - (a.sortMs || 0));
+  };
+
+  const handleExportPdf = async () => {
     try {
-      exportStockTransfersToPdf(filteredData, {
+      const rows = await fetchAllTransfersForExport();
+      if (rows.length === 0) {
+        showNotice("warning", "No matching stock transfers available to export to PDF.");
+        return;
+      }
+      exportStockTransfersToPdf(rows, {
         search: searchTerm.trim(),
         fromWarehouse: resolveFilterLabel(fromFilter),
         toWarehouse: resolveFilterLabel(toFilter),
         range: isDateFilterActive ? dateFilterLabel : "All Dates",
       });
-      showNotice("success", `Exported ${filteredData.length} stock transfer(s) to PDF.`);
+      showNotice("success", `Exported ${rows.length} stock transfer(s) to PDF.`);
     } catch (err) {
-      showNotice("danger", err?.message || "Failed to generate PDF export.");
+      showNotice("danger", err?.response?.data?.message || err?.message || "Failed to generate PDF export.");
     }
   };
 
-  const handleExportExcel = () => {
-    if (filteredData.length === 0) {
-      showNotice("warning", "No matching stock transfers available to export to Excel.");
-      return;
-    }
+  const handleExportExcel = async () => {
     try {
-      exportStockTransfersToExcel(filteredData);
+      const rows = await fetchAllTransfersForExport();
+      if (rows.length === 0) {
+        showNotice("warning", "No matching stock transfers available to export to Excel.");
+        return;
+      }
+      exportStockTransfersToExcel(rows, { fromDate, toDate });
       showNotice(
         "success",
-        `Exported ${filteredData.length} stock transfer(s) to Excel (.xlsx).`
+        `Exported ${rows.length} stock transfer(s) to Excel (.xlsx).`
       );
     } catch (err) {
-      showNotice("danger", err?.message || "Failed to generate Excel export.");
+      showNotice("danger", err?.response?.data?.message || err?.message || "Failed to generate Excel export.");
     }
   };
 
   const openAddModal = () => {
     setAddError("");
+    setEditingTransfer(null);
     // Preserve Warehouse to Warehouse as default transfer type
     setFromLocationType("WAREHOUSE");
     setToLocationType("WAREHOUSE");
@@ -427,6 +483,54 @@ const StockTransfer = () => {
     setTransferLines([]);
     setBulkOpen(false);
     setBulkSelection({});
+    setAddModalOpen(true);
+  };
+
+  const openEditDraftModal = (record) => {
+    if (!record || record.status !== "DRAFT") return;
+    setAddError("");
+    setEditingTransfer(record);
+    const nextFromType = record.fromLocationType === "STORE" ? "STORE" : "WAREHOUSE";
+    const nextToType = record.toLocationType === "STORE" ? "STORE" : "WAREHOUSE";
+    setFromLocationType(nextFromType);
+    setToLocationType(nextToType);
+    setFromWarehouseId(record.fromWarehouseId || "");
+    setFromStoreId(nextFromType === "STORE" ? record.fromStoreId || "" : "");
+    setToWarehouseId(record.toWarehouseId || "");
+    setToStoreId(nextToType === "STORE" ? record.toStoreId || "" : "");
+    setShippingCharge(Number(record.shippingCharge || 0));
+    setNotes(record.notes || "");
+    setProductQuery("");
+    setSelectedProdId("");
+    setLineQty(1);
+    setBulkOpen(false);
+    setBulkSelection({});
+
+    const mappedLines = (record.items || []).map((item) => {
+      const matchedProd = products.find((p) => p.id === item.productId) || null;
+      const avail = matchedProd
+        ? getAvailableSellableStockAtWarehouse(matchedProd, record.fromWarehouseId)
+        : null;
+      const resolvedPrice =
+        item.unitPrice !== undefined && item.unitPrice !== null
+          ? Number(item.unitPrice)
+          : matchedProd?.sellingPrice !== undefined && matchedProd?.sellingPrice !== null
+            ? Number(matchedProd.sellingPrice)
+            : null;
+      return {
+        key: item.productId,
+        productId: item.productId,
+        productName: item.productName || matchedProd?.name || "—",
+        productSku: item.productSku || matchedProd?.sku || "",
+        articleCode: item.productArticleCode || matchedProd?.articleCode || item.productSku || "—",
+        variantId: item.variantId || null,
+        quantity: Number(item.quantity || 1),
+        unitCost: Number(item.unitCost ?? matchedProd?.costPrice ?? 0),
+        unitPrice: resolvedPrice,
+        availableInSource: avail,
+      };
+    });
+    setTransferLines(mappedLines);
     setAddModalOpen(true);
   };
 
@@ -450,13 +554,14 @@ const StockTransfer = () => {
 
   const handleCloseAddModal = () => {
     if (addSubmitting) return;
-    if (transferLines.length > 0) {
+    if (!editingTransfer && transferLines.length > 0) {
       const confirmed = window.confirm(
         "You have unsaved transfer items. Discard them and close this modal?"
       );
       if (!confirmed) return;
     }
     setAddModalOpen(false);
+    setEditingTransfer(null);
     setAddError("");
     setBulkOpen(false);
     setBulkSelection({});
@@ -589,6 +694,13 @@ const StockTransfer = () => {
     setTransferLines((prev) => prev.filter((l) => l.key !== key));
   };
 
+  const handleUpdateLineQty = (key, rawVal) => {
+    setAddError("");
+    setTransferLines((prev) =>
+      prev.map((l) => (l.key === key ? { ...l, quantity: rawVal } : l))
+    );
+  };
+
   const submitTransfer = async (mode) => {
     if (addSubmittingRef.current || addSubmitting) return;
 
@@ -599,6 +711,41 @@ const StockTransfer = () => {
     if (transferLines.length === 0) {
       setAddError("Add at least one product line item to transfer.");
       return;
+    }
+
+    const normalizedItems = [];
+    for (const l of transferLines) {
+      const qty = Number(l.quantity);
+      if (!Number.isFinite(qty) || qty <= 0 || !Number.isInteger(qty)) {
+        setAddError(
+          `Transfer quantity for "${l.articleCode || l.productName}" must be a positive whole number.`
+        );
+        return;
+      }
+      const matchedProd = products.find((p) => p.id === l.productId);
+      const currentAvail = matchedProd
+        ? getAvailableSellableStockAtWarehouse(matchedProd, fromResolved.warehouseId)
+        : l.availableInSource;
+      if (
+        currentAvail !== null &&
+        currentAvail !== undefined &&
+        Number.isFinite(Number(currentAvail)) &&
+        qty > Number(currentAvail)
+      ) {
+        setAddError(
+          `Insufficient available sellable stock for "${l.articleCode || l.productName}" at source (available: ${currentAvail}, requested: ${qty}).`
+        );
+        return;
+      }
+      normalizedItems.push({
+        productId: l.productId,
+        ...(l.variantId ? { variantId: l.variantId } : {}),
+        quantity: qty,
+        unitCost: l.unitCost,
+        ...(l.unitPrice !== undefined && l.unitPrice !== null
+          ? { unitPrice: l.unitPrice }
+          : {}),
+      });
     }
 
     addSubmittingRef.current = true;
@@ -615,34 +762,45 @@ const StockTransfer = () => {
         ...(toLocationType === "STORE" ? { toStoreId } : {}),
         shippingCharge: Number(shippingCharge) || 0,
         notes: notes.trim() || undefined,
-        items: transferLines.map((l) => ({
-          productId: l.productId,
-          ...(l.variantId ? { variantId: l.variantId } : {}),
-          quantity: l.quantity,
-          unitCost: l.unitCost,
-          ...(l.unitPrice !== undefined && l.unitPrice !== null
-            ? { unitPrice: l.unitPrice }
-            : {}),
-        })),
+        items: normalizedItems,
       };
 
-      const endpoint =
-        mode === "DRAFT"
-          ? "/inventory/transfers/draft"
-          : "/inventory/transfers/dispatch-new";
+      if (editingTransfer) {
+        await apiClient.put(`/inventory/transfers/${editingTransfer.id}`, payload);
+        setAddModalOpen(false);
+        setEditingTransfer(null);
+        setTransferLines([]);
+        showNotice("success", "Draft stock transfer updated successfully.");
+        await fetchData({ silent: true });
+      } else {
+        const endpoint =
+          mode === "DRAFT"
+            ? "/inventory/transfers/draft"
+            : "/inventory/transfers/dispatch-new";
 
-      await apiClient.post(endpoint, payload);
-      setAddModalOpen(false);
-      setTransferLines([]);
-      showNotice(
-        "success",
-        mode === "DRAFT"
-          ? "Draft stock transfer saved (no inventory deducted until dispatched)."
-          : "Stock transfer dispatched into In-Transit. Destination stock will update after Stock Receiving."
-      );
-      await fetchData({ silent: true });
+        await apiClient.post(endpoint, payload);
+        setAddModalOpen(false);
+        setTransferLines([]);
+        showNotice(
+          "success",
+          mode === "DRAFT"
+            ? "Draft stock transfer saved (no inventory deducted until dispatched)."
+            : "Stock transfer dispatched into In-Transit. Destination stock will update after Stock Receiving."
+        );
+        await fetchData({ silent: true });
+      }
     } catch (err) {
-      setAddError(extractApiError(err, "Failed to save stock transfer."));
+      setAddError(
+        extractApiError(
+          err,
+          editingTransfer
+            ? "Failed to update draft stock transfer."
+            : "Failed to save stock transfer."
+        )
+      );
+      if (editingTransfer && err?.response?.status === 409) {
+        await fetchData({ silent: true });
+      }
     } finally {
       addSubmittingRef.current = false;
       setAddSubmitting(false);
@@ -651,7 +809,30 @@ const StockTransfer = () => {
 
   const handleCreateTransfer = (e) => {
     e.preventDefault();
-    submitTransfer("DISPATCH");
+    submitTransfer(editingTransfer ? "UPDATE_DRAFT" : "DISPATCH");
+  };
+
+  const handleConfirmDeleteDraft = async () => {
+    if (!deleteDraftTarget || deletingDraftRef.current || deletingDraft) return;
+    deletingDraftRef.current = true;
+    setDeletingDraft(true);
+    setDeleteDraftError("");
+    try {
+      await apiClient.delete(`/inventory/transfers/${deleteDraftTarget.id}`);
+      setDeleteDraftTarget(null);
+      showNotice("success", "Draft stock transfer deleted successfully.");
+      await fetchData({ silent: true });
+    } catch (err) {
+      setDeleteDraftError(
+        extractApiError(err, "Failed to delete draft stock transfer.")
+      );
+      if (err?.response?.status === 409) {
+        await fetchData({ silent: true });
+      }
+    } finally {
+      deletingDraftRef.current = false;
+      setDeletingDraft(false);
+    }
   };
 
   const handleDispatchDraft = async (record) => {
@@ -844,6 +1025,8 @@ const StockTransfer = () => {
       key: "action",
       render: (_, record) => {
         const isDraft = record.status === "DRAFT";
+        const canManageDraft =
+          isDraft && canManageDraftTransfer(currentUser, record, warehouses);
         const isReceivable = [
           "DISPATCHED",
           "IN_TRANSIT",
@@ -870,6 +1053,31 @@ const StockTransfer = () => {
               >
                 <i className="ti ti-printer" aria-hidden="true" />
               </button>
+              {canManageDraft && (
+                <button
+                  type="button"
+                  className="stock-transfer-action-btn stock-transfer-edit-btn"
+                  title="Edit Draft Transfer"
+                  aria-label="Edit Draft Transfer"
+                  onClick={() => openEditDraftModal(record)}
+                >
+                  <i className="ti ti-edit" aria-hidden="true" />
+                </button>
+              )}
+              {canManageDraft && (
+                <button
+                  type="button"
+                  className="stock-transfer-action-btn stock-transfer-delete-btn"
+                  title="Delete Draft Transfer"
+                  aria-label="Delete Draft Transfer"
+                  onClick={() => {
+                    setDeleteDraftError("");
+                    setDeleteDraftTarget(record);
+                  }}
+                >
+                  <i className="ti ti-trash" aria-hidden="true" />
+                </button>
+              )}
               {isDraft && (
                 <button
                   type="button"
@@ -946,6 +1154,44 @@ const StockTransfer = () => {
         .stock-transfer-print-btn:hover i,
         .stock-transfer-print-btn:focus-visible i {
           color: #101E40 !important;
+        }
+        .stock-transfer-action-btn {
+          width: 32px;
+          height: 32px;
+          padding: 0;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          background-color: #FFFFFF !important;
+          border: 1px solid #E2E2E2 !important;
+          border-radius: 8px !important;
+          cursor: pointer;
+          line-height: 1;
+          transition: background-color 0.15s ease, border-color 0.15s ease;
+        }
+        .stock-transfer-action-btn i {
+          font-size: 16px;
+          line-height: 1;
+        }
+        .stock-transfer-edit-btn,
+        .stock-transfer-edit-btn i {
+          color: #2563EB !important;
+        }
+        .stock-transfer-edit-btn:hover,
+        .stock-transfer-edit-btn:focus-visible {
+          background-color: #EFF6FF !important;
+          border-color: #BFDBFE !important;
+          outline: none;
+        }
+        .stock-transfer-delete-btn,
+        .stock-transfer-delete-btn i {
+          color: #DC2626 !important;
+        }
+        .stock-transfer-delete-btn:hover,
+        .stock-transfer-delete-btn:focus-visible {
+          background-color: #FEF2F2 !important;
+          border-color: #FECACA !important;
+          outline: none;
         }
         .stock-transfer-modal-close-btn {
           width: 28px;
@@ -1158,194 +1404,50 @@ const StockTransfer = () => {
                   )}
                 </div>
 
-                {/* 2. Date Filter (Asia/Karachi, DD/MM/YYYY) */}
-                <div className="stock-transfer-date-wrap" ref={dateMenuRef}>
+                {/* 2. Date Range Filter (From Date / To Date / Reset Dates — Asia/Karachi) */}
+                <div className="d-flex flex-wrap align-items-center gap-2" style={{ flex: "0 0 auto" }}>
+                  <div className="d-flex align-items-center gap-1" style={{ flex: "0 0 auto" }}>
+                    <label htmlFor="st-from-date" className="mb-0 text-muted fs-12 text-nowrap">
+                      From
+                    </label>
+                    <input
+                      id="st-from-date"
+                      type="date"
+                      className="form-control form-control-sm"
+                      style={{ minWidth: 148, height: 36 }}
+                      aria-label="From Date"
+                      title="From Date"
+                      value={fromDate}
+                      max={toDate || undefined}
+                      onChange={(e) => setFromDate(e.target.value)}
+                    />
+                  </div>
+                  <div className="d-flex align-items-center gap-1" style={{ flex: "0 0 auto" }}>
+                    <label htmlFor="st-to-date" className="mb-0 text-muted fs-12 text-nowrap">
+                      To
+                    </label>
+                    <input
+                      id="st-to-date"
+                      type="date"
+                      className="form-control form-control-sm"
+                      style={{ minWidth: 148, height: 36 }}
+                      aria-label="To Date"
+                      title="To Date"
+                      value={toDate}
+                      min={fromDate || undefined}
+                      onChange={(e) => setToDate(e.target.value)}
+                    />
+                  </div>
                   <button
                     type="button"
-                    className={`stock-transfer-date-trigger ${isDateFilterActive ? "active" : ""}`}
-                    aria-label="Select Date"
-                    aria-expanded={dateMenuOpen}
-                    onClick={() => setDateMenuOpen((prev) => !prev)}
+                    className="btn btn-sm btn-outline-secondary"
+                    style={{ height: 36, flex: "0 0 auto" }}
+                    onClick={handleClearDateFilter}
+                    disabled={!isDateFilterActive}
+                    title="Reset Dates"
                   >
-                    <span className="d-inline-flex align-items-center gap-2 text-truncate">
-                      <i
-                        className="ti ti-calendar"
-                        aria-hidden="true"
-                        style={{ color: "#101E40", fontSize: "15px", lineHeight: 1 }}
-                      />
-                      <span className={isDateFilterActive ? "fw-medium text-dark" : "text-muted"}>
-                        {dateFilterLabel}
-                      </span>
-                    </span>
-                    <span className="d-inline-flex align-items-center gap-1">
-                      {isDateFilterActive && (
-                        <span
-                          role="button"
-                          tabIndex={0}
-                          title="Clear date filter"
-                          aria-label="Clear date filter"
-                          className="text-muted px-1"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleClearDateFilter();
-                          }}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter" || e.key === " ") {
-                              e.preventDefault();
-                              e.stopPropagation();
-                              handleClearDateFilter();
-                            }
-                          }}
-                        >
-                          <i className="ti ti-x" style={{ fontSize: "13px" }} />
-                        </span>
-                      )}
-                      <i
-                        className={`ti ti-chevron-${dateMenuOpen ? "up" : "down"} text-muted`}
-                        style={{ fontSize: "13px" }}
-                      />
-                    </span>
+                    Reset Dates
                   </button>
-
-                  {dateMenuOpen && (
-                    <div className="stock-transfer-date-popover" role="dialog" aria-label="Date filter options">
-                      <div className="d-flex flex-column gap-1">
-                        {[
-                          { value: "ALL", label: "All Dates" },
-                          { value: "TODAY", label: "Today" },
-                          { value: "YESTERDAY", label: "Yesterday" },
-                          { value: "LAST_7_DAYS", label: "Last 7 Days" },
-                          { value: "THIS_MONTH", label: "This Month" },
-                          { value: "SPECIFIC_DATE", label: "Select Specific Date" },
-                          { value: "CUSTOM_RANGE", label: "Custom Date Range" },
-                        ].map((opt) => (
-                          <button
-                            key={opt.value}
-                            type="button"
-                            className={`stock-transfer-date-option ${
-                              datePreset === opt.value ? "selected" : ""
-                            }`}
-                            onClick={() => {
-                              setDatePreset(opt.value);
-                              if (
-                                opt.value !== "SPECIFIC_DATE" &&
-                                opt.value !== "CUSTOM_RANGE"
-                              ) {
-                                setDateMenuOpen(false);
-                              }
-                            }}
-                          >
-                            <span>{opt.label}</span>
-                            {datePreset === opt.value && (
-                              <i className="ti ti-check" style={{ fontSize: "14px" }} />
-                            )}
-                          </button>
-                        ))}
-                      </div>
-
-                      {datePreset === "SPECIFIC_DATE" && (
-                        <div className="mt-2 pt-2 border-top">
-                          <label className="form-label small fw-semibold mb-1">
-                            Specific Date (DD/MM/YYYY)
-                          </label>
-                          <input
-                            type="date"
-                            className="form-control form-control-sm"
-                            aria-label="Specific Transfer Date"
-                            value={specificDate}
-                            onChange={(e) => setSpecificDate(e.target.value)}
-                          />
-                          {specificDate && (
-                            <div className="small text-muted mt-1">
-                              Selected: <strong>{formatDateKeyDDMMYYYY(specificDate)}</strong>
-                            </div>
-                          )}
-                          <div className="d-flex justify-content-end gap-2 mt-2">
-                            <button
-                              type="button"
-                              className="btn btn-sm btn-outline-secondary py-0 px-2"
-                              onClick={handleClearDateFilter}
-                            >
-                              Clear
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-sm btn-primary py-0 px-2"
-                              onClick={() => setDateMenuOpen(false)}
-                            >
-                              Done
-                            </button>
-                          </div>
-                        </div>
-                      )}
-
-                      {datePreset === "CUSTOM_RANGE" && (
-                        <div className="mt-2 pt-2 border-top">
-                          <div className="row g-2">
-                            <div className="col-6">
-                              <label className="form-label small fw-semibold mb-1">From Date</label>
-                              <input
-                                type="date"
-                                className="form-control form-control-sm"
-                                aria-label="Custom Range From Date"
-                                value={customStartDate}
-                                onChange={(e) => setCustomStartDate(e.target.value)}
-                              />
-                            </div>
-                            <div className="col-6">
-                              <label className="form-label small fw-semibold mb-1">To Date</label>
-                              <input
-                                type="date"
-                                className="form-control form-control-sm"
-                                aria-label="Custom Range To Date"
-                                value={customEndDate}
-                                onChange={(e) => setCustomEndDate(e.target.value)}
-                              />
-                            </div>
-                          </div>
-                          {(customStartDate || customEndDate) && (
-                            <div className="small text-muted mt-1">
-                              Range:{" "}
-                              <strong>
-                                {formatDateKeyDDMMYYYY(customStartDate) || "Any"} —{" "}
-                                {formatDateKeyDDMMYYYY(customEndDate) || "Any"}
-                              </strong>
-                            </div>
-                          )}
-                          <div className="d-flex justify-content-end gap-2 mt-2">
-                            <button
-                              type="button"
-                              className="btn btn-sm btn-outline-secondary py-0 px-2"
-                              onClick={handleClearDateFilter}
-                            >
-                              Clear
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-sm btn-primary py-0 px-2"
-                              onClick={() => setDateMenuOpen(false)}
-                            >
-                              Done
-                            </button>
-                          </div>
-                        </div>
-                      )}
-
-                      {isDateFilterActive &&
-                        datePreset !== "SPECIFIC_DATE" &&
-                        datePreset !== "CUSTOM_RANGE" && (
-                          <div className="mt-2 pt-2 border-top d-flex justify-content-end">
-                            <button
-                              type="button"
-                              className="btn btn-sm btn-link text-danger p-0 text-decoration-none"
-                              onClick={handleClearDateFilter}
-                            >
-                              Clear Date Filter
-                            </button>
-                          </div>
-                        )}
-                    </div>
-                  )}
                 </div>
 
                 {/* 3. From Location */}
@@ -1425,6 +1527,9 @@ const StockTransfer = () => {
               </div>
             </div>
             <div className="card-body">
+              {dateRangeError && (
+                <div className="alert alert-warning py-2 fs-13 mb-3">{dateRangeError}</div>
+              )}
               <div className="custom-datatable-filter table-responsive">
                 {loading && (
                   <div className="text-center py-5">
@@ -1446,9 +1551,16 @@ const StockTransfer = () => {
                     </button>
                   </div>
                 )}
-                {!loading && !error && (
+                {!loading && !error && filteredData.length === 0 && (
+                  <div className="text-center py-5 text-muted">
+                    {isDateFilterActive || searchTerm.trim() || fromFilter !== "ALL" || toFilter !== "ALL"
+                      ? "No stock transfers found for the selected filters."
+                      : "No stock transfers recorded yet."}
+                  </div>
+                )}
+                {!loading && !error && filteredData.length > 0 && (
                   <Table
-                    props={`${fromFilter}|${toFilter}|${datePreset}|${specificDate}|${customStartDate}|${customEndDate}|${sortBy}|${searchTerm.trim()}`}
+                    props={`${fromFilter}|${toFilter}|${fromDate}|${toDate}|${sortBy}|${searchTerm.trim()}`}
                     columns={columns}
                     dataSource={filteredData}
                     hideSearch
@@ -1473,8 +1585,15 @@ const StockTransfer = () => {
           <div className="modal-dialog modal-dialog-centered modal-lg modal-dialog-scrollable">
             <div className="modal-content">
               <div className="modal-header">
-                <div className="page-title">
-                  <h4 className="mb-0">Add Stock Transfer</h4>
+                <div className="page-title d-flex align-items-center gap-2">
+                  <h4 className="mb-0">
+                    {editingTransfer ? "Edit Draft Stock Transfer" : "Add Stock Transfer"}
+                  </h4>
+                  {editingTransfer && (
+                    <span className="badge bg-secondary fw-medium">
+                      {editingTransfer.refNumber}
+                    </span>
+                  )}
                 </div>
                 <button
                   type="button"
@@ -1977,31 +2096,64 @@ const StockTransfer = () => {
                             </td>
                           </tr>
                         ) : (
-                          transferLines.map((l) => (
-                            <tr key={l.key}>
-                              <td className="fw-semibold">{l.articleCode || "—"}</td>
-                              <td className="text-end fw-semibold">{l.quantity}</td>
-                              <td className="text-end">
-                                {l.unitPrice !== undefined &&
-                                l.unitPrice !== null &&
-                                Number.isFinite(Number(l.unitPrice))
-                                  ? Number(l.unitPrice).toLocaleString("en-US", {
-                                      maximumFractionDigits: 2,
-                                    })
-                                  : "—"}
-                              </td>
-                              <td className="text-center">
-                                <button
-                                  type="button"
-                                  className="btn btn-link btn-sm text-danger p-0"
-                                  title="Remove item"
-                                  onClick={() => handleRemoveLine(l.key)}
-                                >
-                                  <i className="ti ti-trash" />
-                                </button>
-                              </td>
-                            </tr>
-                          ))
+                          transferLines.map((l) => {
+                            const matchedProd = products.find((p) => p.id === l.productId);
+                            const liveAvail = matchedProd
+                              ? getAvailableSellableStockAtWarehouse(
+                                  matchedProd,
+                                  resolvedSourceWarehouseId
+                                )
+                              : l.availableInSource;
+                            return (
+                              <tr key={l.key}>
+                                <td>
+                                  <div className="fw-semibold">{l.articleCode || "—"}</div>
+                                  {liveAvail !== null && liveAvail !== undefined && (
+                                    <div className="small text-muted">
+                                      Avail: {liveAvail} {matchedProd?.unit || "Pcs"}
+                                    </div>
+                                  )}
+                                </td>
+                                <td className="text-end fw-semibold">
+                                  <input
+                                    type="number"
+                                    min="1"
+                                    step="1"
+                                    max={
+                                      liveAvail !== null && liveAvail !== undefined
+                                        ? liveAvail
+                                        : undefined
+                                    }
+                                    aria-label={`Quantity for ${l.articleCode || l.productName}`}
+                                    className="form-control form-control-sm text-end"
+                                    value={l.quantity}
+                                    onChange={(e) =>
+                                      handleUpdateLineQty(l.key, e.target.value)
+                                    }
+                                  />
+                                </td>
+                                <td className="text-end">
+                                  {l.unitPrice !== undefined &&
+                                  l.unitPrice !== null &&
+                                  Number.isFinite(Number(l.unitPrice))
+                                    ? Number(l.unitPrice).toLocaleString("en-US", {
+                                        maximumFractionDigits: 2,
+                                      })
+                                    : "—"}
+                                </td>
+                                <td className="text-center">
+                                  <button
+                                    type="button"
+                                    className="btn btn-link btn-sm text-danger p-0"
+                                    title="Remove item"
+                                    onClick={() => handleRemoveLine(l.key)}
+                                  >
+                                    <i className="ti ti-trash" />
+                                  </button>
+                                </td>
+                              </tr>
+                            );
+                          })
                         )}
                       </tbody>
                     </table>
@@ -2040,33 +2192,49 @@ const StockTransfer = () => {
                   >
                     Cancel
                   </button>
-                  <button
-                    type="button"
-                    className="btn btn-outline-primary"
-                    disabled={
-                      addSubmitting ||
-                      !endpointValidation.valid ||
-                      transferLines.length === 0
-                    }
-                    onClick={() => submitTransfer("DRAFT")}
-                  >
-                    {addSubmitting && addSubmitMode === "DRAFT"
-                      ? "Saving Draft..."
-                      : "Save as Draft"}
-                  </button>
-                  <button
-                    type="submit"
-                    className="btn btn-primary"
-                    disabled={
-                      addSubmitting ||
-                      !endpointValidation.valid ||
-                      transferLines.length === 0
-                    }
-                  >
-                    {addSubmitting && addSubmitMode === "DISPATCH"
-                      ? "Dispatching..."
-                      : "Confirm Transfer"}
-                  </button>
+                  {editingTransfer ? (
+                    <button
+                      type="submit"
+                      className="btn btn-primary"
+                      disabled={
+                        addSubmitting ||
+                        !endpointValidation.valid ||
+                        transferLines.length === 0
+                      }
+                    >
+                      {addSubmitting ? "Updating Draft..." : "Update Draft"}
+                    </button>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        className="btn btn-outline-primary"
+                        disabled={
+                          addSubmitting ||
+                          !endpointValidation.valid ||
+                          transferLines.length === 0
+                        }
+                        onClick={() => submitTransfer("DRAFT")}
+                      >
+                        {addSubmitting && addSubmitMode === "DRAFT"
+                          ? "Saving Draft..."
+                          : "Save as Draft"}
+                      </button>
+                      <button
+                        type="submit"
+                        className="btn btn-primary"
+                        disabled={
+                          addSubmitting ||
+                          !endpointValidation.valid ||
+                          transferLines.length === 0
+                        }
+                      >
+                        {addSubmitting && addSubmitMode === "DISPATCH"
+                          ? "Dispatching..."
+                          : "Confirm Transfer"}
+                      </button>
+                    </>
+                  )}
                 </div>
               </form>
             </div>
@@ -2195,6 +2363,82 @@ const StockTransfer = () => {
                   {importing
                     ? "Importing..."
                     : `Confirm Import (${validImportCount} valid row${validImportCount === 1 ? "" : "s"})`}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Draft Confirmation Modal */}
+      {deleteDraftTarget && (
+        <div
+          className="modal fade show d-block"
+          tabIndex={-1}
+          role="dialog"
+          aria-modal="true"
+          style={{ backgroundColor: "rgba(9, 13, 26, 0.55)", zIndex: 1060 }}
+        >
+          <div className="modal-dialog modal-dialog-centered">
+            <div className="modal-content">
+              <div className="modal-header">
+                <div className="page-title">
+                  <h4 className="mb-0">Delete Draft Stock Transfer?</h4>
+                </div>
+                <button
+                  type="button"
+                  className="stock-transfer-modal-close-btn"
+                  aria-label="Close"
+                  disabled={deletingDraft}
+                  onClick={() => {
+                    setDeleteDraftTarget(null);
+                    setDeleteDraftError("");
+                  }}
+                >
+                  <i
+                    className="ti ti-x"
+                    aria-hidden="true"
+                    style={{ fontSize: "15px", lineHeight: 1 }}
+                  />
+                </button>
+              </div>
+              <div className="modal-body">
+                {deleteDraftError && (
+                  <div className="alert alert-danger py-2 mb-3">{deleteDraftError}</div>
+                )}
+                <p className="mb-2">
+                  Are you sure you want to delete this draft stock transfer? This action cannot
+                  be undone.
+                </p>
+                <div className="border rounded p-2 bg-light small">
+                  <div>
+                    <strong>Transfer Reference:</strong> {deleteDraftTarget.refNumber}
+                  </div>
+                  <div>
+                    <strong>Route:</strong> {deleteDraftTarget.fromLocationLabel} &rarr;{" "}
+                    {deleteDraftTarget.toLocationLabel}
+                  </div>
+                </div>
+              </div>
+              <div className="modal-footer">
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  disabled={deletingDraft}
+                  onClick={() => {
+                    setDeleteDraftTarget(null);
+                    setDeleteDraftError("");
+                  }}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-danger"
+                  disabled={deletingDraft}
+                  onClick={handleConfirmDeleteDraft}
+                >
+                  {deletingDraft ? "Deleting Draft..." : "Yes, Delete Draft"}
                 </button>
               </div>
             </div>

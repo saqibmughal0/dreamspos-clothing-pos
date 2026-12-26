@@ -24,13 +24,20 @@ const POS_BILLING_ROLES = [
   UserRole.CASHIER,
 ];
 
+const POS_PROFIT_ROLES = [
+  UserRole.SUPER_ADMIN,
+  UserRole.ADMIN,
+  UserRole.STORE_MANAGER,
+  UserRole.ACCOUNTANT,
+];
+
 posRouter.post("/checkout", requireRoles(POS_BILLING_ROLES), validateBody(PosCheckoutSchema), posController.checkout);
 posRouter.get("/receipt/latest", requireRoles(POS_BILLING_ROLES), posController.getLatestReceiptData);
 posRouter.get("/receipt/:saleId", posController.getReceiptData);
 
 // Real-time Daily POS Summaries (company & store scoped, timezone-aware)
-posRouter.get("/today-sales-summary", requireRoles(POS_BILLING_ROLES), posController.getTodaySalesSummary);
-posRouter.get("/today-profit-summary", requireRoles(POS_BILLING_ROLES), posController.getTodayProfitSummary);
+posRouter.get("/today-sales-summary", requireRoles([...POS_BILLING_ROLES, UserRole.ACCOUNTANT]), posController.getTodaySalesSummary);
+posRouter.get("/today-profit-summary", requireRoles(POS_PROFIT_ROLES), posController.getTodayProfitSummary);
 
 // Cash Register Shift endpoints (restricted from ACCOUNTANT; authorized for POS/Store roles)
 posRouter.get("/register/context", requireRoles(POS_BILLING_ROLES), posController.getRegisterContext);

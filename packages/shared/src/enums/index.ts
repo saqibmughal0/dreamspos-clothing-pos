@@ -58,6 +58,12 @@ export enum TaxType {
   INCLUSIVE = "INCLUSIVE"
 }
 
+export enum CustomerPricingCategory {
+  SUPER_WHOLESALE = "SUPER_WHOLESALE",
+  WHOLESALE = "WHOLESALE",
+  WALK_IN = "WALK_IN"
+}
+
 export const RolePermissions: Record<UserRole, string[]> = {
   [UserRole.SUPER_ADMIN]: ["*"],
   [UserRole.ADMIN]: ["*"],

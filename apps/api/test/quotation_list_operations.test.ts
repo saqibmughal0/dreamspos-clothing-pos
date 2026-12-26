@@ -243,7 +243,7 @@ describe("Quotation List Operations — API, Search, Company Isolation & Convert
       headers: { authorization: `Bearer ${adminTokenA}` },
     });
 
-    expect(res.status).toBe(500);
+    expect(res.status).toBe(409);
     expect(res.body.message).toContain("already converted");
     expect(saleCreateMock).not.toHaveBeenCalled();
   });

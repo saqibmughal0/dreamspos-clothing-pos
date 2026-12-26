@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { apiClient } from "../../apiClient";
 import { usePosStore } from "../../posStore";
 import { extractApiError, formatCurrency } from "../../utils/businessSettings";
+import { printPosSummaryReport } from "../../utils/posSummaryPrint";
 
 const TodayProfitModal = () => {
   const modalRef = useRef(null);
@@ -85,11 +86,16 @@ const TodayProfitModal = () => {
   const formatCardAmount = (value, missingLabel = "Incomplete") => {
     if (value === null || value === undefined) return missingLabel;
     const num = Number(value);
-    return formatCurrency(num, currency, {
+    const formatted = formatCurrency(Math.abs(num), currency, {
       minimumFractionDigits: num % 1 === 0 ? 0 : 2,
       maximumFractionDigits: 2,
     });
+    return num < 0 ? `-${formatted}` : formatted;
   };
+
+  const isNetLoss = m?.netProfit !== null && m?.netProfit !== undefined && Number(m.netProfit) < 0;
+  const isOperatingLoss =
+    m?.operatingProfit !== null && m?.operatingProfit !== undefined && Number(m.operatingProfit) < 0;
 
   return (
     <div
@@ -172,9 +178,15 @@ const TodayProfitModal = () => {
                     </div>
                   </div>
                   <div className="col-lg-4 col-md-6 d-flex">
-                    <div className="border border-info bg-info-transparent br-8 p-3 flex-fill">
-                      <p className="fs-16 text-gray-9 mb-1">Total Profit</p>
-                      <h3 className="text-info fs-18 mb-0">
+                    <div
+                      className={`border br-8 p-3 flex-fill ${
+                        isNetLoss
+                          ? "border-danger bg-danger-transparent"
+                          : "border-info bg-info-transparent"
+                      }`}
+                    >
+                      <p className="fs-16 text-gray-9 mb-1">{isNetLoss ? "Net Loss" : "Total Profit"}</p>
+                      <h3 className={`fs-18 mb-0 ${isNetLoss ? "text-danger" : "text-info"}`}>
                         {formatCardAmount(m.netProfit, "Missing Cost")}
                       </h3>
                     </div>
@@ -215,6 +227,17 @@ const TodayProfitModal = () => {
                         </td>
                       </tr>
                       <tr>
+                        <td>
+                          {isOperatingLoss ? "Operating Loss" : "Operating Profit"}
+                          <div className="text-muted" style={{ fontSize: "11px" }}>
+                            Gross Profit − Operating Expenses
+                          </div>
+                        </td>
+                        <td className={`fw-semibold text-end align-middle ${isOperatingLoss ? "text-danger" : "text-success"}`}>
+                          {formatCardAmount(m.operatingProfit, "Missing Cost")}
+                        </td>
+                      </tr>
+                      <tr>
                         <td>Sales Returns</td>
                         <td className="text-gray-9 fw-medium text-end">
                           {formatMetric(m.salesReturns)}
@@ -227,24 +250,27 @@ const TodayProfitModal = () => {
                         </td>
                       </tr>
                       <tr>
-                        <td>Total Stock Adjustment</td>
-                        <td className="text-gray-9 fw-medium text-end">
-                          {formatMetric(m.stockAdjustments)}
+                        <td>
+                          Recognized Inventory Losses
+                          <div className="text-muted" style={{ fontSize: "11px" }}>
+                            Damaged, missing, or write-off stock losses
+                          </div>
+                        </td>
+                        <td className={`fw-medium text-end align-middle ${Number(m.recognizedInventoryLoss || 0) > 0 ? "text-danger" : "text-gray-9"}`}>
+                          {Number(m.recognizedInventoryLoss || 0) > 0
+                            ? `-${formatCardAmount(m.recognizedInventoryLoss)}`
+                            : formatMetric(0)}
                         </td>
                       </tr>
                       <tr>
-                        <td>Total Purchase Shipping Cost</td>
-                        <td className="text-gray-9 fw-medium text-end">
-                          {formatMetric(
-                            m.purchaseShippingCost,
-                            data?.supported?.purchaseShippingCost
-                          )}
+                        <td>
+                          Stock Additions (Asset Movement)
+                          <div className="text-muted" style={{ fontSize: "11px" }}>
+                            Opening stock &amp; normal additions (excluded from profit)
+                          </div>
                         </td>
-                      </tr>
-                      <tr>
-                        <td>Deposit Payment</td>
-                        <td className="text-gray-9 fw-medium text-end">
-                          {formatMetric(m.depositPayments, data?.supported?.depositPayments)}
+                        <td className="text-muted fw-medium text-end align-middle">
+                          {formatMetric(m.stockAdditionsValue ?? 0)}
                         </td>
                       </tr>
                       <tr>
@@ -259,9 +285,11 @@ const TodayProfitModal = () => {
                         </td>
                       </tr>
                       <tr>
-                        <td>Net Profit</td>
-                        <td className="text-gray-9 fw-bold text-end">
-                          {formatMetric(m.netProfit, true, "Missing Cost")}
+                        <td className={isNetLoss ? "text-danger fw-bold" : "text-gray-9 fw-bold"}>
+                          {isNetLoss ? "Net Loss" : "Net Profit"}
+                        </td>
+                        <td className={`fw-bold text-end ${isNetLoss ? "text-danger" : "text-success"}`}>
+                          {formatCardAmount(m.netProfit, "Missing Cost")}
                         </td>
                       </tr>
                       <tr>
@@ -290,6 +318,16 @@ const TodayProfitModal = () => {
             >
               <i className="ti ti-refresh me-1" />
               Refresh
+            </button>
+            <button
+              type="button"
+              className="btn btn-md text-white"
+              style={{ backgroundColor: "#101E40", borderColor: "#101E40" }}
+              onClick={() => data && printPosSummaryReport("PROFIT", data)}
+              disabled={loading || !data || Boolean(error)}
+            >
+              <i className="ti ti-printer me-1" />
+              Print Report
             </button>
             <button
               type="button"

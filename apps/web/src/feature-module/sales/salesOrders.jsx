@@ -28,6 +28,9 @@ const SalesOrders = () => {
 
   const [statusFilter, setStatusFilter] = useState("ALL");
   const [search, setSearch] = useState("");
+  const [fromDate, setFromDate] = useState("");
+  const [toDate, setToDate] = useState("");
+  const [dateRangeError, setDateRangeError] = useState("");
 
   // Create Order Modal
   const [showCreate, setShowCreate] = useState(false);
@@ -59,12 +62,19 @@ const SalesOrders = () => {
   const [docOrder, setDocOrder] = useState(null);
 
   const loadData = useCallback(async () => {
+    if (fromDate && toDate && fromDate > toDate) {
+      setDateRangeError("From Date cannot be later than To Date.");
+      return;
+    }
+    setDateRangeError("");
     setLoading(true);
     setError("");
     try {
-      const params = {};
+      const params = { limit: 200 };
       if (statusFilter !== "ALL") params.status = statusFilter;
       if (search.trim()) params.search = search.trim();
+      if (fromDate) params.fromDate = fromDate;
+      if (toDate) params.toDate = toDate;
       const [oRes, stRes, whRes, cuRes, prRes] = await Promise.all([
         apiClient.get("/sales/orders", { params }),
         apiClient.get("/catalog/stores"),
@@ -82,7 +92,13 @@ const SalesOrders = () => {
     } finally {
       setLoading(false);
     }
-  }, [statusFilter, search]);
+  }, [statusFilter, search, fromDate, toDate]);
+
+  const handleResetDates = () => {
+    setFromDate("");
+    setToDate("");
+    setDateRangeError("");
+  };
 
   useEffect(() => {
     loadData();
@@ -240,20 +256,68 @@ const SalesOrders = () => {
         </div>
 
         {error && <div className="alert alert-danger py-2 fs-13">{error}</div>}
+        {dateRangeError && <div className="alert alert-warning py-2 fs-13">{dateRangeError}</div>}
         {notice && <div className="alert alert-success py-2 fs-13">{notice}</div>}
 
         <div className="card">
           <div className="card-header d-flex flex-wrap gap-2 justify-content-between align-items-center">
-            <div className="d-flex gap-2">
+            <div className="d-flex flex-wrap align-items-center gap-2">
               <input
                 type="text"
                 className="form-control form-control-sm"
-                style={{ width: 220 }}
+                style={{ minWidth: 200, width: 220, height: 34 }}
                 placeholder="Search Order # / Customer"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
               />
-              <select className="form-select form-select-sm" style={{ width: 185 }} value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+              <div className="d-flex align-items-center gap-1" style={{ flex: "0 0 auto" }}>
+                <label htmlFor="so-from-date" className="mb-0 text-muted fs-12 text-nowrap">
+                  From
+                </label>
+                <input
+                  id="so-from-date"
+                  type="date"
+                  className="form-control form-control-sm"
+                  style={{ minWidth: 148, height: 34 }}
+                  aria-label="From Date"
+                  title="From Date"
+                  value={fromDate}
+                  max={toDate || undefined}
+                  onChange={(e) => setFromDate(e.target.value)}
+                />
+              </div>
+              <div className="d-flex align-items-center gap-1" style={{ flex: "0 0 auto" }}>
+                <label htmlFor="so-to-date" className="mb-0 text-muted fs-12 text-nowrap">
+                  To
+                </label>
+                <input
+                  id="so-to-date"
+                  type="date"
+                  className="form-control form-control-sm"
+                  style={{ minWidth: 148, height: 34 }}
+                  aria-label="To Date"
+                  title="To Date"
+                  value={toDate}
+                  min={fromDate || undefined}
+                  onChange={(e) => setToDate(e.target.value)}
+                />
+              </div>
+              <button
+                type="button"
+                className="btn btn-sm btn-outline-secondary"
+                style={{ height: 34, flex: "0 0 auto" }}
+                onClick={handleResetDates}
+                disabled={!fromDate && !toDate}
+                title="Reset Dates"
+              >
+                Reset Dates
+              </button>
+              <select
+                className="form-select form-select-sm"
+                style={{ width: 175, height: 34 }}
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value)}
+              >
                 <option value="ALL">All Statuses</option>
                 <option value="DRAFT">Draft</option>
                 <option value="PENDING">Pending</option>
@@ -263,7 +327,12 @@ const SalesOrders = () => {
                 <option value="CANCELLED">Cancelled</option>
               </select>
             </div>
-            <button type="button" className="btn btn-sm btn-outline-secondary" onClick={loadData}>
+            <button
+              type="button"
+              className="btn btn-sm btn-outline-secondary"
+              style={{ height: 34, flex: "0 0 auto" }}
+              onClick={loadData}
+            >
               <i className="ti ti-refresh me-1" /> Refresh
             </button>
           </div>
@@ -288,7 +357,13 @@ const SalesOrders = () => {
                   {loading ? (
                     <tr><td colSpan={9} className="text-center py-4 text-muted">Loading sales orders...</td></tr>
                   ) : orders.length === 0 ? (
-                    <tr><td colSpan={9} className="text-center py-4 text-muted">No sales orders yet.</td></tr>
+                    <tr>
+                      <td colSpan={9} className="text-center py-4 text-muted">
+                        {fromDate || toDate || search.trim() || statusFilter !== "ALL"
+                          ? "No sales orders found for the selected filters."
+                          : "No sales orders yet."}
+                      </td>
+                    </tr>
                   ) : (
                     orders.map((o) => (
                       <tr key={o.id}>

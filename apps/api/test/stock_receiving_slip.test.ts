@@ -280,4 +280,174 @@ describe("Stock Receiving Slip API — Read-Only, Authentic Receiver Identity, P
     });
     expect(okCashierRes.status).toBe(200);
   });
+
+  it("4. Returns separate physical receiver & authenticated recorder details across partial receipts, and marks legacy receipts as not separately recorded", async () => {
+    vi.spyOn(prisma.stockTransfer, "findFirst").mockResolvedValueOnce(
+      buildMockTransfer({
+        receipts: [
+          {
+            id: "rcp-other",
+            receiptNumber: "RCV-2026-0010",
+            receivedById: "user-talha",
+            receivedByName: "Talha Mughal",
+            recordedByRole: "CASHIER",
+            receiverType: "OTHER",
+            physicalReceiverName: "Muhammad Ali",
+            physicalReceiverDesignation: "Store Helper",
+            resolvedById: null,
+            resolvedAt: null,
+            hasDiscrepancy: false,
+            discrepancyStatus: "NONE",
+            discrepancyResolution: null,
+            notes: "Received at back gate",
+            createdAt: new Date("2026-12-25T10:00:00Z"),
+            items: [],
+          },
+          {
+            id: "rcp-self",
+            receiptNumber: "RCV-2026-0011",
+            receivedById: "user-talha",
+            receivedByName: "Talha Mughal",
+            recordedByRole: "CASHIER",
+            receiverType: "SELF",
+            physicalReceiverName: "Talha Mughal",
+            physicalReceiverDesignation: "Cashier",
+            resolvedById: null,
+            resolvedAt: null,
+            hasDiscrepancy: false,
+            discrepancyStatus: "NONE",
+            discrepancyResolution: null,
+            notes: "Second partial batch",
+            createdAt: new Date("2026-12-25T12:00:00Z"),
+            items: [],
+          },
+          {
+            id: "rcp-legacy-recorded",
+            receiptNumber: "RCV-2026-0000",
+            receivedById: "user-talha",
+            receivedByName: "Talha Mughal",
+            recordedByRole: null,
+            receiverType: null,
+            physicalReceiverName: null,
+            physicalReceiverDesignation: null,
+            resolvedById: null,
+            resolvedAt: null,
+            hasDiscrepancy: false,
+            discrepancyStatus: "NONE",
+            discrepancyResolution: null,
+            notes: "Historical receipt",
+            createdAt: new Date("2026-12-01T10:00:00Z"),
+            items: [],
+          },
+        ],
+      }) as any
+    );
+    vi.spyOn(prisma.auditLog, "findMany").mockResolvedValueOnce([] as any);
+    vi.spyOn(prisma.user, "findMany").mockResolvedValueOnce([
+      { id: "user-talha", name: "Talha Mughal", branchScope: "SINGLE_STORE", role: { name: "CASHIER" }, store: { name: "Azam Market" } },
+    ] as any);
+
+    const res = await runRouter(inventoryRouter, "GET", "/receiving/tr-100/slip", {
+      role: UserRole.SUPER_ADMIN,
+      userId: "admin-1",
+    });
+
+    expect(res.status).toBe(200);
+    const receipts = res.body.data.receipts;
+    expect(receipts).toHaveLength(3);
+
+    // Batch 1: Other Person (Muhammad Ali, Store Helper) recorded by Talha Mughal (CASHIER)
+    expect(receipts[0].receiverType).toBe("OTHER");
+    expect(receipts[0].physicalReceiverSeparatelyRecorded).toBe(true);
+    expect(receipts[0].physicalReceiverName).toBe("Muhammad Ali");
+    expect(receipts[0].physicalReceiverDesignation).toBe("Store Helper");
+    expect(receipts[0].recordedById).toBe("user-talha");
+    expect(receipts[0].recordedByName).toBe("Talha Mughal");
+    expect(receipts[0].recordedByRole).toBe("CASHIER");
+
+    // Batch 2: Self (Talha Mughal, Cashier)
+    expect(receipts[1].receiverType).toBe("SELF");
+    expect(receipts[1].physicalReceiverSeparatelyRecorded).toBe(true);
+    expect(receipts[1].physicalReceiverName).toBe("Talha Mughal");
+    expect(receipts[1].physicalReceiverDesignation).toBe("Cashier");
+    expect(receipts[1].recordedByName).toBe("Talha Mughal");
+
+    // Batch 3: Legacy historical receipt (physical receiver not separately recorded)
+    expect(receipts[2].physicalReceiverSeparatelyRecorded).toBe(false);
+    expect(receipts[2].physicalReceiverName).toBeNull();
+    expect(receipts[2].recordedByName).toBe("Talha Mughal");
+    expect(receipts[2].recordedByRole).toBe("CASHIER");
+  });
+
+  it("5. Validates receiverType and requires non-empty physicalReceiverName when OTHER is selected in receiveTransfer", async () => {
+    const reqBodyMissingName = {
+      receiverType: "OTHER",
+      physicalReceiverName: "   ",
+      items: [{ transferItemId: "ti-1", actualReceivedQty: 5 }],
+    };
+
+    const runPost = (body: any) => {
+      const token = jwt.sign(
+        {
+          id: "user-talha",
+          companyId: "comp-1",
+          storeId: "st-azam",
+          branchScope: "SINGLE_STORE",
+          role: UserRole.CASHIER,
+          email: "talha@test.local",
+        },
+        config.jwt.secret
+      );
+      return new Promise<{ status: number; body: any }>((resolve) => {
+        const req: any = {
+          method: "POST",
+          url: "/transfers/tr-100/receive",
+          originalUrl: "/transfers/tr-100/receive",
+          path: "/transfers/tr-100/receive",
+          headers: { authorization: `Bearer ${token}` },
+          body,
+          query: {},
+          params: {},
+        };
+        const res: any = new EventEmitter();
+        res.statusCode = 200;
+        res.status = (code: number) => {
+          res.statusCode = code;
+          return res;
+        };
+        res.json = (data: any) => {
+          resolve({ status: res.statusCode, body: data });
+          return res;
+        };
+        inventoryRouter.handle(req, res, (err: any) => {
+          if (err) {
+            errorHandler(err, req, res, () => {
+              resolve({ status: err.statusCode || 500, body: { success: false, message: err.message } });
+            });
+          } else {
+            resolve({ status: 404, body: { message: "Not Found" } });
+          }
+        });
+      });
+    };
+
+    vi.spyOn(prisma.user, "findUnique").mockResolvedValue({
+      name: "Talha Mughal",
+      email: "talha@test.local",
+      storeId: "st-azam",
+      isActive: true,
+      role: { name: "CASHIER" },
+    } as any);
+
+    const blankRes = await runPost(reqBodyMissingName);
+    expect(blankRes.status).toBe(400);
+    expect(blankRes.body.message).toContain("Receiver Full Name is required");
+
+    const invalidTypeRes = await runPost({
+      receiverType: "UNKNOWN",
+      items: [{ transferItemId: "ti-1", actualReceivedQty: 5 }],
+    });
+    expect(invalidTypeRes.status).toBe(400);
+    expect(invalidTypeRes.body.message).toContain("Invalid receiver type");
+  });
 });

@@ -4,14 +4,22 @@ import { salesOrderService } from "./salesOrder.service";
 export class SalesOrderController {
   async list(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
-      const { status, storeId, search } = req.query;
+      const { status, storeId, search, fromDate, toDate, startDate, endDate, page, limit } = req.query;
       const data = await salesOrderService.listOrders(
         req.user!.companyId,
-        { role: req.user!.role, userStoreId: req.user!.storeId || null },
+        {
+          role: req.user!.role,
+          userStoreId: req.user!.storeId || null,
+          branchScope: req.user!.branchScope || null,
+        },
         {
           status: status as string | undefined,
           storeId: storeId as string | undefined,
           search: search as string | undefined,
+          fromDate: (fromDate || startDate) as string | undefined,
+          toDate: (toDate || endDate) as string | undefined,
+          page: page ? parseInt(String(page), 10) : 1,
+          limit: limit ? parseInt(String(limit), 10) : 150,
         }
       );
       res.status(200).json({ success: true, data });

@@ -25,12 +25,21 @@ import {
   validatePosQuantity,
 } from "./posDiscountProtection";
 import { storeInvoiceSettingsService } from "../settings/storeInvoiceSettings.service";
+import {
+  assertLinesRespectPricingFloor,
+  normalizePricingCategory,
+  PricingCategoryCode,
+  resolveProductPricingForCustomer,
+  tryNormalizePricingCategory,
+} from "../../utils/customerPricing";
+import { settingsService } from "../settings/settings.service";
 
 export interface PosSummaryScope {
   companyId: string;
   userId: string;
   role: UserRole;
   userStoreId?: string | null;
+  branchScope?: string | null;
   requestedStoreId?: string | null;
 }
 
@@ -44,12 +53,18 @@ export interface RegisterHistoryFilters {
 
 /**
  * Computes exact drawer reconciliation totals for a cash register session.
- * - Expected Cash = Opening Cash + Cash Receipts + Cash In - Cash Refunds - Cash Out
+ * - Total Cash Out = Manual Cash Out + Cash Expenses (Automatic)
+ * - Expected Cash = Opening Cash + Cash Receipts + Cash Customer Payments + Cash In - Cash Refunds - Total Cash Out
  * - Cash Difference = Actual Closing Cash - Expected Cash
  * - Card and Bank Transfer payments are tracked separately and NEVER added to drawer cash.
  * - Change given back to customer is subtracted from cash tender so drawer cash is not inflated.
  */
-function computeSessionReconciliation(session: any, cashRefundsTotal = 0, cashCustomerPaymentsTotal = 0) {
+function computeSessionReconciliation(
+  session: any,
+  cashRefundsTotal = 0,
+  cashCustomerPaymentsTotal = 0,
+  cashExpensesTotal = 0
+) {
   let cashSalesTotal = 0;
   let cardSalesTotal = 0;
   let bankSalesTotal = 0;
@@ -91,12 +106,14 @@ function computeSessionReconciliation(session: any, cashRefundsTotal = 0, cashCu
 
   const openingFloat = roundMoney(Number(session.openingFloat || 0));
   const cashIn = roundMoney(Number(session.cashIn || 0));
-  const cashOut = roundMoney(Number(session.cashOut || 0));
+  const manualCashOut = roundMoney(Number(session.cashOut || 0));
+  const cashExpenses = roundMoney(Number(cashExpensesTotal || 0));
+  const totalCashOut = roundMoney(addMoney(manualCashOut, cashExpenses));
   const cashRefunds = roundMoney(Number(cashRefundsTotal || 0));
   const cashCustomerPayments = roundMoney(Number(cashCustomerPaymentsTotal || 0));
 
   const inflows = addMoney(addMoney(addMoney(openingFloat, cashSalesTotal), cashCustomerPayments), cashIn);
-  const outflows = addMoney(cashRefunds, cashOut);
+  const outflows = addMoney(cashRefunds, totalCashOut);
   const expectedCash = roundMoney(subMoney(inflows, outflows));
 
   const isClosed = session.status === "CLOSED";
@@ -153,7 +170,10 @@ function computeSessionReconciliation(session: any, cashRefundsTotal = 0, cashCu
     cashCustomerPaymentsTotal: cashCustomerPayments,
     cashRefundsTotal: cashRefunds,
     cashIn,
-    cashOut,
+    manualCashOut,
+    cashExpensesTotal: cashExpenses,
+    totalCashOut,
+    cashOut: totalCashOut,
     cardSalesTotal: roundMoney(cardSalesTotal),
     bankSalesTotal: roundMoney(bankSalesTotal),
     splitCashTotal: roundMoney(splitCashTotal),
@@ -220,6 +240,25 @@ function getTodayBoundsForTimezone(timezone = "Asia/Karachi"): { start: Date; en
 }
 
 export class PosService {
+  private async getCashExpensesForSession(companyId: string, sessionId: string): Promise<number> {
+    if (!prisma.expense?.aggregate) return 0;
+    try {
+      const agg = await prisma.expense.aggregate({
+        where: {
+          companyId,
+          registerSessionId: sessionId,
+          paymentSource: "POS_CASH_REGISTER",
+          status: { not: "CANCELLED" },
+          cashRegisterAmount: { gt: 0 },
+        },
+        _sum: { cashRegisterAmount: true },
+      });
+      return roundMoney(Number(agg?._sum?.cashRegisterAmount || 0));
+    } catch {
+      return 0;
+    }
+  }
+
   private async getCashCustomerPaymentsForSession(companyId: string, sessionId: string): Promise<number> {
     if (!prisma.customerPayment?.aggregate) return 0;
     try {
@@ -293,16 +332,19 @@ export class PosService {
       const resolvedStoreId = sessionStoreId;
 
       // Normalize Walk-in Customer (null) vs registered customer (must exist in authenticated company)
+      const customerPricingEnabled = await settingsService.isCustomerPricingEnabled(companyId);
       const normalizedCustomerId = input.customerId || null;
       let savedCustomerDiscountType: "PERCENTAGE" | "FIXED" = "PERCENTAGE";
       let savedCustomerDiscountValue = 0;
       let customerCreditRecord: any = null;
+      let customerPricingCategory: PricingCategoryCode = "WALK_IN";
       if (normalizedCustomerId) {
         const existingCustomer = await tx.customer.findFirst({
           where: { id: normalizedCustomerId, companyId },
           select: {
             id: true,
             name: true,
+            customerType: true,
             discountType: true,
             discountPercent: true,
             currentBalance: true,
@@ -319,6 +361,19 @@ export class PosService {
           throw new BadRequestError("Selected customer was not found for your company.");
         }
         customerCreditRecord = existingCustomer;
+        customerPricingCategory = normalizePricingCategory((existingCustomer as any).customerType);
+        const submittedCategoryRaw = (input as any).pricingCategory;
+        if (customerPricingEnabled && submittedCategoryRaw) {
+          const submittedCategory = tryNormalizePricingCategory(submittedCategoryRaw);
+          if (!submittedCategory) {
+            throw new BadRequestError("Invalid customer pricing category.");
+          }
+          if (submittedCategory !== customerPricingCategory) {
+            throw new ForbiddenError(
+              "Cannot override a registered customer's assigned pricing category."
+            );
+          }
+        }
         savedCustomerDiscountType =
           (existingCustomer as any).discountType === "FIXED" ? "FIXED" : "PERCENTAGE";
         const rawVal = Number((existingCustomer as any).discountPercent || 0);
@@ -328,6 +383,12 @@ export class PosService {
               ? Math.min(100, Math.round(rawVal * 100) / 100)
               : Math.round(rawVal * 100) / 100;
         }
+      } else if ((input as any).pricingCategory) {
+        const submittedCategory = tryNormalizePricingCategory((input as any).pricingCategory);
+        if (!submittedCategory) {
+          throw new BadRequestError("Invalid customer pricing category.");
+        }
+        customerPricingCategory = submittedCategory;
       }
 
       // 1. Validate all items, authoritative DB prices, whole-number qty/discounts & cashier cost-price floor BEFORE deducting stock
@@ -337,13 +398,28 @@ export class PosService {
       // Resolve branch-specific warehouse for the active register's store (never deduct another branch's stock)
       const warehouse = await resolveWarehouseForStore(tx, companyId, resolvedStoreId);
       const createdMovementIds: string[] = [];
-      const validatedLines: ValidatedPosLine[] = [];
+      const validatedLines: Array<
+        ValidatedPosLine & {
+          appliedPricingCategory: PricingCategoryCode | null;
+          defaultUnitPrice: number;
+          minPermittedUnitPrice: number;
+          allocatedOverallDiscount: number;
+          finalNetUnitPrice: number;
+        }
+      > = [];
 
       for (const item of input.items as any[]) {
-        // Verify product belongs to the authenticated company and fetch authoritative sellingPrice & costPrice
+        // Verify product belongs to the authenticated company and fetch authoritative pricing tiers
         const product = await tx.product.findFirst({
           where: { id: item.productId, companyId, isActive: true },
-          select: { id: true, name: true, sellingPrice: true, costPrice: true },
+          select: {
+            id: true,
+            name: true,
+            sellingPrice: true,
+            costPrice: true,
+            superWholesalePrice: true,
+            wholesalePrice: true,
+          },
         });
         if (!product) {
           throw new BadRequestError("One or more products in the cart are unavailable for your company.");
@@ -364,22 +440,51 @@ export class PosService {
           });
         }
 
-        const dbSellingPrice =
-          product.sellingPrice !== undefined && product.sellingPrice !== null
-            ? addMoney(Number(product.sellingPrice), Number(variantRecord?.priceDiff || 0))
-            : item.unitPrice;
+        const variantPriceDiff = Number(variantRecord?.priceDiff || 0);
         const dbCostPrice =
           variantRecord?.costPrice !== undefined && variantRecord?.costPrice !== null
             ? variantRecord.costPrice
             : product.costPrice;
 
+        let dbSellingPrice: number;
+        let authoritativeFloorPrice: number;
+        let appliedCategory: PricingCategoryCode | null = null;
+
+        if (customerPricingEnabled) {
+          const resolvedPricing = resolveProductPricingForCustomer(
+            {
+              name: product.name,
+              costPrice: dbCostPrice,
+              superWholesalePrice: (product as any).superWholesalePrice,
+              wholesalePrice: (product as any).wholesalePrice,
+              sellingPrice: product.sellingPrice,
+            },
+            customerPricingCategory,
+            true
+          );
+          if (!resolvedPricing.hasValidPricing) {
+            throw new BadRequestError(
+              `Pricing tiers are missing or invalid for "${product.name}". Checkout is blocked until an administrator configures all required pricing tiers.`
+            );
+          }
+          dbSellingPrice = addMoney(resolvedPricing.defaultUnitPrice, variantPriceDiff);
+          authoritativeFloorPrice = addMoney(resolvedPricing.minPermittedUnitPrice, variantPriceDiff);
+          appliedCategory = resolvedPricing.appliedPricingCategory;
+        } else {
+          dbSellingPrice =
+            product.sellingPrice !== undefined && product.sellingPrice !== null
+              ? addMoney(Number(product.sellingPrice), variantPriceDiff)
+              : item.unitPrice;
+          authoritativeFloorPrice = Number(dbCostPrice);
+        }
+
         const validated = validatePosItemDiscountAndPrice({
-          userRole,
+          userRole: customerPricingEnabled ? UserRole.CASHIER : userRole,
           productName: product.name,
           quantity,
           clientUnitPrice: item.unitPrice,
           dbSellingPrice,
-          dbCostPrice,
+          dbCostPrice: authoritativeFloorPrice,
           rawLineDiscount: item.discountAmount,
           rawUnitDiscount: item.unitDiscount,
         });
@@ -398,11 +503,16 @@ export class PosService {
           productName: product.name,
           quantity,
           unitPrice: validated.unitPrice,
-          unitCostPrice: validated.unitCostPrice,
+          unitCostPrice: authoritativeFloorPrice,
           unitDiscount: validated.unitDiscount,
           discountAmount: validated.discountAmount,
           lineNetAfterItemDiscount: validated.lineNetAfterItemDiscount,
           taxAmount: cleanTax,
+          appliedPricingCategory: appliedCategory,
+          defaultUnitPrice: dbSellingPrice,
+          minPermittedUnitPrice: authoritativeFloorPrice,
+          allocatedOverallDiscount: 0,
+          finalNetUnitPrice: roundMoney(validated.lineNetAfterItemDiscount / quantity),
         });
       }
 
@@ -494,6 +604,26 @@ export class PosService {
           subtotal,
           effectiveOrderDiscount,
         });
+      }
+
+      // Compute exact per-line allocated overall discount & final net unit price snapshots
+      const floorAllocation = assertLinesRespectPricingFloor(
+        validatedLines.map((l) => ({
+          productName: l.productName,
+          quantity: l.quantity,
+          unitPrice: l.unitPrice,
+          minPermittedUnitPrice: l.minPermittedUnitPrice,
+          lineDiscount: l.discountAmount,
+          appliedPricingCategory: l.appliedPricingCategory,
+        })),
+        effectiveOrderDiscount,
+        customerPricingEnabled
+      );
+      for (let idx = 0; idx < validatedLines.length; idx++) {
+        if (floorAllocation[idx]) {
+          validatedLines[idx].allocatedOverallDiscount = floorAllocation[idx].allocatedOverallDiscount;
+          validatedLines[idx].finalNetUnitPrice = floorAllocation[idx].finalNetUnitPrice;
+        }
       }
 
       // 2. Deduct stock only after all quantity, discount, and cost-price validations pass
@@ -743,6 +873,7 @@ export class PosService {
           discountAmount: roundMoney(effectiveOrderDiscount),
           customerDiscountType: appliedCustomerDiscountType,
           customerDiscountPercent: appliedCustomerDiscountPercent,
+          ...(customerPricingEnabled ? { customerPricingCategory } : {}),
           taxAmount: combinedTotalTax,
           shippingFee: roundMoney(input.shippingFee || 0),
           totalAmount: finalTotal,
@@ -762,6 +893,15 @@ export class PosService {
               color: i.color || null,
               quantity: i.quantity,
               unitPrice: i.unitPrice,
+              ...(customerPricingEnabled
+                ? {
+                    appliedPricingCategory: i.appliedPricingCategory,
+                    defaultUnitPrice: i.defaultUnitPrice,
+                    minPermittedUnitPrice: i.minPermittedUnitPrice,
+                    allocatedOverallDiscount: i.allocatedOverallDiscount,
+                    finalNetUnitPrice: i.finalNetUnitPrice,
+                  }
+                : {}),
               discountAmount: i.discountAmount || 0,
               taxAmount: i.taxAmount,
               totalPrice: roundMoney(i.lineNetAfterItemDiscount),
@@ -1155,11 +1295,12 @@ export class PosService {
       },
     });
 
-    const [cashRefunds, cashCustomerPayments] = await Promise.all([
+    const [cashRefunds, cashCustomerPayments, cashExpenses] = await Promise.all([
       this.getCashRefundsForSession(companyId, updated),
       this.getCashCustomerPaymentsForSession(companyId, updated.id),
+      this.getCashExpensesForSession(companyId, updated.id),
     ]);
-    return computeSessionReconciliation(updated, cashRefunds, cashCustomerPayments);
+    return computeSessionReconciliation(updated, cashRefunds, cashCustomerPayments, cashExpenses);
   }
 
   async closeRegister(
@@ -1198,13 +1339,21 @@ export class PosService {
       throw new AppError(409, "This cash register session is already closed.");
     }
 
-    const [cashRefunds, cashCustomerPayments] = await Promise.all([
+    const [cashRefunds, cashCustomerPayments, cashExpenses] = await Promise.all([
       this.getCashRefundsForSession(companyId, session),
       this.getCashCustomerPaymentsForSession(companyId, session.id),
+      this.getCashExpensesForSession(companyId, session.id),
     ]);
-    const preview = computeSessionReconciliation(session, cashRefunds, cashCustomerPayments);
+    const preview = computeSessionReconciliation(session, cashRefunds, cashCustomerPayments, cashExpenses);
     const expectedCash = preview.expectedCash;
     const difference = roundMoney(subMoney(cleanClosing, expectedCash));
+    const trimmedNotes = typeof closingNotes === "string" ? closingNotes.trim() : "";
+
+    if (difference !== 0 && !trimmedNotes) {
+      throw new BadRequestError(
+        `A closing reason is required when closing a shift with a cash ${difference > 0 ? "excess" : "shortage"}.`
+      );
+    }
 
     const updated = await prisma.cashRegisterSession.update({
       where: { id: session.id },
@@ -1212,7 +1361,7 @@ export class PosService {
         closingCash: cleanClosing,
         expectedCash,
         difference,
-        closingNotes: closingNotes || null,
+        closingNotes: trimmedNotes || null,
         closedById: userId,
         closedAt: new Date(),
         status: "CLOSED",
@@ -1224,7 +1373,7 @@ export class PosService {
       },
     });
 
-    const summary = computeSessionReconciliation(updated, cashRefunds, cashCustomerPayments);
+    const summary = computeSessionReconciliation(updated, cashRefunds, cashCustomerPayments, cashExpenses);
     return {
       session: updated,
       ...summary,
@@ -1248,11 +1397,12 @@ export class PosService {
 
     if (!session) return null;
 
-    const [cashRefunds, cashCustomerPayments] = await Promise.all([
+    const [cashRefunds, cashCustomerPayments, cashExpenses] = await Promise.all([
       this.getCashRefundsForSession(companyId, session),
       this.getCashCustomerPaymentsForSession(companyId, session.id),
+      this.getCashExpensesForSession(companyId, session.id),
     ]);
-    return computeSessionReconciliation(session, cashRefunds, cashCustomerPayments);
+    return computeSessionReconciliation(session, cashRefunds, cashCustomerPayments, cashExpenses);
   }
 
   /**
@@ -1353,11 +1503,12 @@ export class PosService {
 
     const reconciledSessions = await Promise.all(
       mergedSessions.map(async (s) => {
-        const [cashRefunds, cashCustomerPayments] = await Promise.all([
+        const [cashRefunds, cashCustomerPayments, cashExpenses] = await Promise.all([
           this.getCashRefundsForSession(companyId, s),
           this.getCashCustomerPaymentsForSession(companyId, s.id),
+          this.getCashExpensesForSession(companyId, s.id),
         ]);
-        return computeSessionReconciliation(s, cashRefunds, cashCustomerPayments);
+        return computeSessionReconciliation(s, cashRefunds, cashCustomerPayments, cashExpenses);
       })
     );
 
@@ -1662,21 +1813,28 @@ export class PosService {
    * Store Managers and Cashiers with an assigned store are strictly restricted to their own store.
    */
   private async resolveSummaryContext(scope: PosSummaryScope) {
-    const isAdmin = scope.role === UserRole.SUPER_ADMIN || scope.role === UserRole.ADMIN;
+    const isConsolidatedRole =
+      scope.role === UserRole.SUPER_ADMIN ||
+      scope.role === UserRole.ADMIN ||
+      (scope.role === UserRole.ACCOUNTANT &&
+        String(scope.branchScope || "").toUpperCase() === "CENTRAL");
 
     let effectiveStoreId: string | null = null;
-    if (isAdmin) {
+    let storeInfo: { id: string; name: string; address: string | null; phone: string | null; whatsapp: string | null } | null = null;
+
+    if (isConsolidatedRole) {
       if (scope.requestedStoreId) {
         const store = await prisma.store.findFirst({
           where: { id: scope.requestedStoreId, companyId: scope.companyId },
-          select: { id: true, name: true },
+          select: { id: true, name: true, address: true, phone: true, whatsapp: true },
         });
         if (!store) {
           throw new ForbiddenError("Requested store does not belong to your company.");
         }
         effectiveStoreId = store.id;
+        storeInfo = store;
       }
-    } else if (!isAdmin) {
+    } else {
       effectiveStoreId =
         resolveAuthorizedStoreScope(
           scope.role,
@@ -1684,14 +1842,22 @@ export class PosService {
           scope.requestedStoreId,
           "You are not authorized to view financial summaries for another store."
         ) || null;
+      if (effectiveStoreId && prisma.store?.findFirst) {
+        storeInfo = await prisma.store.findFirst({
+          where: { id: effectiveStoreId, companyId: scope.companyId },
+          select: { id: true, name: true, address: true, phone: true, whatsapp: true },
+        });
+      }
     }
 
     let timezone = "Asia/Karachi";
     let currency = { code: "PKR", symbol: "Rs", position: "PREFIX" };
 
-    const settings = await prisma.setting.findMany({
-      where: { companyId: scope.companyId, group: "BUSINESS", key: { in: ["localization", "currency"] } },
-    });
+    const settings = prisma.setting?.findMany
+      ? await prisma.setting.findMany({
+          where: { companyId: scope.companyId, group: "BUSINESS", key: { in: ["localization", "currency"] } },
+        })
+      : [];
     for (const rec of settings) {
       try {
         const parsed = JSON.parse(rec.value);
@@ -1710,17 +1876,85 @@ export class PosService {
       }
     }
 
+    // Resolve report metadata (company, user, active register reference) for printed reports
+    const [company, user, activeSession] = await Promise.all([
+      prisma.company?.findFirst
+        ? prisma.company.findFirst({
+            where: { id: scope.companyId },
+            select: { name: true },
+          }).catch(() => null)
+        : Promise.resolve(null),
+      prisma.user?.findFirst
+        ? prisma.user.findFirst({
+            where: { id: scope.userId, companyId: scope.companyId },
+            select: { name: true, email: true },
+          }).catch(() => null)
+        : Promise.resolve(null),
+      prisma.cashRegisterSession?.findFirst
+        ? prisma.cashRegisterSession.findFirst({
+            where: {
+              userId: scope.userId,
+              status: "OPEN",
+              register: { store: { companyId: scope.companyId } },
+            },
+            include: { register: { include: { store: true } } },
+            orderBy: { openedAt: "desc" },
+          }).catch(() => null)
+        : Promise.resolve(null),
+    ]);
+
+    const regDisplay = activeSession?.register ? formatRegisterDisplay(activeSession.register) : null;
     const { start, end, businessDate } = getTodayBoundsForTimezone(timezone);
-    return { timezone, currency, start, end, businessDate, effectiveStoreId };
+
+    const reportMeta = {
+      companyName: company?.name || "M. Bilal Collection",
+      storeId: effectiveStoreId,
+      storeName: storeInfo?.name || (effectiveStoreId ? "Assigned Store" : "All Stores (Consolidated)"),
+      storeAddress: storeInfo?.address || "",
+      storePhone: storeInfo?.phone || "",
+      storeWhatsapp: storeInfo?.whatsapp || "",
+      scopeLabel: effectiveStoreId
+        ? `${storeInfo?.name || "Store"} (Store Scope)`
+        : "All Stores (Company-Wide)",
+      generatedBy: user?.name || user?.email || "POS User",
+      registerReference: regDisplay?.registerReference || null,
+      registerName: regDisplay?.registerName || null,
+      generatedAt: new Date().toISOString(),
+    };
+
+    return { timezone, currency, start, end, businessDate, effectiveStoreId, reportMeta };
+  }
+
+  /**
+   * Computes the exact physical cash outflow from an Expense record.
+   * - CASH expenses reduce cash by full (amount + taxAmount).
+   * - SPLIT expenses reduce cash ONLY by cashRegisterAmount (the cash drawer portion).
+   * - BANK_TRANSFER, CARD, JAZZCASH, EASYPAISA, CHEQUE, UNPAID reduce cash by 0.
+   */
+  private getExpenseCashAmount(exp: {
+    amount: any;
+    taxAmount: any;
+    paymentMethod?: string | null;
+    cashRegisterAmount?: any;
+  }): Decimal {
+    const method = String(exp.paymentMethod || "").toUpperCase();
+    if (method === "CASH") {
+      return new Decimal(exp.amount.toString()).plus(new Decimal((exp.taxAmount ?? 0).toString()));
+    }
+    if (method === "SPLIT" && Number(exp.cashRegisterAmount || 0) > 0) {
+      return new Decimal(exp.cashRegisterAmount.toString());
+    }
+    return new Decimal(0);
   }
 
   /**
    * GET /api/pos/today-sales-summary
    * Accurate, company & store-scoped real-time summary of today's POS sales, payment tenders,
-   * returns/refunds, expenses, and net daily cash movement (excluding opening register cash).
+   * customer credit collections, returns/refunds, expenses, and net daily cash movement
+   * (strictly excluding opening register cash float).
    */
   async getTodaySalesSummary(scope: PosSummaryScope) {
-    const { timezone, currency, start, end, businessDate, effectiveStoreId } =
+    const { timezone, currency, start, end, businessDate, effectiveStoreId, reportMeta } =
       await this.resolveSummaryContext(scope);
 
     const saleWhere: any = {
@@ -1739,10 +1973,19 @@ export class PosService {
 
     const expenseWhere: any = {
       companyId: scope.companyId,
+      status: { not: "CANCELLED" },
       date: { gte: start, lte: end },
+      ...(effectiveStoreId ? { storeId: effectiveStoreId } : {}),
     };
 
-    const [sales, salesReturns, expenses] = await Promise.all([
+    const customerPaymentWhere: any = {
+      companyId: scope.companyId,
+      status: { in: ["POSTED", "COMPLETED"] },
+      paymentDate: { gte: start, lte: end },
+      ...(effectiveStoreId ? { storeId: effectiveStoreId } : {}),
+    };
+
+    const [sales, salesReturns, expenses, customerPayments] = await Promise.all([
       prisma.sale.findMany({
         where: saleWhere,
         select: {
@@ -1770,14 +2013,28 @@ export class PosService {
           amount: true,
           taxAmount: true,
           paymentMethod: true,
+          paymentSource: true,
+          cashRegisterAmount: true,
         },
       }),
+      prisma.customerPayment?.findMany
+        ? prisma.customerPayment.findMany({
+            where: customerPaymentWhere,
+            select: {
+              amount: true,
+              paymentMethod: true,
+            },
+          }).catch(() => [])
+        : Promise.resolve([]),
     ]);
 
     let totalSaleAmount = new Decimal(0);
     let cashPayments = new Decimal(0);
     let cardPayments = new Decimal(0);
     let bankTransferPayments = new Decimal(0);
+    let jazzCashPayments = new Decimal(0);
+    let easypaisaPayments = new Decimal(0);
+    let chequePayments = new Decimal(0);
     let giftCardPayments = new Decimal(0);
     let pointsPayments = new Decimal(0);
     let otherPayments = new Decimal(0);
@@ -1794,19 +2051,28 @@ export class PosService {
 
       for (const p of sale.payments) {
         const amt = new Decimal(p.amount.toString());
-        saleTotalTendered = saleTotalTendered.plus(amt);
         const method = String(p.method || "").toUpperCase();
+        // Skip synthetic wrapper rows if any exist so split payments are never double-counted
+        if (method === "SPLIT" || method === "CREDIT") continue;
+
+        saleTotalTendered = saleTotalTendered.plus(amt);
         if (method === "CASH") {
           saleCashTendered = saleCashTendered.plus(amt);
         } else if (method === "CARD") {
           cardPayments = cardPayments.plus(amt);
-        } else if (method === "BANK_TRANSFER") {
+        } else if (method === "BANK_TRANSFER" || method === "BANK") {
           bankTransferPayments = bankTransferPayments.plus(amt);
+        } else if (method === "JAZZCASH") {
+          jazzCashPayments = jazzCashPayments.plus(amt);
+        } else if (method === "EASYPAISA") {
+          easypaisaPayments = easypaisaPayments.plus(amt);
+        } else if (method === "CHEQUE") {
+          chequePayments = chequePayments.plus(amt);
         } else if (method === "GIFT_CARD") {
           giftCardPayments = giftCardPayments.plus(amt);
         } else if (method === "POINTS") {
           pointsPayments = pointsPayments.plus(amt);
-        } else if (method !== "SPLIT") {
+        } else {
           otherPayments = otherPayments.plus(amt);
         }
       }
@@ -1820,9 +2086,26 @@ export class PosService {
     const totalPaymentsReceived = cashPayments
       .plus(cardPayments)
       .plus(bankTransferPayments)
+      .plus(jazzCashPayments)
+      .plus(easypaisaPayments)
+      .plus(chequePayments)
       .plus(giftCardPayments)
       .plus(pointsPayments)
       .plus(otherPayments);
+
+    // Customer Credit Collections (tracked separately from new sales revenue)
+    let customerCreditCollections = new Decimal(0);
+    let cashCustomerCreditCollections = new Decimal(0);
+    let nonCashCustomerCreditCollections = new Decimal(0);
+    for (const cp of customerPayments) {
+      const amt = new Decimal(cp.amount.toString());
+      customerCreditCollections = customerCreditCollections.plus(amt);
+      if (String(cp.paymentMethod || "").toUpperCase() === "CASH") {
+        cashCustomerCreditCollections = cashCustomerCreditCollections.plus(amt);
+      } else {
+        nonCashCustomerCreditCollections = nonCashCustomerCreditCollections.plus(amt);
+      }
+    }
 
     let totalSalesReturns = new Decimal(0);
     let cashRefunds = new Decimal(0);
@@ -1842,16 +2125,17 @@ export class PosService {
     let cashExpenses = new Decimal(0);
 
     for (const exp of expenses) {
-      const expTotal = new Decimal(exp.amount.toString()).plus(new Decimal(exp.taxAmount.toString()));
+      const expTotal = new Decimal(exp.amount.toString()).plus(new Decimal((exp.taxAmount ?? 0).toString()));
       totalExpenses = totalExpenses.plus(expTotal);
-      if (String(exp.paymentMethod || "").toUpperCase() === "CASH") {
-        cashExpenses = cashExpenses.plus(expTotal);
-      }
+      cashExpenses = cashExpenses.plus(this.getExpenseCashAmount(exp));
     }
 
     const netSalesAmount = totalSaleAmount.minus(totalSalesReturns);
     // Net daily cash movement from operations (strictly excludes opening register float)
-    const totalCash = cashPayments.minus(cashRefunds).minus(cashExpenses);
+    const totalCash = cashPayments
+      .plus(cashCustomerCreditCollections)
+      .minus(cashRefunds)
+      .minus(cashExpenses);
 
     const toNum = (d: Decimal) => d.toDecimalPlaces(2).toNumber();
 
@@ -1862,19 +2146,27 @@ export class PosService {
       rangeEnd: end.toISOString(),
       storeId: effectiveStoreId,
       currency,
+      reportMeta,
       counts: {
         sales: sales.length,
         returns: salesReturns.length,
         expenses: expenses.length,
+        customerPayments: customerPayments.length,
       },
-      hasTransactions: sales.length > 0 || salesReturns.length > 0 || expenses.length > 0,
+      hasTransactions:
+        sales.length > 0 ||
+        salesReturns.length > 0 ||
+        expenses.length > 0 ||
+        customerPayments.length > 0,
       metrics: {
         totalSaleAmount: toNum(totalSaleAmount),
         netSalesAmount: toNum(netSalesAmount),
         cashPayments: toNum(cashPayments),
         cardPayments: toNum(cardPayments),
         bankTransferPayments: toNum(bankTransferPayments),
-        chequePayments: null,
+        jazzCashPayments: toNum(jazzCashPayments),
+        easypaisaPayments: toNum(easypaisaPayments),
+        chequePayments: toNum(chequePayments),
         depositPayments: null,
         pointsPayments: toNum(pointsPayments),
         giftCardPayments: toNum(giftCardPayments),
@@ -1882,6 +2174,9 @@ export class PosService {
         otherPayments: toNum(otherPayments),
         payLaterAmount: toNum(payLaterAmount),
         totalPaymentsReceived: toNum(totalPaymentsReceived),
+        customerCreditCollections: toNum(customerCreditCollections),
+        cashCustomerCreditCollections: toNum(cashCustomerCreditCollections),
+        nonCashCustomerCreditCollections: toNum(nonCashCustomerCreditCollections),
         totalSalesReturns: toNum(totalSalesReturns),
         cashRefunds: toNum(cashRefunds),
         nonCashRefunds: toNum(nonCashRefunds),
@@ -1890,13 +2185,15 @@ export class PosService {
         totalCash: toNum(totalCash),
       },
       supported: {
-        chequePayments: false,
+        chequePayments: true,
+        jazzCashPayments: true,
+        easypaisaPayments: true,
         depositPayments: false,
         scanAndPayPayments: false,
       },
       notes: {
         totalCashDefinition:
-          "Net daily cash movement (Cash Payments − Cash Refunds − Cash Expenses). Opening register float is excluded from revenue and cash movement.",
+          "Net daily cash movement (Cash Sales + Cash Credit Collections − Cash Refunds − Cash Expenses). Excludes opening cash float and differs from current physical cash register drawer balance.",
       },
     };
   }
@@ -1904,10 +2201,15 @@ export class PosService {
   /**
    * GET /api/pos/today-profit-summary
    * Accurate, company & store-scoped real-time summary of today's revenue, COGS, gross profit,
-   * operating expenses, stock adjustments, and net profit using exact decimal arithmetic.
+   * operating expenses, operating profit/(loss), recognized inventory losses, and net profit/(loss).
+   * Normal stock additions, opening stock, transfers, and closing stock valuation are NEVER added as profit.
    */
   async getTodayProfitSummary(scope: PosSummaryScope) {
-    const { timezone, currency, start, end, businessDate, effectiveStoreId } =
+    if (scope.role === UserRole.CASHIER) {
+      throw new ForbiddenError("You are not authorized to view profit and cost reports.");
+    }
+
+    const { timezone, currency, start, end, businessDate, effectiveStoreId, reportMeta } =
       await this.resolveSummaryContext(scope);
 
     const saleWhere: any = {
@@ -1926,16 +2228,26 @@ export class PosService {
 
     const expenseWhere: any = {
       companyId: scope.companyId,
+      status: { not: "CANCELLED" },
       date: { gte: start, lte: end },
+      ...(effectiveStoreId ? { storeId: effectiveStoreId } : {}),
+    };
+
+    const customerPaymentWhere: any = {
+      companyId: scope.companyId,
+      status: { in: ["POSTED", "COMPLETED"] },
+      paymentDate: { gte: start, lte: end },
+      ...(effectiveStoreId ? { storeId: effectiveStoreId } : {}),
     };
 
     const adjustmentWhere: any = {
       companyId: scope.companyId,
       status: "COMPLETED",
       createdAt: { gte: start, lte: end },
+      ...(effectiveStoreId ? { warehouse: { storeId: effectiveStoreId } } : {}),
     };
 
-    const [sales, salesReturns, expenses, stockAdjustments, activeProducts] = await Promise.all([
+    const [sales, salesReturns, expenses, stockAdjustments, activeProducts, customerPayments] = await Promise.all([
       prisma.sale.findMany({
         where: saleWhere,
         select: {
@@ -1983,11 +2295,15 @@ export class PosService {
           amount: true,
           taxAmount: true,
           paymentMethod: true,
+          paymentSource: true,
+          cashRegisterAmount: true,
         },
       }),
       prisma.stockAdjustment.findMany({
         where: adjustmentWhere,
         select: {
+          type: true,
+          reason: true,
           items: {
             select: {
               type: true,
@@ -2004,6 +2320,12 @@ export class PosService {
           stockBalances: { select: { quantity: true } },
         },
       }),
+      prisma.customerPayment?.findMany
+        ? prisma.customerPayment.findMany({
+            where: customerPaymentWhere,
+            select: { amount: true, paymentMethod: true },
+          }).catch(() => [])
+        : Promise.resolve([]),
     ]);
 
     let totalSales = new Decimal(0);
@@ -2026,9 +2348,11 @@ export class PosService {
       let saleCashTendered = new Decimal(0);
       let saleTotalTendered = new Decimal(0);
       for (const p of sale.payments) {
+        const method = String(p.method || "").toUpperCase();
+        if (method === "SPLIT" || method === "CREDIT") continue;
         const amt = new Decimal(p.amount.toString());
         saleTotalTendered = saleTotalTendered.plus(amt);
-        if (String(p.method || "").toUpperCase() === "CASH") {
+        if (method === "CASH") {
           saleCashTendered = saleCashTendered.plus(amt);
         }
       }
@@ -2083,23 +2407,36 @@ export class PosService {
     let operatingExpenses = new Decimal(0);
     let cashExpenses = new Decimal(0);
     for (const exp of expenses) {
-      const expTotal = new Decimal(exp.amount.toString()).plus(new Decimal(exp.taxAmount.toString()));
+      const expTotal = new Decimal(exp.amount.toString()).plus(new Decimal((exp.taxAmount ?? 0).toString()));
       operatingExpenses = operatingExpenses.plus(expTotal);
-      if (String(exp.paymentMethod || "").toUpperCase() === "CASH") {
-        cashExpenses = cashExpenses.plus(expTotal);
+      cashExpenses = cashExpenses.plus(this.getExpenseCashAmount(exp));
+    }
+
+    let cashCustomerCreditCollections = new Decimal(0);
+    for (const cp of customerPayments) {
+      if (String(cp.paymentMethod || "").toUpperCase() === "CASH") {
+        cashCustomerCreditCollections = cashCustomerCreditCollections.plus(new Decimal(cp.amount.toString()));
       }
     }
 
-    // Stock Adjustments financial impact (SUB/DAMAGE/LOSS reduces profit; ADD increases)
-    let stockAdjustmentImpact = new Decimal(0);
+    // Accounting-compliant Stock Adjustment classification:
+    // - Normal stock additions (ADD / opening stock / restock) are Inventory Asset movements, NEVER direct profit.
+    // - Only explicitly classified inventory losses (DAMAGE, DAMAGED, LOSS, MISSING, SHRINKAGE, WRITE_OFF, SUB)
+    //   reduce Net Profit as Recognized Inventory Loss.
+    const LOSS_TYPES = new Set(["DAMAGE", "DAMAGED", "LOSS", "MISSING", "SHRINKAGE", "WRITE_OFF", "SUB"]);
+    let stockAdditionsValue = new Decimal(0);
+    let recognizedInventoryLoss = new Decimal(0);
+
     for (const adj of stockAdjustments) {
+      const adjType = String(adj.type || "").toUpperCase();
       for (const item of adj.items) {
         const sub = new Decimal(item.subtotal.toString());
-        const t = String(item.type || "").toUpperCase();
-        if (t === "ADD") {
-          stockAdjustmentImpact = stockAdjustmentImpact.plus(sub);
-        } else {
-          stockAdjustmentImpact = stockAdjustmentImpact.minus(sub);
+        const itemType = String(item.type || "").toUpperCase();
+        if (itemType === "ADD") {
+          // Inventory asset addition (opening stock / stock increase) — informational only, 0 profit impact
+          stockAdditionsValue = stockAdditionsValue.plus(sub);
+        } else if (LOSS_TYPES.has(itemType) || LOSS_TYPES.has(adjType)) {
+          recognizedInventoryLoss = recognizedInventoryLoss.plus(sub);
         }
       }
     }
@@ -2130,8 +2467,13 @@ export class PosService {
 
     const hasMissingProductCost = sales.length > 0 && missingCostItemsCount > 0;
     const rawGrossProfit = productRevenue.minus(costOfGoodsSold);
-    const rawNetProfit = rawGrossProfit.minus(operatingExpenses).plus(stockAdjustmentImpact);
-    const totalCash = cashPayments.minus(cashRefunds).minus(cashExpenses);
+    const rawOperatingProfit = rawGrossProfit.minus(operatingExpenses);
+    // Net Profit = Operating Profit − Recognized Inventory Loss (normal stock additions are NEVER added)
+    const rawNetProfit = rawOperatingProfit.minus(recognizedInventoryLoss);
+    const totalCash = cashPayments
+      .plus(cashCustomerCreditCollections)
+      .minus(cashRefunds)
+      .minus(cashExpenses);
 
     const toNum = (d: Decimal) => d.toDecimalPlaces(2).toNumber();
 
@@ -2142,6 +2484,7 @@ export class PosService {
       rangeEnd: end.toISOString(),
       storeId: effectiveStoreId,
       currency,
+      reportMeta,
       counts: {
         sales: sales.length,
         returns: salesReturns.length,
@@ -2164,9 +2507,13 @@ export class PosService {
         costOfGoodsSold: hasMissingProductCost ? null : toNum(costOfGoodsSold),
         grossProfit: hasMissingProductCost ? null : toNum(rawGrossProfit),
         operatingExpenses: toNum(operatingExpenses),
+        operatingProfit: hasMissingProductCost ? null : toNum(rawOperatingProfit),
         salesReturns: toNum(salesReturnsTotal),
         discounts: toNum(totalDiscounts),
-        stockAdjustments: toNum(stockAdjustmentImpact),
+        stockAdditionsValue: toNum(stockAdditionsValue),
+        recognizedInventoryLoss: toNum(recognizedInventoryLoss),
+        // Negative when recognized loss exists; 0 for normal stock additions (never positive asset-inflation)
+        stockAdjustments: toNum(recognizedInventoryLoss.negated()),
         purchaseShippingCost: null,
         depositPayments: null,
         closingStockValue: toNum(closingStockValue),
@@ -2180,8 +2527,9 @@ export class PosService {
         stockAdjustments: true,
       },
       formulas: {
-        grossProfit: "Net Sales Revenue (Product Revenue) − Cost of Goods Sold",
-        netProfit: "Gross Profit − Operating Expenses + Stock Adjustments",
+        grossProfit: "Net Product Revenue − Cost of Goods Sold",
+        operatingProfit: "Gross Profit − Operating Expenses",
+        netProfit: "Operating Profit − Recognized Inventory Losses (Normal stock additions & closing stock excluded)",
       },
     };
   }

@@ -1,4 +1,5 @@
 import { all_routes } from "../../Router/all_routes"
+import { APP_VERSION_INFO } from "@dreamspos/shared"
 
 const route = all_routes;
 
@@ -748,10 +749,47 @@ export const SidebarData = [
     submenuHdr: "Version Control",
     submenuItems: [
       {
-        label: "ALFAPOS v1.0",
-        link: "#",
-        icon: 'exchange',
+        label: `${APP_VERSION_INFO.softwareName} v${APP_VERSION_INFO.version}`,
+        icon: "exchange",
+        submenu: true,
         showSubRoute: false,
+        submenuItems: [
+          {
+            label: "Version Overview",
+            link: route.versionOverview,
+            showSubRoute: false,
+          },
+          {
+            label: "Release History",
+            link: route.releaseHistory,
+            showSubRoute: false,
+          },
+          {
+            label: "What's New",
+            link: route.whatsNew,
+            showSubRoute: false,
+          },
+          {
+            label: "Manage Releases",
+            link: route.manageReleases,
+            showSubRoute: false,
+          },
+          {
+            label: "Backup & Restore",
+            link: route.backupRestore,
+            showSubRoute: false,
+          },
+          {
+            label: "Settings Reset",
+            link: route.settingsReset,
+            showSubRoute: false,
+          },
+          {
+            label: "Factory Reset",
+            link: route.factoryReset,
+            showSubRoute: false,
+          },
+        ],
       },
     ],
   },

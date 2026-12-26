@@ -90,6 +90,7 @@ model Store {
   customerLedgerEntries CustomerLedgerEntry[]
   salesOrders           SalesOrder[]
   invoiceSetting        StoreInvoiceSetting?
+  expenses              Expense[]
 
   @@map("stores")
 }
@@ -306,8 +307,10 @@ model Product {
   fabric        String?
   gender        String?
   barcode       String?  @unique
-  costPrice     Decimal  @default(0.0000) @map("cost_price") @db.Decimal(14, 4)
-  sellingPrice  Decimal  @default(0.0000) @map("selling_price") @db.Decimal(14, 4)
+  costPrice           Decimal  @default(0.0000) @map("cost_price") @db.Decimal(14, 4)
+  superWholesalePrice Decimal? @map("super_wholesale_price") @db.Decimal(14, 4)
+  wholesalePrice      Decimal? @map("wholesale_price") @db.Decimal(14, 4)
+  sellingPrice        Decimal  @default(0.0000) @map("selling_price") @db.Decimal(14, 4)
   taxRate       Decimal  @default(0.00) @map("tax_rate") @db.Decimal(6, 2)
   taxType       String   @default("EXCLUSIVE") @map("tax_type")
   alertQuantity Int      @default(10) @map("alert_quantity")
@@ -494,8 +497,12 @@ model StockTransferReceipt {
   transferId            String    @map("transfer_id")
   warehouseId           String    @map("warehouse_id")
   receiptNumber         String    @unique @map("receipt_number")
-  receivedById          String?   @map("received_by_id")
-  receivedByName        String?   @map("received_by_name")
+  receivedById                String?   @map("received_by_id")
+  receivedByName              String?   @map("received_by_name")
+  recordedByRole              String?   @map("recorded_by_role")
+  receiverType                String?   @map("receiver_type")
+  physicalReceiverName        String?   @map("physical_receiver_name")
+  physicalReceiverDesignation String?   @map("physical_receiver_designation")
   notes                 String?   @db.Text
   hasDiscrepancy        Boolean   @default(false) @map("has_discrepancy")
   discrepancyStatus     String    @default("NONE") @map("discrepancy_status")
@@ -808,6 +815,7 @@ model CashRegister {
 
   store      Store                 @relation(fields: [storeId], references: [id])
   sessions   CashRegisterSession[]
+  expenses   Expense[]
 
   @@map("cash_registers")
 }
@@ -831,6 +839,7 @@ model CashRegisterSession {
   register     CashRegister @relation(fields: [registerId], references: [id])
   user         User         @relation(fields: [userId], references: [id])
   sales        Sale[]
+  expenses     Expense[]
 
   @@map("cash_register_sessions")
 }
@@ -852,6 +861,7 @@ model Sale {
   discountAmount          Decimal  @default(0.0000) @map("discount_amount") @db.Decimal(14, 4)
   customerDiscountType    String?  @map("customer_discount_type")
   customerDiscountPercent Decimal? @map("customer_discount_percent") @db.Decimal(14, 2)
+  customerPricingCategory String?  @map("customer_pricing_category")
   taxAmount               Decimal  @default(0.0000) @map("tax_amount") @db.Decimal(14, 4)
   shippingFee       Decimal  @default(0.0000) @map("shipping_fee") @db.Decimal(14, 4)
   totalAmount       Decimal  @map("total_amount") @db.Decimal(14, 4)
@@ -885,9 +895,14 @@ model SaleItem {
   color          String?
   quantity       Decimal @db.Decimal(14, 4)
   unitPrice      Decimal @map("unit_price") @db.Decimal(14, 4)
-  discountAmount Decimal @default(0.0000) @map("discount_amount") @db.Decimal(14, 4)
-  taxAmount      Decimal @default(0.0000) @map("tax_amount") @db.Decimal(14, 4)
-  totalPrice     Decimal @map("total_price") @db.Decimal(14, 4)
+  discountAmount           Decimal  @default(0.0000) @map("discount_amount") @db.Decimal(14, 4)
+  taxAmount                Decimal  @default(0.0000) @map("tax_amount") @db.Decimal(14, 4)
+  totalPrice               Decimal  @map("total_price") @db.Decimal(14, 4)
+  appliedPricingCategory   String?  @map("applied_pricing_category")
+  defaultUnitPrice         Decimal? @map("default_unit_price") @db.Decimal(14, 4)
+  minPermittedUnitPrice    Decimal? @map("min_permitted_unit_price") @db.Decimal(14, 4)
+  allocatedOverallDiscount Decimal? @map("allocated_overall_discount") @db.Decimal(14, 4)
+  finalNetUnitPrice        Decimal? @map("final_net_unit_price") @db.Decimal(14, 4)
 
   sale           Sale              @relation(fields: [saleId], references: [id], onDelete: Cascade)
   product        Product           @relation(fields: [productId], references: [id])
@@ -1065,21 +1080,35 @@ model ExpenseCategory {
 }
 
 model Expense {
-  id              String   @id @default(uuid())
-  companyId       String   @map("company_id")
-  categoryId      String   @map("category_id")
-  expenseNumber   String   @unique @map("expense_number")
-  amount          Decimal  @db.Decimal(14, 4)
-  taxAmount       Decimal  @default(0.0000) @map("tax_amount") @db.Decimal(14, 4)
-  paymentMethod   String   @map("payment_method")
-  referenceNumber String?  @map("reference_number")
-  date            DateTime @default(now())
-  notes           String?  @db.Text
-  createdAt       DateTime @default(now()) @map("created_at")
+  id                 String   @id @default(uuid())
+  companyId          String   @map("company_id")
+  categoryId         String   @map("category_id")
+  storeId            String?  @map("store_id")
+  registerId         String?  @map("register_id")
+  registerSessionId  String?  @map("register_session_id")
+  accountId          String?  @map("account_id")
+  expenseNumber      String   @unique @map("expense_number")
+  amount             Decimal  @db.Decimal(14, 4)
+  taxAmount          Decimal  @default(0.0000) @map("tax_amount") @db.Decimal(14, 4)
+  paymentMethod      String   @map("payment_method")
+  paymentSource      String?  @map("payment_source")
+  cashRegisterAmount Decimal  @default(0.0000) @map("cash_register_amount") @db.Decimal(14, 4)
+  status             String   @default("RECORDED")
+  referenceNumber    String?  @map("reference_number")
+  date               DateTime @default(now())
+  notes              String?  @db.Text
+  createdAt          DateTime @default(now()) @map("created_at")
 
-  company         Company         @relation(fields: [companyId], references: [id])
-  category        ExpenseCategory @relation(fields: [categoryId], references: [id])
+  company            Company              @relation(fields: [companyId], references: [id])
+  category           ExpenseCategory      @relation(fields: [categoryId], references: [id])
+  store              Store?               @relation(fields: [storeId], references: [id], onDelete: SetNull)
+  register           CashRegister?        @relation(fields: [registerId], references: [id], onDelete: SetNull)
+  registerSession    CashRegisterSession? @relation(fields: [registerSessionId], references: [id], onDelete: SetNull)
+  account            Account?             @relation(fields: [accountId], references: [id], onDelete: SetNull)
 
+  @@index([registerSessionId], map: "expenses_register_session_id_idx")
+  @@index([storeId], map: "expenses_store_id_idx")
+  @@index([registerId], map: "expenses_register_id_idx")
   @@map("expenses")
 }
 
@@ -1094,6 +1123,7 @@ model Account {
 
   company       Company       @relation(fields: [companyId], references: [id])
   journalLines  JournalLine[]
+  expenses      Expense[]
 
   @@map("accounts")
 }
@@ -1614,4 +1644,108 @@ model CustomerLedgerEntry {
   @@index([companyId, customerId, effectiveDate, createdAt])
   @@index([companyId, sourceType, sourceId])
   @@map("customer_ledger_entries")
+}
+
+// ==========================================
+// 11. VERSION CONTROL, BACKUP & MAINTENANCE
+// ==========================================
+
+model SoftwareRelease {
+  id              String    @id @default(uuid())
+  versionNumber   String    @unique @map("version_number")
+  title           String
+  releaseType     String    @default("MINOR") @map("release_type") // MAJOR | MINOR | PATCH
+  releaseDate     DateTime  @map("release_date")
+  releaseChannel  String    @default("STABLE") @map("release_channel") // STABLE | BETA | DEVELOPMENT
+  status          String    @default("DRAFT") // DRAFT | PUBLISHED | ARCHIVED
+  newFeatures     String?   @map("new_features") @db.Text
+  improvements    String?   @db.Text
+  bugFixes        String?   @map("bug_fixes") @db.Text
+  additionalNotes String?   @map("additional_notes") @db.Text
+  createdById     String?   @map("created_by_id")
+  createdByName   String?   @map("created_by_name")
+  publishedById   String?   @map("published_by_id")
+  publishedByName String?   @map("published_by_name")
+  publishedAt     DateTime? @map("published_at")
+  archivedAt      DateTime? @map("archived_at")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+
+  @@index([status, releaseDate])
+  @@map("software_releases")
+}
+
+model SystemBackup {
+  id                   String    @id @default(uuid())
+  backupReference      String    @unique @map("backup_reference")
+  backupName           String?   @map("backup_name")
+  backupType           String    @default("MANUAL") @map("backup_type") // MANUAL | PRE_FACTORY_RESET | PRE_SETTINGS_RESET | PRE_RESTORE | EXTERNAL_SQL | EXTERNAL_COMPRESSED | EXTERNAL_NATIVE
+  backupSource         String    @default("SYSTEM_GENERATED") @map("backup_source") // SYSTEM_GENERATED | EXTERNAL_UPLOAD
+  backupFormat         String    @default("SQL") @map("backup_format") // SQL | SQL_GZ | NATIVE_ENC
+  scopeType            String    @default("COMPLETE") @map("scope_type") // DATABASE_ONLY | COMPLETE
+  originalFilename     String?   @map("original_filename")
+  originalDatabase     String?   @map("original_database")
+  originalEnvironment  String?   @map("original_environment")
+  databaseName         String    @map("database_name")
+  environment          String
+  softwareVersion      String    @map("software_version")
+  schemaMigrationCount Int       @default(0) @map("schema_migration_count")
+  filePath             String    @map("file_path") @db.Text
+  manifestPath         String?   @map("manifest_path") @db.Text
+  fileSizeBytes        BigInt    @default(0) @map("file_size_bytes")
+  sha256Checksum       String?   @map("sha256_checksum")
+  externalSha256       String?   @map("external_sha256")
+  checksumSource       String    @default("INTERNAL") @map("checksum_source") // INTERNAL | EXTERNAL_MATCH | EXTERNAL_MISMATCH
+  isEncrypted          Boolean   @default(false) @map("is_encrypted")
+  uploadsIncluded      Boolean   @default(false) @map("uploads_included")
+  uploadsFileCount     Int       @default(0) @map("uploads_file_count")
+  verificationStatus   String    @default("PENDING") @map("verification_status") // UPLOADED | PENDING | CHECKSUM_VERIFIED | CHECKSUM_MISMATCH | VERIFIED | RESTORE_TEST_PASSED | RESTORE_TEST_FAILED | INCOMPATIBLE | READY_TO_RESTORE | RESTORED | FAILED
+  restoreVerified      Boolean   @default(false) @map("restore_verified")
+  backupStatus         String    @default("IN_PROGRESS") @map("backup_status") // IN_PROGRESS | COMPLETED | FAILED | DELETED
+  verificationNotes    String?   @map("verification_notes") @db.Text
+  restorePreviewJson   String?   @map("restore_preview_json") @db.LongText
+  remarks              String?   @db.Text
+  createdById          String?   @map("created_by_id")
+  createdByName        String?   @map("created_by_name")
+  verifiedAt           DateTime? @map("verified_at")
+  testedAt             DateTime? @map("tested_at")
+  createdAt            DateTime  @default(now()) @map("created_at")
+
+  @@index([backupStatus, createdAt])
+  @@index([backupSource, createdAt])
+  @@map("system_backups")
+}
+
+model SystemMaintenanceOperation {
+  id                      String    @id @default(uuid())
+  operationReference      String    @unique @map("operation_reference")
+  operationType           String    @map("operation_type") // FACTORY_RESET | SETTINGS_RESET | BACKUP_RESTORE
+  status                  String    @default("PREPARING") // PREPARING | AWAITING_CONFIRMATION | RUNNING | COMPLETED | FAILED | ROLLED_BACK | CANCELLED
+  currentStage            String?   @map("current_stage")
+  stagesJson              String?   @map("stages_json") @db.Text
+  confirmationTokenHash   String?   @map("confirmation_token_hash")
+  tokenExpiresAt          DateTime? @map("token_expires_at")
+  environment             String
+  databaseName            String    @map("database_name")
+  softwareVersion         String    @map("software_version")
+  backupId                String?   @map("backup_id")
+  backupReference         String?   @map("backup_reference")
+  dryRunManifestJson      String?   @map("dry_run_manifest_json") @db.LongText
+  selectedCategoriesJson  String?   @map("selected_categories_json") @db.Text
+  recordsRemovedCount     Int       @default(0) @map("records_removed_count")
+  preservedSummaryJson    String?   @map("preserved_summary_json") @db.Text
+  verificationResultsJson String?   @map("verification_results_json") @db.Text
+  failureDetails          String?   @map("failure_details") @db.Text
+  requestedById           String?   @map("requested_by_id")
+  requestedByName         String?   @map("requested_by_name")
+  authorizedById          String?   @map("authorized_by_id")
+  authorizedByName        String?   @map("authorized_by_name")
+  startedAt               DateTime? @map("started_at")
+  completedAt             DateTime? @map("completed_at")
+  createdAt               DateTime  @default(now()) @map("created_at")
+  updatedAt               DateTime  @updatedAt @map("updated_at")
+
+  @@index([operationType, createdAt])
+  @@index([status])
+  @@map("system_maintenance_operations")
 }

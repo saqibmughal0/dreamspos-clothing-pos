@@ -36,7 +36,10 @@ describe("Frontend Cashier Role RBAC — Sidebar, Route Guards & Action Visibili
       "HRM",
       "Reports",
       "Settings",
+      "Version Control",
     ]);
+    expect(links).not.toContain("/version-control/backups");
+    expect(links).not.toContain("/version-control/factory-reset");
 
     // Restricted sections completely hidden
     expect(sectionLabels).not.toContain("Inventory");
@@ -153,6 +156,7 @@ describe("Frontend Cashier Role RBAC — Sidebar, Route Guards & Action Visibili
       "People",
       "HRM",
       "Reports",
+      "Version Control",
     ]);
 
     // Restricted sections completely hidden
@@ -246,6 +250,7 @@ describe("Frontend Cashier Role RBAC — Sidebar, Route Guards & Action Visibili
       "Inventory",
       "Stock",
       "Reports",
+      "Version Control",
     ]);
 
     // Restricted sections completely hidden
@@ -311,7 +316,7 @@ describe("Frontend Cashier Role RBAC — Sidebar, Route Guards & Action Visibili
     const sectionLabels = filtered.map((s) => s.label);
     const links = collectLinks(filtered);
 
-    expect(sectionLabels).toEqual(["Main", "Reports"]);
+    expect(sectionLabels).toEqual(["Main", "Reports", "Version Control"]);
 
     // All 12 approved report sections & subpages present
     expect(links).toContain("/index");

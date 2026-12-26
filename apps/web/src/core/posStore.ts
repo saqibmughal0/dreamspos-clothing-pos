@@ -33,6 +33,8 @@ export interface CustomerInfo {
   name: string;
   phone?: string;
   email?: string;
+  customerType?: string | null;
+  pricingCategory?: string | null;
   discountType?: "PERCENTAGE" | "FIXED";
   discountPercent?: number;
 }
@@ -129,7 +131,10 @@ interface PosState {
     maxDiscountPerPiece?: number | null;
     hasValidCostPrice?: boolean;
   }) => void;
-  syncCartWithCatalog: (catalogProducts: any[]) => void;
+  syncCartWithCatalog: (
+    catalogProducts: any[],
+    options?: { repriceItems?: boolean; clearManualDiscounts?: boolean }
+  ) => void;
   removeItem: (cartKey: string) => void;
   updateQuantity: (cartKey: string, quantity: number) => void;
   updateUnitDiscount: (cartKey: string, unitDiscount: number) => void;
@@ -258,10 +263,13 @@ export const usePosStore = create<PosState>((set, get) => ({
     }
   },
 
-  syncCartWithCatalog: (catalogProducts) => {
+  syncCartWithCatalog: (catalogProducts, options) => {
     if (!Array.isArray(catalogProducts) || catalogProducts.length === 0) return;
     const { cart } = get();
     if (cart.length === 0) return;
+
+    const repriceItems = Boolean(options?.repriceItems);
+    const clearManualDiscounts = Boolean(options?.clearManualDiscounts);
 
     const productMap = new Map<string, any>();
     for (const p of catalogProducts) {
@@ -286,14 +294,39 @@ export const usePosStore = create<PosState>((set, get) => ({
         ? (variant.hasValidCostPrice ?? prod.hasValidCostPrice)
         : prod.hasValidCostPrice;
 
+      const nextPrice = repriceItems
+        ? Number(
+            variant
+              ? (variant.price ?? prod.effectiveSellingPrice ?? prod.sellingPrice ?? item.price)
+              : (prod.effectiveSellingPrice ?? prod.sellingPrice ?? item.price)
+          )
+        : item.price;
+
+      const nextUnitDisc = clearManualDiscounts ? 0 : item.unitDiscount;
+      const nextLineDisc = clearManualDiscounts
+        ? 0
+        : Math.min(round2(nextPrice * item.quantity), round2(nextUnitDisc * item.quantity));
+      const nextTax =
+        repriceItems || clearManualDiscounts
+          ? computeLineTax(nextPrice, item.quantity, nextLineDisc, item.taxRate, item.taxType || "EXCLUSIVE")
+          : item.taxAmount;
+
       if (
         item.stockQty !== nextStock ||
         item.maxDiscountPerPiece !== nextMaxDisc ||
-        item.hasValidCostPrice !== nextHasValidCost
+        item.hasValidCostPrice !== nextHasValidCost ||
+        item.price !== nextPrice ||
+        item.unitDiscount !== nextUnitDisc ||
+        item.discount !== nextLineDisc ||
+        item.taxAmount !== nextTax
       ) {
         changed = true;
         return {
           ...item,
+          price: nextPrice,
+          unitDiscount: nextUnitDisc,
+          discount: nextLineDisc,
+          taxAmount: nextTax,
           stockQty: nextStock,
           maxDiscountPerPiece: nextMaxDisc,
           hasValidCostPrice: nextHasValidCost,
@@ -302,8 +335,11 @@ export const usePosStore = create<PosState>((set, get) => ({
       return item;
     });
 
-    if (changed) {
-      set({ cart: nextCart });
+    if (changed || clearManualDiscounts) {
+      set({
+        cart: nextCart,
+        ...(clearManualDiscounts ? { orderDiscount: 0 } : {}),
+      });
     }
   },
 

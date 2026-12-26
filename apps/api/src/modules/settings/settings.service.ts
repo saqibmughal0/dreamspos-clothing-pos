@@ -1,4 +1,7 @@
 import { prisma } from "@dreamspos/database";
+import { UserRole } from "@dreamspos/shared";
+import { validateCustomerPricingActivationReadiness } from "../../utils/customerPricing";
+import { ForbiddenError } from "../../utils/errors";
 
 export interface ClothingBusinessSettings {
   shopName: string;
@@ -77,6 +80,9 @@ export interface ClothingBusinessSettings {
     startingMonth: string;
     decimalSeparator: "." | ",";
     thousandSeparator: "," | ".";
+  };
+  customerPricing: {
+    enabled: boolean;
   };
 }
 
@@ -157,6 +163,9 @@ export const DEFAULT_SETTINGS: ClothingBusinessSettings = {
     startingMonth: "July",
     decimalSeparator: ".",
     thousandSeparator: ","
+  },
+  customerPricing: {
+    enabled: false
   }
 };
 
@@ -177,7 +186,8 @@ const ALLOWED_KEYS = new Set<keyof ClothingBusinessSettings>([
   "policies",
   "invoice",
   "prefixes",
-  "localization"
+  "localization",
+  "customerPricing"
 ]);
 
 const NESTED_OBJECT_KEYS = new Set<keyof ClothingBusinessSettings>([
@@ -189,11 +199,13 @@ const NESTED_OBJECT_KEYS = new Set<keyof ClothingBusinessSettings>([
   "policies",
   "invoice",
   "prefixes",
-  "localization"
+  "localization",
+  "customerPricing"
 ]);
 
 export class SettingsValidationError extends Error {
   statusCode = 400;
+  readiness?: any;
   constructor(message: string) {
     super(message);
     this.name = "SettingsValidationError";
@@ -353,14 +365,80 @@ export class SettingsService {
       policies: { ...DEFAULT_SETTINGS.policies, ...(typeof map.policies === "object" && map.policies ? map.policies : {}) },
       invoice: { ...DEFAULT_SETTINGS.invoice, ...(typeof map.invoice === "object" && map.invoice ? map.invoice : {}) },
       prefixes: { ...DEFAULT_SETTINGS.prefixes, ...(typeof map.prefixes === "object" && map.prefixes ? map.prefixes : {}) },
-      localization: { ...DEFAULT_SETTINGS.localization, ...(typeof map.localization === "object" && map.localization ? map.localization : {}) }
+      localization: { ...DEFAULT_SETTINGS.localization, ...(typeof map.localization === "object" && map.localization ? map.localization : {}) },
+      customerPricing: {
+        enabled: Boolean(
+          typeof map.customerPricing === "object" && map.customerPricing
+            ? map.customerPricing.enabled
+            : DEFAULT_SETTINGS.customerPricing.enabled
+        )
+      }
     };
   }
 
-  async updateSettings(companyId: string, input: Partial<ClothingBusinessSettings>): Promise<ClothingBusinessSettings> {
+  async isCustomerPricingEnabled(companyId: string): Promise<boolean> {
+    try {
+      const rec = await prisma.setting.findUnique({
+        where: {
+          companyId_group_key: {
+            companyId,
+            group: "BUSINESS",
+            key: "customerPricing"
+          }
+        }
+      });
+      if (!rec?.value) return false;
+      const parsed = JSON.parse(rec.value);
+      return Boolean(parsed && parsed.enabled === true);
+    } catch {
+      return false;
+    }
+  }
+
+  async updateSettings(
+    companyId: string,
+    input: Partial<ClothingBusinessSettings>,
+    actor?: { id?: string; role?: string }
+  ): Promise<ClothingBusinessSettings> {
     validateSettingsInput(input);
 
     const existing = await this.getSettings(companyId);
+
+    // Guard Customer-Based Pricing feature toggle: Super Admin only + mandatory activation pre-flight
+    if (input.customerPricing !== undefined) {
+      if (typeof input.customerPricing !== "object" || input.customerPricing === null || typeof input.customerPricing.enabled !== "boolean") {
+        throw new SettingsValidationError("Invalid customerPricing settings payload.");
+      }
+      const nextEnabled = Boolean(input.customerPricing.enabled);
+      const prevEnabled = Boolean(existing.customerPricing?.enabled);
+
+      if (nextEnabled !== prevEnabled) {
+        if (actor?.role && String(actor.role).toUpperCase() !== UserRole.SUPER_ADMIN) {
+          throw new ForbiddenError(
+            "Only Super Admin is authorized to activate or deactivate Customer-Based Pricing & Discount Control."
+          );
+        }
+
+        if (nextEnabled) {
+          const readiness = await validateCustomerPricingActivationReadiness(companyId);
+          if (!readiness.ready) {
+            const parts: string[] = [];
+            if (readiness.invalidProductCount > 0) {
+              parts.push(`${readiness.invalidProductCount} active product(s) have missing or invalid pricing tiers`);
+            }
+            if (readiness.invalidCustomerCount > 0) {
+              parts.push(`${readiness.invalidCustomerCount} customer(s) have invalid pricing categories`);
+            }
+            const err: any = new SettingsValidationError(
+              `Cannot activate Customer-Based Pricing: ${parts.join("; ")}. Configure all required pricing tiers before enabling.`
+            );
+            err.readiness = readiness;
+            throw err;
+          }
+        }
+      }
+    }
+
     const keys = (Object.keys(input) as (keyof ClothingBusinessSettings)[]).filter((k) =>
       ALLOWED_KEYS.has(k) && input[k] !== undefined
     );
@@ -397,6 +475,27 @@ export class SettingsService {
           value: stringValue
         }
       });
+    }
+
+    if (
+      input.customerPricing !== undefined &&
+      Boolean(input.customerPricing.enabled) !== Boolean(existing.customerPricing?.enabled) &&
+      (prisma as any).auditLog?.create
+    ) {
+      await (prisma as any).auditLog
+        .create({
+          data: {
+            userId: actor?.id || null,
+            action: input.customerPricing.enabled
+              ? "CUSTOMER_PRICING_ACTIVATED"
+              : "CUSTOMER_PRICING_DEACTIVATED",
+            entityType: "SETTING",
+            entityId: "customerPricing",
+            oldValues: JSON.stringify({ enabled: Boolean(existing.customerPricing?.enabled) }),
+            newValues: JSON.stringify({ enabled: Boolean(input.customerPricing.enabled) }),
+          },
+        })
+        .catch(() => {});
     }
 
     return this.getSettings(companyId);

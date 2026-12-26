@@ -47,6 +47,14 @@ const CashRegisterShifts = () => {
     loadOverview();
   }, [loadOverview]);
 
+  useEffect(() => {
+    const handleFinancialUpdated = () => {
+      loadOverview();
+    };
+    window.addEventListener("pos:financial-updated", handleFinancialUpdated);
+    return () => window.removeEventListener("pos:financial-updated", handleFinancialUpdated);
+  }, [loadOverview]);
+
   const summary = overview?.summary || {};
   const sessions = overview?.sessions || [];
   const filterOptions = overview?.filterOptions || { stores: [], registers: [], cashiers: [] };
@@ -66,7 +74,9 @@ const CashRegisterShifts = () => {
       "Bank Sales",
       "Cash Refunds",
       "Cash In",
-      "Cash Out",
+      "Total Cash Out",
+      "Manual Cash Out",
+      "Cash Expenses (Automatic)",
       "Expected Cash",
       "Actual Closing Cash",
       "Difference",
@@ -85,7 +95,9 @@ const CashRegisterShifts = () => {
       s.bankSalesTotal ?? 0,
       s.cashRefundsTotal ?? 0,
       s.cashIn ?? 0,
-      s.cashOut ?? 0,
+      s.totalCashOut ?? s.cashOut ?? 0,
+      s.manualCashOut ?? 0,
+      s.cashExpensesTotal ?? 0,
       s.expectedCash ?? 0,
       s.closingCash ?? "",
       s.difference ?? "",
@@ -264,9 +276,20 @@ const CashRegisterShifts = () => {
                     <tr><th>Opening Cash Float</th><td className="text-end">{fmtRs(selectedShift.openingFloat)}</td></tr>
                     <tr><th>Cash Sales (Net)</th><td className="text-end">{fmtRs(selectedShift.cashSalesTotal)}</td></tr>
                     <tr><th>Cash Customer Dues Received</th><td className="text-end">{fmtRs(selectedShift.cashCustomerPaymentsTotal || 0)}</td></tr>
-                    <tr><th>Cash In</th><td className="text-end">{fmtRs(selectedShift.cashIn)}</td></tr>
-                    <tr><th>Cash Out</th><td className="text-end">-{fmtRs(selectedShift.cashOut)}</td></tr>
-                    <tr><th>Cash Refunds</th><td className="text-end">-{fmtRs(selectedShift.cashRefundsTotal)}</td></tr>
+                    <tr><th>Cash In</th><td className="text-end text-success">+{fmtRs(selectedShift.cashIn)}</td></tr>
+                    <tr>
+                      <th>Total Cash Out</th>
+                      <td className="text-end fw-bold text-danger">-{fmtRs(selectedShift.totalCashOut ?? selectedShift.cashOut ?? 0)}</td>
+                    </tr>
+                    <tr>
+                      <th className="ps-4 fw-normal text-muted">↳ Manual Cash Out</th>
+                      <td className="text-end text-danger">-{fmtRs(selectedShift.manualCashOut ?? 0)}</td>
+                    </tr>
+                    <tr>
+                      <th className="ps-4 fw-normal text-muted">↳ Cash Expenses (Automatic)</th>
+                      <td className="text-end text-danger">-{fmtRs(selectedShift.cashExpensesTotal ?? 0)}</td>
+                    </tr>
+                    <tr><th>Cash Refunds</th><td className="text-end text-danger">-{fmtRs(selectedShift.cashRefundsTotal)}</td></tr>
                     <tr className="table-light"><th>Expected Closing Cash</th><td className="text-end fw-bold">{fmtRs(selectedShift.expectedCash)}</td></tr>
                     <tr><th>Actual Counted Cash</th><td className="text-end fw-bold">{selectedShift.closingCash !== null ? fmtRs(selectedShift.closingCash) : "Pending"}</td></tr>
                     <tr><th>Cash Difference / Variance</th><td className="text-end fw-bold">{selectedShift.difference !== null ? fmtRs(selectedShift.difference) : "Pending"}</td></tr>

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { apiClient } from "../../apiClient";
 import { usePosStore } from "../../posStore";
 import { extractApiError, formatCurrency } from "../../utils/businessSettings";
+import { printPosSummaryReport } from "../../utils/posSummaryPrint";
 
 const TodaySaleModal = () => {
   const modalRef = useRef(null);
@@ -166,15 +167,21 @@ const TodaySaleModal = () => {
                         </td>
                       </tr>
                       <tr>
-                        <td>Cheque Payment</td>
+                        <td>JazzCash Payment</td>
                         <td className="text-gray-9 fw-medium text-end">
-                          {formatMetric(m.chequePayments, data?.supported?.chequePayments)}
+                          {formatMetric(m.jazzCashPayments)}
                         </td>
                       </tr>
                       <tr>
-                        <td>Deposit Payment</td>
+                        <td>Easypaisa Payment</td>
                         <td className="text-gray-9 fw-medium text-end">
-                          {formatMetric(m.depositPayments, data?.supported?.depositPayments)}
+                          {formatMetric(m.easypaisaPayments)}
+                        </td>
+                      </tr>
+                      <tr>
+                        <td>Cheque Payment</td>
+                        <td className="text-gray-9 fw-medium text-end">
+                          {formatMetric(m.chequePayments, data?.supported?.chequePayments !== false)}
                         </td>
                       </tr>
                       <tr>
@@ -189,15 +196,22 @@ const TodaySaleModal = () => {
                           {formatMetric(m.giftCardPayments)}
                         </td>
                       </tr>
+                      {Number(m.otherPayments || 0) > 0 && (
+                        <tr>
+                          <td>Other Payments</td>
+                          <td className="text-gray-9 fw-medium text-end">
+                            {formatMetric(m.otherPayments)}
+                          </td>
+                        </tr>
+                      )}
                       <tr>
-                        <td>Scan &amp; Pay</td>
-                        <td className="text-gray-9 fw-medium text-end">
-                          {formatMetric(m.scanAndPayPayments, data?.supported?.scanAndPayPayments)}
+                        <td>
+                          Pay Later (Due Balance)
+                          <div className="text-muted" style={{ fontSize: "11px" }}>
+                            Credit sales (excluded from received cash)
+                          </div>
                         </td>
-                      </tr>
-                      <tr>
-                        <td>Pay Later (Due Balance)</td>
-                        <td className="text-gray-9 fw-medium text-end">
+                        <td className="text-gray-9 fw-medium text-end align-middle">
                           {formatMetric(m.payLaterAmount)}
                         </td>
                       </tr>
@@ -208,14 +222,35 @@ const TodaySaleModal = () => {
                         </td>
                       </tr>
                       <tr>
-                        <td>Total Sale Return &amp; Refunds</td>
-                        <td className="text-gray-9 fw-medium text-end">
+                        <td>
+                          Customer Credit Collections
+                          <div className="text-muted" style={{ fontSize: "11px" }}>
+                            Separate from new sales (Cash: {formatMetric(m.cashCustomerCreditCollections ?? 0)} | Non-Cash: {formatMetric(m.nonCashCustomerCreditCollections ?? 0)})
+                          </div>
+                        </td>
+                        <td className="text-gray-9 fw-medium text-end align-middle">
+                          {formatMetric(m.customerCreditCollections ?? 0)}
+                        </td>
+                      </tr>
+                      <tr>
+                        <td>
+                          Total Sale Return &amp; Refunds
+                          <div className="text-muted" style={{ fontSize: "11px" }}>
+                            Cash Refunds: {formatMetric(m.cashRefunds ?? 0)}
+                          </div>
+                        </td>
+                        <td className="text-gray-9 fw-medium text-end align-middle">
                           {formatMetric(m.totalSalesReturns)}
                         </td>
                       </tr>
                       <tr>
-                        <td>Total Expense</td>
-                        <td className="text-gray-9 fw-medium text-end">
+                        <td>
+                          Total Expense
+                          <div className="text-muted" style={{ fontSize: "11px" }}>
+                            Cash Expenses (deducted from cash): {formatMetric(m.cashExpenses ?? 0)}
+                          </div>
+                        </td>
+                        <td className="text-gray-9 fw-medium text-end align-middle">
                           {formatMetric(m.totalExpenses)}
                         </td>
                       </tr>
@@ -223,7 +258,7 @@ const TodaySaleModal = () => {
                         <td className="text-gray-9 fw-bold bg-secondary-transparent">
                           Total Cash
                           <div className="fw-normal text-muted" style={{ fontSize: "11px" }}>
-                            Net daily cash movement (excludes opening float)
+                            Net daily cash movement (excludes opening float; distinct from physical register drawer balance)
                           </div>
                         </td>
                         <td className="text-gray-9 fw-bold text-end bg-secondary-transparent align-middle">
@@ -245,6 +280,16 @@ const TodaySaleModal = () => {
             >
               <i className="ti ti-refresh me-1" />
               Refresh
+            </button>
+            <button
+              type="button"
+              className="btn btn-md text-white"
+              style={{ backgroundColor: "#101E40", borderColor: "#101E40" }}
+              onClick={() => data && printPosSummaryReport("SALE", data)}
+              disabled={loading || !data || Boolean(error)}
+            >
+              <i className="ti ti-printer me-1" />
+              Print Report
             </button>
             <button
               type="button"

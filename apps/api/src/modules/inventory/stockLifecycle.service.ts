@@ -8,6 +8,7 @@ import {
 } from "../../utils/branchScope";
 import { inventoryService } from "./inventory.service";
 import { stockNotificationsService } from "./stockNotifications.service";
+import { parseKarachiDateRange } from "../finance/finance.service";
 
 export type TransferLocationType = "WAREHOUSE" | "STORE";
 
@@ -392,6 +393,367 @@ export class StockLifecycleService {
   }
 
   /**
+   * 1b. Update an existing DRAFT Stock Transfer (strictly DRAFT-only, atomic, zero physical stock deduction).
+   * Preserves original transfer ID, transferNumber, creator, and createdAt.
+   */
+  async updateDraftTransfer(
+    companyId: string,
+    transferId: string,
+    input: {
+      fromLocationType?: TransferLocationType;
+      fromWarehouseId?: string;
+      fromStoreId?: string;
+      toLocationType?: TransferLocationType;
+      toWarehouseId?: string;
+      toStoreId?: string;
+      shippingCharge?: number;
+      expectedArrivalAt?: string | null;
+      notes?: string | null;
+      items: Array<{
+        productId: string;
+        variantId?: string | null;
+        quantity: number;
+        unitCost?: number;
+        unitPrice?: number | null;
+      }>;
+    },
+    userId?: string,
+    actor?: TransferActor
+  ) {
+    if (!Array.isArray(input.items) || input.items.length === 0) {
+      throw new BadRequestError("At least one article is required for a stock transfer.");
+    }
+
+    const seen = new Set<string>();
+    for (const item of input.items) {
+      if (seen.has(item.productId)) {
+        throw new BadRequestError("Duplicate product lines are not allowed in the same transfer.");
+      }
+      seen.add(item.productId);
+      if (!Number.isFinite(Number(item.quantity)) || Number(item.quantity) <= 0) {
+        throw new BadRequestError("Transfer quantity must be greater than zero.");
+      }
+    }
+
+    if (
+      (!input.fromLocationType || input.fromLocationType === "WAREHOUSE") &&
+      (!input.toLocationType || input.toLocationType === "WAREHOUSE") &&
+      input.fromWarehouseId &&
+      input.fromWarehouseId === input.toWarehouseId
+    ) {
+      throw new BadRequestError("Source and destination warehouses cannot be the same.");
+    }
+
+    const fromResolved = await this.resolveTransferLocation(companyId, "source", {
+      locationType: input.fromLocationType,
+      warehouseId: input.fromWarehouseId,
+      storeId: input.fromStoreId,
+    });
+    const toResolved = await this.resolveTransferLocation(companyId, "destination", {
+      locationType: input.toLocationType,
+      warehouseId: input.toWarehouseId,
+      storeId: input.toStoreId,
+    });
+
+    const fromWh = fromResolved.warehouse;
+    const toWh = toResolved.warehouse;
+
+    if (fromWh.id === toWh.id) {
+      throw new BadRequestError(
+        "Source and destination resolve to the same underlying inventory warehouse. Please choose two distinct inventory locations."
+      );
+    }
+
+    if (actor && !isMultiBranchInventoryActor(actor.role, (actor as any).branchScope)) {
+      const assignedStoreId = actor.storeId ? String(actor.storeId).trim() : "";
+      if (!assignedStoreId) {
+        throw new ForbiddenError(UNASSIGNED_STORE_SETUP_MESSAGE);
+      }
+      if ((fromWh as any).storeId !== assignedStoreId) {
+        throw new ForbiddenError(
+          "You are not authorized to set a transfer source location outside your assigned branch."
+        );
+      }
+    }
+
+    const products = await prisma.product.findMany({
+      where: { id: { in: input.items.map((i) => i.productId) }, companyId },
+      include: { unit: true },
+    });
+    const prodMap = new Map(products.map((p) => [p.id, p]));
+
+    const itemCreates = input.items.map((it) => {
+      const prod = prodMap.get(it.productId);
+      if (!prod) throw new NotFoundError(`Product not found for your company: ${it.productId}`);
+      validateWholeNumberForPieces(Number(it.quantity), prod.unit?.shortName, prod.unit?.allowDecimal);
+      const unitCost = it.unitCost !== undefined ? Number(it.unitCost) : Number(prod.costPrice || 0);
+      let unitPrice: number | null = null;
+      if (it.unitPrice !== undefined && it.unitPrice !== null) {
+        const parsedPrice = Number(it.unitPrice);
+        if (!Number.isFinite(parsedPrice) || parsedPrice < 0) {
+          throw new BadRequestError("Transfer item price must be a valid non-negative number.");
+        }
+        unitPrice = parsedPrice;
+      } else if (prod.sellingPrice !== undefined && prod.sellingPrice !== null) {
+        const prodPrice = Number(prod.sellingPrice);
+        unitPrice = Number.isFinite(prodPrice) && prodPrice >= 0 ? prodPrice : null;
+      }
+      return {
+        transferId,
+        productId: prod.id,
+        ...(it.variantId ? { variantId: it.variantId } : {}),
+        quantity: Number(it.quantity),
+        dispatchedQty: 0,
+        receivedSellableQty: 0,
+        receivedDamagedQty: 0,
+        missingResolvedQty: 0,
+        unitCost,
+        unitPrice,
+        subtotal: Number(it.quantity) * unitCost,
+      };
+    });
+
+    const locationMeta: TransferLocationMeta = {
+      fromLocationType: fromResolved.locationType,
+      fromStoreId: fromResolved.store?.id || null,
+      fromStoreName: fromResolved.store?.name || null,
+      toLocationType: toResolved.locationType,
+      toStoreId: toResolved.store?.id || null,
+      toStoreName: toResolved.store?.name || null,
+    };
+
+    const updatedAtIso = new Date().toISOString();
+
+    const updated = await prisma.$transaction(async (tx) => {
+      if (typeof (tx as any).$queryRaw === "function") {
+        await (tx as any).$queryRaw`SELECT id FROM stock_transfers WHERE id = ${transferId} AND company_id = ${companyId} FOR UPDATE`;
+      }
+
+      const existing = await tx.stockTransfer.findFirst({
+        where: { id: transferId, companyId },
+        include: {
+          fromWarehouse: { include: { store: { select: { id: true, name: true, isActive: true } } } },
+          toWarehouse: { include: { store: { select: { id: true, name: true, isActive: true } } } },
+          items: true,
+        },
+      });
+      if (!existing) {
+        throw new NotFoundError("Stock transfer not found.");
+      }
+
+      if (actor && !isMultiBranchInventoryActor(actor.role, (actor as any).branchScope)) {
+        const assignedStoreId = actor.storeId ? String(actor.storeId).trim() : "";
+        if (!assignedStoreId) {
+          throw new ForbiddenError(UNASSIGNED_STORE_SETUP_MESSAGE);
+        }
+        if ((existing.fromWarehouse as any)?.storeId !== assignedStoreId) {
+          throw new ForbiddenError(
+            "You are not authorized to edit a stock transfer belonging to another branch."
+          );
+        }
+      }
+
+      const currentStatus = String(existing.status || "").toUpperCase();
+      if (currentStatus !== "DRAFT") {
+        throw new AppError(
+          409,
+          `Only DRAFT stock transfers can be edited. Transfer "${existing.transferNumber}" currently has status "${existing.status}".`
+        );
+      }
+
+      const [movementCount, receiptCount, missingCount] = await Promise.all([
+        typeof (tx as any).stockMovement?.count === "function"
+          ? (tx as any).stockMovement.count({
+              where: { referenceType: "STOCK_TRANSFER", referenceId: transferId },
+            })
+          : Promise.resolve(0),
+        typeof (tx as any).stockTransferReceipt?.count === "function"
+          ? (tx as any).stockTransferReceipt.count({ where: { transferId } })
+          : Promise.resolve(0),
+        typeof (tx as any).missingStockCase?.count === "function"
+          ? (tx as any).missingStockCase.count({ where: { transferId } })
+          : Promise.resolve(0),
+      ]);
+
+      if (movementCount > 0 || receiptCount > 0 || missingCount > 0) {
+        throw new AppError(
+          409,
+          `Transfer "${existing.transferNumber}" already has posted inventory transactions and cannot be edited.`
+        );
+      }
+
+      await tx.stockTransferItem.deleteMany({ where: { transferId: existing.id } });
+
+      const saved = await tx.stockTransfer.update({
+        where: { id: existing.id },
+        data: {
+          fromWarehouseId: fromWh.id,
+          toWarehouseId: toWh.id,
+          status: "DRAFT",
+          shippingCharge: Number(input.shippingCharge || 0),
+          expectedArrivalAt: input.expectedArrivalAt ? new Date(input.expectedArrivalAt) : null,
+          notes: input.notes !== undefined ? (input.notes || null) : existing.notes,
+          items: {
+            create: itemCreates.map(({ transferId: _tid, ...rest }) => rest),
+          },
+        },
+        include: {
+          fromWarehouse: { include: { store: { select: { id: true, name: true, code: true } } } },
+          toWarehouse: { include: { store: { select: { id: true, name: true, code: true } } } },
+          items: { include: { product: { include: { unit: true } } } },
+        },
+      });
+
+      if (tx.auditLog?.create) {
+        await tx.auditLog.create({
+          data: {
+            userId: userId || null,
+            action: "STOCK_TRANSFER_DRAFT_UPDATED",
+            entityType: "STOCK_TRANSFER",
+            entityId: saved.id,
+            oldValues: JSON.stringify({
+              transferNumber: existing.transferNumber,
+              fromWarehouseId: existing.fromWarehouseId,
+              toWarehouseId: existing.toWarehouseId,
+              shippingCharge: Number(existing.shippingCharge || 0),
+              notes: existing.notes || null,
+              itemCount: existing.items.length,
+            }),
+            newValues: JSON.stringify({
+              transferNumber: saved.transferNumber,
+              status: "DRAFT",
+              updatedAt: updatedAtIso,
+              fromWarehouseId: saved.fromWarehouseId,
+              toWarehouseId: saved.toWarehouseId,
+              shippingCharge: Number(saved.shippingCharge || 0),
+              notes: saved.notes || null,
+              itemCount: saved.items.length,
+              totalQuantity: saved.items.reduce((s: number, i: any) => s + Number(i.quantity || 0), 0),
+              ...locationMeta,
+            }),
+          },
+        });
+      }
+
+      return saved;
+    });
+
+    return {
+      ...this.formatTransfer(updated, locationMeta),
+      updatedAt: updatedAtIso,
+    };
+  }
+
+  /**
+   * 1c. Delete an existing DRAFT Stock Transfer (strictly DRAFT-only, atomic, zero physical stock impact).
+   */
+  async deleteDraftTransfer(
+    companyId: string,
+    transferId: string,
+    userId?: string,
+    actor?: TransferActor
+  ) {
+    return prisma.$transaction(async (tx) => {
+      if (typeof (tx as any).$queryRaw === "function") {
+        await (tx as any).$queryRaw`SELECT id FROM stock_transfers WHERE id = ${transferId} AND company_id = ${companyId} FOR UPDATE`;
+      }
+
+      const existing = await tx.stockTransfer.findFirst({
+        where: { id: transferId, companyId },
+        include: {
+          fromWarehouse: { include: { store: { select: { id: true, name: true } } } },
+          toWarehouse: { include: { store: { select: { id: true, name: true } } } },
+          items: true,
+        },
+      });
+
+      if (!existing) {
+        throw new NotFoundError("Stock transfer not found.");
+      }
+
+      if (actor && !isMultiBranchInventoryActor(actor.role, (actor as any).branchScope)) {
+        const assignedStoreId = actor.storeId ? String(actor.storeId).trim() : "";
+        if (!assignedStoreId) {
+          throw new ForbiddenError(UNASSIGNED_STORE_SETUP_MESSAGE);
+        }
+        if ((existing.fromWarehouse as any)?.storeId !== assignedStoreId) {
+          throw new ForbiddenError(
+            "You are not authorized to delete a stock transfer belonging to another branch."
+          );
+        }
+      }
+
+      const currentStatus = String(existing.status || "").toUpperCase();
+      if (currentStatus !== "DRAFT") {
+        throw new AppError(
+          409,
+          `Only DRAFT stock transfers can be deleted. Transfer "${existing.transferNumber}" currently has status "${existing.status}".`
+        );
+      }
+
+      const [movementCount, receiptCount, missingCount] = await Promise.all([
+        typeof (tx as any).stockMovement?.count === "function"
+          ? (tx as any).stockMovement.count({
+              where: { referenceType: "STOCK_TRANSFER", referenceId: transferId },
+            })
+          : Promise.resolve(0),
+        typeof (tx as any).stockTransferReceipt?.count === "function"
+          ? (tx as any).stockTransferReceipt.count({ where: { transferId } })
+          : Promise.resolve(0),
+        typeof (tx as any).missingStockCase?.count === "function"
+          ? (tx as any).missingStockCase.count({ where: { transferId } })
+          : Promise.resolve(0),
+      ]);
+
+      if (movementCount > 0 || receiptCount > 0 || missingCount > 0) {
+        throw new AppError(
+          409,
+          `Transfer "${existing.transferNumber}" already has posted inventory transactions and cannot be deleted.`
+        );
+      }
+
+      const deletedAtIso = new Date().toISOString();
+      const itemCount = existing.items.length;
+      const totalQuantity = existing.items.reduce((s: number, i: any) => s + Number(i.quantity || 0), 0);
+
+      await tx.stockTransferItem.deleteMany({ where: { transferId: existing.id } });
+      await tx.stockTransfer.delete({ where: { id: existing.id } });
+
+      if (tx.auditLog?.create) {
+        await tx.auditLog.create({
+          data: {
+            userId: userId || null,
+            action: "STOCK_TRANSFER_DRAFT_DELETED",
+            entityType: "STOCK_TRANSFER",
+            entityId: existing.id,
+            oldValues: JSON.stringify({
+              transferNumber: existing.transferNumber,
+              status: "DRAFT",
+              fromWarehouseId: existing.fromWarehouseId,
+              toWarehouseId: existing.toWarehouseId,
+              itemCount,
+              totalQuantity,
+            }),
+            newValues: JSON.stringify({
+              transferNumber: existing.transferNumber,
+              deleted: true,
+              deletedAt: deletedAtIso,
+            }),
+          },
+        });
+      }
+
+      return {
+        deleted: true,
+        id: existing.id,
+        transferNumber: existing.transferNumber,
+        deletedAt: deletedAtIso,
+        message: "Draft stock transfer deleted successfully.",
+      };
+    });
+  }
+
+  /**
    * 2. Dispatch a DRAFT transfer (atomically deducts source sellable stock once -> enters IN_TRANSIT).
    * Does NOT add stock to destination until Stock Receiving confirms physical arrival.
    */
@@ -593,6 +955,9 @@ export class StockLifecycleService {
     input: {
       notes?: string | null;
       confirmMissing?: boolean;
+      receiverType?: "SELF" | "OTHER" | string;
+      physicalReceiverName?: string | null;
+      physicalReceiverDesignation?: string | null;
       items: Array<{
         transferItemId: string;
         actualReceivedQty: number;
@@ -610,18 +975,34 @@ export class StockLifecycleService {
       throw new BadRequestError("Provide at least one item to receive.");
     }
 
-    // Automatically derive receiver identity & active status from authenticated session/DB (never trust client-submitted user IDs)
-    let receiverName: string | null = actor?.name || actor?.email || null;
+    const formatRoleDisplay = (roleCode?: string | null): string | null => {
+      if (!roleCode) return null;
+      const clean = String(roleCode).trim().replace(/_/g, " ").toLowerCase();
+      if (!clean) return null;
+      return clean.replace(/\b\w/g, (ch) => ch.toUpperCase());
+    };
+
+    const rawReceiverType = input.receiverType !== undefined && input.receiverType !== null && String(input.receiverType).trim() !== ""
+      ? String(input.receiverType).trim().toUpperCase()
+      : "SELF";
+    if (rawReceiverType !== "SELF" && rawReceiverType !== "OTHER") {
+      throw new BadRequestError("Invalid receiver type. Must be SELF or OTHER.");
+    }
+
+    // Automatically derive authenticated recorder identity & active status from session/DB (never trust client-submitted user IDs)
+    let recordedByName: string | null = actor?.name || actor?.email || null;
+    let recordedByRole: string | null = actor?.role ? String(actor.role).trim() : null;
     let resolvedStoreId = actor?.storeId ? String(actor.storeId).trim() : "";
     let isActiveUser = true;
     if (userId && typeof (prisma as any).user?.findUnique === "function") {
       try {
         const dbUser = await (prisma as any).user.findUnique({
           where: { id: userId },
-          select: { name: true, email: true, storeId: true, isActive: true },
+          select: { name: true, email: true, storeId: true, isActive: true, role: { select: { name: true } } },
         });
         if (dbUser) {
-          receiverName = dbUser.name || dbUser.email || receiverName;
+          recordedByName = dbUser.name || dbUser.email || recordedByName;
+          if (dbUser.role?.name) recordedByRole = String(dbUser.role.name).trim();
           if (!resolvedStoreId && dbUser.storeId) resolvedStoreId = String(dbUser.storeId).trim();
           if (dbUser.isActive === false) isActiveUser = false;
         }
@@ -632,6 +1013,30 @@ export class StockLifecycleService {
     if (!isActiveUser) {
       throw new ForbiddenError("Your user account is inactive and cannot receive stock.");
     }
+
+    let physicalReceiverName: string;
+    let physicalReceiverDesignation: string | null;
+    if (rawReceiverType === "SELF") {
+      physicalReceiverName = recordedByName || "Not Recorded";
+      physicalReceiverDesignation = formatRoleDisplay(recordedByRole);
+    } else {
+      const trimmedManualName =
+        typeof input.physicalReceiverName === "string" ? input.physicalReceiverName.trim() : "";
+      if (!trimmedManualName) {
+        throw new BadRequestError("Receiver Full Name is required when Other Person is selected.");
+      }
+      if (trimmedManualName.length > 120) {
+        throw new BadRequestError("Receiver Full Name must be 120 characters or fewer.");
+      }
+      const trimmedManualDesig =
+        typeof input.physicalReceiverDesignation === "string"
+          ? input.physicalReceiverDesignation.trim()
+          : "";
+      physicalReceiverName = trimmedManualName;
+      physicalReceiverDesignation = trimmedManualDesig ? trimmedManualDesig.slice(0, 120) : null;
+    }
+
+    const receiverName = recordedByName;
 
     const result = await prisma.$transaction(async (tx) => {
       if (typeof (tx as any).$queryRaw === "function") {
@@ -899,7 +1304,11 @@ export class StockLifecycleService {
           warehouseId: transfer.toWarehouseId,
           receiptNumber,
           receivedById: userId || null,
-          receivedByName: receiverName,
+          receivedByName: recordedByName,
+          recordedByRole: recordedByRole || null,
+          receiverType: rawReceiverType,
+          physicalReceiverName,
+          physicalReceiverDesignation,
           notes: input.notes || null,
           hasDiscrepancy: anyDiscrepancy,
           discrepancyStatus: anyDiscrepancy ? "OPEN" : "NONE",
@@ -952,7 +1361,11 @@ export class StockLifecycleService {
               destinationWarehouseId: transfer.toWarehouseId,
               destinationStoreId: (transfer.toWarehouse as any)?.storeId || null,
               receivedById: userId || null,
-              receivedByName: receiverName,
+              receivedByName: recordedByName,
+              recordedByRole: recordedByRole || null,
+              receiverType: rawReceiverType,
+              physicalReceiverName,
+              physicalReceiverDesignation,
               totalReceivedNow,
               totalDamagedNow,
               totalMissingReportedNow,
@@ -1522,8 +1935,24 @@ export class StockLifecycleService {
     const receipts = rawReceipts.map((r: any, idx: number) => {
       const receiverDb = r.receivedById ? userMap.get(r.receivedById) || null : null;
       const verifierDb = r.resolvedById ? userMap.get(r.resolvedById) || null : null;
-      const receiverName = receiverDb?.name || (r.receivedByName ? String(r.receivedByName).trim() : "") || "Not Recorded";
-      const receiverRole = receiverDb?.role || null;
+      const recordedByName =
+        receiverDb?.name || (r.receivedByName ? String(r.receivedByName).trim() : "") || "Not Recorded";
+      const recordedByRole =
+        (r.recordedByRole ? String(r.recordedByRole).trim() : null) || receiverDb?.role || null;
+
+      const receiverType = r.receiverType ? String(r.receiverType).trim().toUpperCase() : null;
+      const rawPhysicalName = r.physicalReceiverName ? String(r.physicalReceiverName).trim() : "";
+      const rawPhysicalDesignation = r.physicalReceiverDesignation
+        ? String(r.physicalReceiverDesignation).trim()
+        : "";
+      const physicalReceiverSeparatelyRecorded = Boolean(receiverType || rawPhysicalName);
+      const physicalReceiverName = physicalReceiverSeparatelyRecorded
+        ? rawPhysicalName || recordedByName
+        : null;
+      const physicalReceiverDesignation = physicalReceiverSeparatelyRecorded
+        ? rawPhysicalDesignation || null
+        : null;
+
       const receiverLocation =
         receiverDb?.storeName ||
         (formatted.toLocationType === "STORE" ? formatted.toLocationName : formatted.toWarehouseName) ||
@@ -1579,9 +2008,17 @@ export class StockLifecycleService {
         batchNumber: idx + 1,
         receiptNumber: r.receiptNumber,
         receivedAt: r.createdAt ? new Date(r.createdAt).toISOString() : null,
+        receiverType,
+        physicalReceiverSeparatelyRecorded,
+        physicalReceiverName,
+        physicalReceiverDesignation,
+        recordedById: r.receivedById || null,
+        recordedByName,
+        recordedByRole,
+        // Backward-compatible fields:
         receivedById: r.receivedById || null,
-        receivedByName: receiverName,
-        receivedByRole: receiverRole,
+        receivedByName: physicalReceiverName || recordedByName,
+        receivedByRole: recordedByRole,
         receivingLocation: receiverLocation,
         verifiedByName: verifierDb?.name || null,
         verifiedAt: r.resolvedAt ? new Date(r.resolvedAt).toISOString() : null,
@@ -2095,6 +2532,8 @@ export class StockLifecycleService {
         unresolvedMissingQty,
         pendingQty,
         unitCost: Number(i.unitCost || 0),
+        unitPrice:
+          i.unitPrice !== null && i.unitPrice !== undefined ? Number(i.unitPrice) : null,
         subtotal: Number(i.subtotal || 0),
       };
     });
@@ -2146,44 +2585,161 @@ export class StockLifecycleService {
   }
 
   /**
-   * 6. Stock Count / Physical Audit Lifecycle
+   * 6. Stock Count / Physical Audit Lifecycle (supports both Warehouses and Stores)
    */
-  async listStockCounts(companyId: string, filters: { warehouseId?: string; status?: string } = {}) {
+  private assertStockCountLocationAccess(actor: TransferActor | undefined, warehouse: any, actionLabel: string) {
+    if (!actor || isMultiBranchInventoryActor(actor.role, (actor as any).branchScope)) {
+      return;
+    }
+    const assignedStoreId = actor.storeId ? String(actor.storeId).trim() : "";
+    if (!assignedStoreId) {
+      throw new ForbiddenError(UNASSIGNED_STORE_SETUP_MESSAGE);
+    }
+    if ((warehouse as any)?.storeId !== assignedStoreId) {
+      throw new ForbiddenError(
+        `You are not authorized to ${actionLabel} a stock count for a location outside your assigned branch.`
+      );
+    }
+  }
+
+  async listStockCounts(
+    companyId: string,
+    filters: {
+      warehouseId?: string;
+      storeId?: string;
+      status?: string;
+      search?: string;
+      fromDate?: string;
+      toDate?: string;
+      page?: number;
+      limit?: number;
+    } = {},
+    actor?: TransferActor
+  ) {
+    const dateRange = parseKarachiDateRange(filters.fromDate, filters.toDate);
+    const page = Math.max(1, filters.page || 1);
+    const limit = Math.min(500, Math.max(1, filters.limit || 200));
+    const skip = (page - 1) * limit;
+
     const where: any = { companyId };
     if (filters.warehouseId) where.warehouseId = filters.warehouseId;
+    if (filters.storeId) where.warehouse = { ...(where.warehouse || {}), storeId: filters.storeId };
     if (filters.status && filters.status !== "ALL") where.status = filters.status;
+    if (dateRange.gte || dateRange.lte) {
+      where.createdAt = {
+        ...(dateRange.gte ? { gte: dateRange.gte } : {}),
+        ...(dateRange.lte ? { lte: dateRange.lte } : {}),
+      };
+    }
+    if (filters.search && filters.search.trim()) {
+      const q = filters.search.trim();
+      where.OR = [
+        { auditNumber: { contains: q } },
+        { warehouse: { name: { contains: q } } },
+        { warehouse: { store: { name: { contains: q } } } },
+      ];
+    }
 
-    const counts = await prisma.stockCount.findMany({
-      where,
-      include: {
-        warehouse: true,
-        items: { include: { product: { include: { unit: true } } } },
-      },
-      orderBy: { createdAt: "desc" },
-      take: 100,
-    });
+    if (actor && !isMultiBranchInventoryActor(actor.role, (actor as any).branchScope)) {
+      const assignedStoreId = actor.storeId ? String(actor.storeId).trim() : "";
+      if (!assignedStoreId) {
+        throw new ForbiddenError(UNASSIGNED_STORE_SETUP_MESSAGE);
+      }
+      where.warehouse = { ...(where.warehouse || {}), storeId: assignedStoreId };
+    }
 
+    const [counts, total] = await Promise.all([
+      prisma.stockCount.findMany({
+        where,
+        include: {
+          warehouse: { include: { store: { select: { id: true, name: true, code: true } } } },
+          items: { include: { product: { include: { unit: true } } } },
+        },
+        orderBy: { createdAt: "desc" },
+        skip,
+        take: limit,
+      }),
+      typeof prisma.stockCount.count === "function"
+        ? prisma.stockCount.count({ where })
+        : Promise.resolve(0),
+    ]);
+
+    const locationMetaByCountId = new Map<string, { locationType: TransferLocationType; storeId?: string | null; storeName?: string | null }>();
+    const countIds = counts.map((c) => c.id);
+    if (countIds.length > 0 && typeof (prisma as any).auditLog?.findMany === "function") {
+      try {
+        const logs = await (prisma as any).auditLog.findMany({
+          where: { entityType: "STOCK_COUNT", entityId: { in: countIds }, action: "STOCK_COUNT_CREATED" },
+          select: { entityId: true, newValues: true },
+        });
+        for (const l of logs || []) {
+          if (!l.entityId || !l.newValues) continue;
+          try {
+            const parsed = JSON.parse(l.newValues);
+            if (parsed?.locationType) {
+              locationMetaByCountId.set(l.entityId, {
+                locationType: String(parsed.locationType).toUpperCase() === "STORE" ? "STORE" : "WAREHOUSE",
+                storeId: parsed.storeId || null,
+                storeName: parsed.storeName || null,
+              });
+            }
+          } catch {
+            // ignore malformed JSON
+          }
+        }
+      } catch {
+        // non-fatal
+      }
+    }
+
+    const totalCount = total || counts.length;
     return {
-      items: counts.map((c) => this.formatStockCount(c)),
+      items: counts.map((c) => this.formatStockCount(c, locationMetaByCountId.get(c.id))),
+      meta: {
+        total: totalCount,
+        page,
+        limit,
+        totalPages: Math.ceil(totalCount / limit),
+        fromDate: dateRange.fromDate || null,
+        toDate: dateRange.toDate || null,
+        timezone: "Asia/Karachi",
+      },
     };
   }
 
   async createStockCount(
     companyId: string,
     input: {
-      warehouseId: string;
+      locationType?: TransferLocationType;
+      warehouseId?: string;
+      storeId?: string;
       countType?: string;
       notes?: string | null;
       linkedTransferId?: string | null;
       items: Array<{ productId: string; physicalQty: number; remarks?: string | null }>;
     },
-    userId?: string
+    userId?: string,
+    actor?: TransferActor
   ) {
     if (!Array.isArray(input.items) || input.items.length === 0) {
       throw new BadRequestError("Select at least one article for the stock count.");
     }
-    const warehouse = await prisma.warehouse.findFirst({ where: { id: input.warehouseId, companyId } });
-    if (!warehouse) throw new NotFoundError("Warehouse not found for your company.");
+
+    const inferredLocationType: TransferLocationType =
+      input.locationType && String(input.locationType).trim().toUpperCase() === "STORE"
+        ? "STORE"
+        : !input.locationType && input.storeId && !input.warehouseId
+          ? "STORE"
+          : "WAREHOUSE";
+
+    const resolvedLocation = await this.resolveTransferLocation(companyId, "source", {
+      locationType: inferredLocationType,
+      warehouseId: input.warehouseId,
+      storeId: input.storeId,
+    });
+    const warehouse = resolvedLocation.warehouse;
+
+    this.assertStockCountLocationAccess(actor, warehouse, "create");
 
     const productIds = input.items.map((i) => i.productId);
     const [products, balances] = await Promise.all([
@@ -2227,17 +2783,46 @@ export class StockLifecycleService {
         items: { create: itemCreates },
       },
       include: {
-        warehouse: true,
+        warehouse: { include: { store: { select: { id: true, name: true, code: true } } } },
         items: { include: { product: { include: { unit: true } } } },
       },
     });
 
-    return this.formatStockCount(created);
+    const locMeta = {
+      locationType: resolvedLocation.locationType,
+      storeId: resolvedLocation.store?.id || null,
+      storeName: resolvedLocation.store?.name || null,
+    };
+
+    if (typeof (prisma as any).auditLog?.create === "function") {
+      await (prisma as any).auditLog
+        .create({
+          data: {
+            userId: userId || null,
+            action: "STOCK_COUNT_CREATED",
+            entityType: "STOCK_COUNT",
+            entityId: created.id,
+            newValues: JSON.stringify({
+              auditNumber: created.auditNumber,
+              warehouseId: warehouse.id,
+              warehouseName: warehouse.name,
+              ...locMeta,
+            }),
+          },
+        })
+        .catch(() => {});
+    }
+
+    return this.formatStockCount(created, locMeta);
   }
 
-  async submitStockCount(companyId: string, countId: string) {
-    const existing = await prisma.stockCount.findFirst({ where: { id: countId, companyId }, include: { warehouse: true } });
+  async submitStockCount(companyId: string, countId: string, actor?: TransferActor) {
+    const existing = await prisma.stockCount.findFirst({
+      where: { id: countId, companyId },
+      include: { warehouse: { include: { store: { select: { id: true, name: true, code: true } } } } },
+    });
     if (!existing) throw new NotFoundError("Stock count not found.");
+    this.assertStockCountLocationAccess(actor, existing.warehouse, "submit");
     if (!["DRAFT", "IN_PROGRESS"].includes(existing.status)) {
       throw new AppError(409, `Cannot submit audit "${existing.auditNumber}" in status "${existing.status}".`);
     }
@@ -2246,23 +2831,24 @@ export class StockLifecycleService {
       where: { id: existing.id },
       data: { status: "SUBMITTED" },
       include: {
-        warehouse: true,
+        warehouse: { include: { store: { select: { id: true, name: true, code: true } } } },
         items: { include: { product: { include: { unit: true } } } },
       },
     });
 
+    const formatted = this.formatStockCount(updated);
     await stockNotificationsService.dispatchPostCommit({
       companyId,
       eventType: "AUDIT_SUBMITTED",
       title: `Stock Audit Submitted: ${updated.auditNumber}`,
-      message: `Physical stock audit ${updated.auditNumber} at ${updated.warehouse.name} has been submitted for approval.`,
+      message: `Physical stock audit ${updated.auditNumber} at ${formatted.locationLabel} has been submitted for approval.`,
       referenceType: "STOCK_COUNT",
       referenceId: updated.id,
       warehouseId: updated.warehouseId,
       actionUrl: "/stock-count",
     });
 
-    return this.formatStockCount(updated);
+    return formatted;
   }
 
   /**
@@ -2270,15 +2856,16 @@ export class StockLifecycleService {
    * - Reconciles concurrent stock movements since baselineAt so live POS sales during counting are NEVER overwritten.
    * - Posts net variance through the existing inventoryService.createAdjustment engine (zero duplicate engine!).
    */
-  async approveStockCount(companyId: string, countId: string, approverId: string) {
+  async approveStockCount(companyId: string, countId: string, approverId: string, actor?: TransferActor) {
     const count = await prisma.stockCount.findFirst({
       where: { id: countId, companyId },
       include: {
-        warehouse: true,
+        warehouse: { include: { store: { select: { id: true, name: true, code: true } } } },
         items: { include: { product: true } },
       },
     });
     if (!count) throw new NotFoundError("Stock count not found.");
+    this.assertStockCountLocationAccess(actor, count.warehouse, "approve");
     if (count.status === "APPROVED" || count.status === "ADJUSTMENT_POSTED" || count.status === "COMPLETED") {
       throw new AppError(409, `Audit "${count.auditNumber}" has already been approved.`);
     }
@@ -2343,28 +2930,33 @@ export class StockLifecycleService {
         linkedAdjustmentId,
       },
       include: {
-        warehouse: true,
+        warehouse: { include: { store: { select: { id: true, name: true, code: true } } } },
         items: { include: { product: { include: { unit: true } } } },
       },
     });
 
+    const formatted = this.formatStockCount(updated);
     await stockNotificationsService.dispatchPostCommit({
       companyId,
       eventType: "AUDIT_APPROVED",
       title: `Stock Audit Approved: ${updated.auditNumber}`,
-      message: `Physical stock audit ${updated.auditNumber} at ${updated.warehouse.name} has been approved${linkedAdjustmentId ? " and inventory adjustment posted" : " (zero variance)"}.`,
+      message: `Physical stock audit ${updated.auditNumber} at ${formatted.locationLabel} has been approved${linkedAdjustmentId ? " and inventory adjustment posted" : " (zero variance)"}.`,
       referenceType: "STOCK_COUNT",
       referenceId: updated.id,
       warehouseId: updated.warehouseId,
       actionUrl: "/stock-count",
     });
 
-    return this.formatStockCount(updated);
+    return formatted;
   }
 
-  async rejectStockCount(companyId: string, countId: string, approverId: string, reason?: string) {
-    const existing = await prisma.stockCount.findFirst({ where: { id: countId, companyId } });
+  async rejectStockCount(companyId: string, countId: string, approverId: string, reason?: string, actor?: TransferActor) {
+    const existing = await prisma.stockCount.findFirst({
+      where: { id: countId, companyId },
+      include: { warehouse: { include: { store: { select: { id: true, name: true, code: true } } } } },
+    });
     if (!existing) throw new NotFoundError("Stock count not found.");
+    this.assertStockCountLocationAccess(actor, existing.warehouse, "reject");
     if (["ADJUSTMENT_POSTED", "COMPLETED"].includes(existing.status)) {
       throw new AppError(409, "Cannot reject an audit whose adjustment has already been posted.");
     }
@@ -2377,19 +2969,41 @@ export class StockLifecycleService {
         notes: reason ? `${existing.notes ? existing.notes + " | " : ""}Rejected: ${reason}` : existing.notes,
       },
       include: {
-        warehouse: true,
+        warehouse: { include: { store: { select: { id: true, name: true, code: true } } } },
         items: { include: { product: { include: { unit: true } } } },
       },
     });
     return this.formatStockCount(updated);
   }
 
-  private formatStockCount(c: any) {
+  private formatStockCount(
+    c: any,
+    locationMeta?: { locationType: TransferLocationType; storeId?: string | null; storeName?: string | null }
+  ) {
+    const wh = c.warehouse || null;
+    const isInternalStoreWh = Boolean(
+      wh?.storeId &&
+        String(wh?.code || "")
+          .trim()
+          .toUpperCase()
+          .startsWith("STR-INV-")
+    );
+    const locationType: TransferLocationType =
+      locationMeta?.locationType || (isInternalStoreWh ? "STORE" : "WAREHOUSE");
+    const storeId = locationMeta?.storeId || wh?.store?.id || wh?.storeId || null;
+    const storeName = locationMeta?.storeName || wh?.store?.name || null;
+    const display = formatLocationDisplay(locationType, wh?.name || "", storeName);
+
     return {
       id: c.id,
       auditNumber: c.auditNumber,
       warehouseId: c.warehouseId,
-      warehouseName: c.warehouse?.name || "",
+      warehouseName: wh?.name || "",
+      storeId,
+      storeName,
+      locationType,
+      locationName: display.name,
+      locationLabel: display.label,
       countType: c.countType,
       status: c.status,
       linkedTransferId: c.linkedTransferId,
@@ -2693,29 +3307,62 @@ export class StockLifecycleService {
   }
 
   /**
-   * 8. Enhanced Stock Movement History (reuses existing StockMovement table)
+   * 8. Enhanced Stock Movement History (reuses existing StockMovement table, read-only auditable ledger)
    */
   async getEnhancedMovements(
     companyId: string,
     options: {
       productId?: string;
       warehouseId?: string;
+      storeId?: string;
       type?: string;
+      stockBucket?: string;
       search?: string;
       startDate?: string;
       endDate?: string;
       page?: number;
       limit?: number;
-    }
+      exportAll?: boolean;
+    },
+    actor?: TransferActor
   ) {
-    const page = Math.max(1, options.page || 1);
-    const limit = Math.min(200, Math.max(1, options.limit || 25));
+    const isExportAll = Boolean(options.exportAll);
+    const page = isExportAll ? 1 : Math.max(1, options.page || 1);
+    const limit = isExportAll ? 5000 : Math.min(200, Math.max(1, options.limit || 25));
     const skip = (page - 1) * limit;
 
     const where: any = { product: { companyId } };
     if (options.productId) where.productId = options.productId;
     if (options.warehouseId) where.warehouseId = options.warehouseId;
+    if (options.storeId) {
+      where.warehouse = { ...(where.warehouse || {}), storeId: options.storeId };
+    }
     if (options.type && options.type !== "ALL") where.type = options.type;
+    if (options.stockBucket && options.stockBucket !== "ALL") {
+      where.stockBucket = options.stockBucket;
+    }
+
+    // Enforce backend role & branch scope
+    if (actor && !isMultiBranchInventoryActor(actor.role, (actor as any).branchScope)) {
+      const assignedStoreId = actor.storeId ? String(actor.storeId).trim() : "";
+      if (!assignedStoreId) {
+        throw new ForbiddenError(UNASSIGNED_STORE_SETUP_MESSAGE);
+      }
+      if (options.storeId && options.storeId !== assignedStoreId) {
+        throw new ForbiddenError("You are not authorized to view stock movements for another branch.");
+      }
+      if (options.warehouseId) {
+        const reqWh = await prisma.warehouse.findFirst({
+          where: { id: options.warehouseId, companyId },
+          select: { id: true, storeId: true },
+        });
+        if (reqWh && reqWh.storeId !== assignedStoreId) {
+          throw new ForbiddenError("You are not authorized to view stock movements for another location.");
+        }
+      }
+      where.warehouse = { ...(where.warehouse || {}), storeId: assignedStoreId };
+    }
+
     if (options.startDate || options.endDate) {
       where.createdAt = {};
       if (options.startDate) where.createdAt.gte = new Date(options.startDate);
@@ -2730,23 +3377,57 @@ export class StockLifecycleService {
       where.OR = [
         { notes: { contains: q } },
         { referenceId: { contains: q } },
-        { product: { OR: [{ name: { contains: q } }, { articleCode: { contains: q } }, { sku: { contains: q } }] } },
+        {
+          product: {
+            OR: [
+              { name: { contains: q } },
+              { articleCode: { contains: q } },
+              { sku: { contains: q } },
+              { barcode: { contains: q } },
+            ],
+          },
+        },
       ];
     }
 
-    const [movements, total] = await Promise.all([
+    const [movements, total, allFilteredForSummary] = await Promise.all([
       prisma.stockMovement.findMany({
         where,
         skip,
         take: limit,
         include: {
           product: { include: { unit: true, category: true, brand: true } },
-          warehouse: true,
+          warehouse: { include: { store: { select: { id: true, name: true, code: true } } } },
         },
         orderBy: { createdAt: "desc" },
       }),
       prisma.stockMovement.count({ where }),
+      prisma.stockMovement.findMany({
+        where,
+        select: {
+          type: true,
+          quantity: true,
+          product: { select: { unit: { select: { shortName: true } } } },
+        },
+      }),
     ]);
+
+    // Calculate accurate summaries across the ENTIRE filtered dataset, grouped by product unit
+    const unitMap = new Map<string, { unitName: string; totalIn: number; totalOut: number; netMovement: number }>();
+    let hasInternalTransfers = false;
+    for (const row of allFilteredForSummary) {
+      const uName = row.product?.unit?.shortName || "Pcs";
+      const q = Number(row.quantity || 0);
+      const tUpper = String(row.type || "").toUpperCase();
+      if (tUpper.startsWith("TRANSFER_")) {
+        hasInternalTransfers = true;
+      }
+      const acc = unitMap.get(uName) || { unitName: uName, totalIn: 0, totalOut: 0, netMovement: 0 };
+      if (q > 0) acc.totalIn = roundQty(acc.totalIn + q);
+      else if (q < 0) acc.totalOut = roundQty(acc.totalOut + Math.abs(q));
+      acc.netMovement = roundQty(acc.totalIn - acc.totalOut);
+      unitMap.set(uName, acc);
+    }
 
     const performerIds = Array.from(
       new Set(movements.map((m) => m.performedById).filter(Boolean) as string[])
@@ -2763,17 +3444,35 @@ export class StockLifecycleService {
     return {
       items: movements.map((m) => {
         const qty = Number(m.quantity || 0);
+        const wh: any = m.warehouse || null;
+        const isInternalStoreWh = Boolean(
+          wh?.storeId &&
+            String(wh?.code || "")
+              .trim()
+              .toUpperCase()
+              .startsWith("STR-INV-")
+        );
+        const locationType: TransferLocationType = isInternalStoreWh ? "STORE" : "WAREHOUSE";
+        const storeName = wh?.store?.name || null;
+        const display = formatLocationDisplay(locationType, wh?.name || "", storeName);
+
         return {
           id: m.id,
           productId: m.productId,
           articleCode: m.product?.articleCode || null,
           productName: m.product?.name || "",
           productSku: m.product?.sku || "",
+          productBarcode: (m.product as any)?.barcode || null,
           unitName: m.product?.unit?.shortName || "Pcs",
           categoryName: m.product?.category?.name || "",
           brandName: m.product?.brand?.name || "",
           warehouseId: m.warehouseId,
-          warehouseName: m.warehouse?.name || "",
+          warehouseName: wh?.name || "",
+          storeId: wh?.storeId || null,
+          storeName,
+          locationType,
+          locationName: display.name,
+          locationLabel: display.label,
           type: m.type,
           quantity: qty,
           stockIn: qty > 0 ? qty : 0,
@@ -2783,12 +3482,17 @@ export class StockLifecycleService {
           stockBucket: m.stockBucket || "SELLABLE",
           referenceType: m.referenceType || "",
           referenceId: m.referenceId || "",
-          performedBy: m.performedById ? performerMap.get(m.performedById) || "Staff" : "System",
+          performedBy: m.performedById ? performerMap.get(m.performedById) || null : null,
           notes: m.notes || "",
           createdAt: m.createdAt.toISOString(),
         };
       }),
-      meta: { total, page, limit, totalPages: Math.ceil(total / limit) },
+      summary: {
+        totalMovements: total,
+        byUnit: Array.from(unitMap.values()),
+        hasInternalTransfers,
+      },
+      meta: { total, page, limit, totalPages: Math.max(1, Math.ceil(total / limit)) },
     };
   }
 

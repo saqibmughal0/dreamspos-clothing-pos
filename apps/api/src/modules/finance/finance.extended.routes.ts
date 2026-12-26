@@ -2,6 +2,8 @@ import { Router, Request, Response, NextFunction } from "express";
 import { prisma } from "@dreamspos/database";
 import { requireRoles } from "../../middleware/auth";
 import { UserRole } from "@dreamspos/shared";
+import { parseKarachiDateRange } from "./finance.service";
+import { isCentralAccountantUser } from "../../utils/branchScope";
 
 export const financeExtendedRouter = Router();
 const financeRoles = [
@@ -504,16 +506,174 @@ financeExtendedRouter.get("/cash-flow", requireRoles(financeRoles), async (req: 
 financeExtendedRouter.get("/account-statement", requireRoles(financeRoles), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const companyId = req.user!.companyId;
-    const [sales, expenses, transfers] = await Promise.all([
-      prisma.sale.findMany({ where: { companyId }, take: 20, orderBy: { createdAt: "desc" } }),
-      prisma.expense.findMany({ where: { companyId }, take: 20, orderBy: { date: "desc" }, include: { category: true } }),
-      prisma.moneyTransfer.findMany({ where: { companyId }, take: 20, orderBy: { date: "desc" } })
+    const role = req.user!.role;
+    const userStoreId = req.user!.storeId || null;
+    const branchScope = req.user!.branchScope || null;
+    const isMultiBranch =
+      role === UserRole.SUPER_ADMIN ||
+      role === UserRole.ADMIN ||
+      isCentralAccountantUser(role, branchScope);
+
+    const fromDateRaw = (req.query.fromDate || req.query.startDate) as string | undefined;
+    const toDateRaw = (req.query.toDate || req.query.endDate) as string | undefined;
+    const searchRaw = String(req.query.search || "").trim().toLowerCase();
+    const categoryRaw = String(req.query.category || "").trim();
+    const paymentStatusRaw = String(req.query.paymentStatus || "").trim().toUpperCase();
+    const typeRaw = String(req.query.type || req.query.transactionType || "").trim().toUpperCase();
+
+    const dateRange = parseKarachiDateRange(fromDateRaw, toDateRaw);
+    const hasDateFilter = Boolean(dateRange.gte || dateRange.lte);
+    const dateBound = hasDateFilter
+      ? {
+          ...(dateRange.gte ? { gte: dateRange.gte } : {}),
+          ...(dateRange.lte ? { lte: dateRange.lte } : {}),
+        }
+      : undefined;
+
+    const saleWhere: any = {
+      companyId,
+      status: "COMPLETED",
+      ...(dateBound ? { createdAt: dateBound } : {}),
+      ...(!isMultiBranch && userStoreId ? { storeId: userStoreId } : {}),
+    };
+    const expenseWhere: any = {
+      companyId,
+      status: { not: "CANCELLED" },
+      ...(dateBound ? { date: dateBound } : {}),
+      ...(!isMultiBranch && userStoreId ? { storeId: userStoreId } : {}),
+    };
+    const transferWhere: any = {
+      companyId,
+      ...(dateBound ? { date: dateBound } : {}),
+    };
+
+    const [sales, expenses, transfers, expenseCategories, incomeCategories] = await Promise.all([
+      prisma.sale.findMany({ where: saleWhere, orderBy: { createdAt: "desc" } }),
+      prisma.expense.findMany({ where: expenseWhere, orderBy: { date: "desc" }, include: { category: true } }),
+      isMultiBranch
+        ? prisma.moneyTransfer.findMany({ where: transferWhere, orderBy: { date: "desc" } })
+        : Promise.resolve([]),
+      prisma.expenseCategory.findMany({
+        where: { companyId },
+        select: { id: true, name: true },
+        orderBy: { name: "asc" },
+      }),
+      prisma.incomeCategory?.findMany
+        ? prisma.incomeCategory.findMany({
+            where: { companyId },
+            select: { id: true, name: true },
+            orderBy: { name: "asc" },
+          }).catch(() => [])
+        : Promise.resolve([]),
     ]);
-    const items = [
-      ...sales.map(s => ({ id: `s-${s.id}`, reference: s.invoiceNumber, date: s.createdAt.toISOString(), category: "Sales", description: `Invoice ${s.invoiceNumber}`, amount: Number(s.totalAmount), type: "CREDIT" })),
-      ...expenses.map(e => ({ id: `e-${e.id}`, reference: e.expenseNumber, date: e.date.toISOString(), category: e.category?.name || "Expense", description: e.notes || "Expense", amount: Number(e.amount), type: "DEBIT" })),
-      ...transfers.map(t => ({ id: `t-${t.id}`, reference: t.referenceNumber, date: t.date.toISOString(), category: "Transfer", description: t.notes || "Account Transfer", amount: Number(t.amount), type: "TRANSFER" }))
+
+    const deriveSalePaymentStatus = (s: any): "PAID" | "PARTIAL" | "UNPAID" => {
+      const raw = String(s.paymentStatus || "").trim().toUpperCase();
+      if (raw === "PAID" || raw === "PARTIAL" || raw === "UNPAID") return raw;
+      const due = Number(s.dueAmount || 0);
+      const paid = Number(s.paidAmount || 0);
+      if (due <= 0) return "PAID";
+      if (paid > 0) return "PARTIAL";
+      return "UNPAID";
+    };
+
+    const deriveExpensePaymentStatus = (e: any): "PAID" | "UNPAID" => {
+      return String(e.paymentMethod || "").trim().toUpperCase() === "UNPAID" ? "UNPAID" : "PAID";
+    };
+
+    const allItems = [
+      ...sales.map(s => ({
+        id: `s-${s.id}`,
+        reference: s.invoiceNumber,
+        date: s.createdAt.toISOString(),
+        category: "Sales",
+        description: `Invoice ${s.invoiceNumber}`,
+        amount: Number(s.totalAmount),
+        type: "CREDIT",
+        paymentStatus: deriveSalePaymentStatus(s),
+      })),
+      ...expenses.map(e => ({
+        id: `e-${e.id}`,
+        reference: e.expenseNumber,
+        date: e.date.toISOString(),
+        category: e.category?.name || "Expense",
+        description: e.notes || "Expense",
+        amount: Number(e.amount) + Number(e.taxAmount || 0),
+        type: "DEBIT",
+        paymentStatus: deriveExpensePaymentStatus(e),
+      })),
+      ...transfers.map(t => ({
+        id: `t-${t.id}`,
+        reference: t.referenceNumber,
+        date: t.date.toISOString(),
+        category: "Transfer",
+        description: t.notes || "Account Transfer",
+        amount: Number(t.amount),
+        type: "TRANSFER",
+        paymentStatus: "NOT_APPLICABLE",
+      })),
     ].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-    res.json({ success: true, data: { items } });
+
+    // Build dynamic category options grouped by transaction source (preserving historical categories)
+    const expCatNames = Array.from(
+      new Set([
+        ...expenseCategories.map(c => c.name),
+        ...expenses.map(e => e.category?.name).filter((n): n is string => Boolean(n)),
+      ])
+    ).sort((a, b) => a.localeCompare(b));
+    const incCatNames = Array.from(new Set(incomeCategories.map((c: any) => c.name))).sort((a, b) =>
+      a.localeCompare(b)
+    );
+    const transactionCategories = ["Sales", ...(isMultiBranch ? ["Transfer"] : [])];
+
+    let items = allItems;
+    if (categoryRaw && categoryRaw.toUpperCase() !== "ALL") {
+      const catLower = categoryRaw.toLowerCase();
+      items = items.filter(i => i.category.toLowerCase() === catLower);
+    }
+    if (paymentStatusRaw && paymentStatusRaw !== "ALL") {
+      items = items.filter(i => i.paymentStatus === paymentStatusRaw);
+    }
+    if (typeRaw && typeRaw !== "ALL") {
+      items = items.filter(i => i.type === typeRaw);
+    }
+    if (searchRaw) {
+      items = items.filter(
+        i =>
+          i.reference.toLowerCase().includes(searchRaw) ||
+          i.category.toLowerCase().includes(searchRaw) ||
+          i.description.toLowerCase().includes(searchRaw)
+      );
+    }
+
+    const totalCredits = items.filter(i => i.type === "CREDIT").reduce((sum, i) => sum + i.amount, 0);
+    const totalDebits = items.filter(i => i.type === "DEBIT").reduce((sum, i) => sum + i.amount, 0);
+    const totalTransfers = items.filter(i => i.type === "TRANSFER").reduce((sum, i) => sum + i.amount, 0);
+
+    res.json({
+      success: true,
+      data: {
+        items,
+        filterOptions: {
+          categories: {
+            transactions: transactionCategories,
+            expenseCategories: expCatNames,
+            incomeCategories: incCatNames,
+          },
+        },
+        meta: {
+          total: items.length,
+          fromDate: dateRange.fromDate || null,
+          toDate: dateRange.toDate || null,
+          timezone: "Asia/Karachi",
+        },
+        summary: {
+          totalCredits,
+          totalDebits,
+          totalTransfers,
+          netAmount: totalCredits - totalDebits,
+        },
+      },
+    });
   } catch (err) { next(err); }
 });

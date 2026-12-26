@@ -1,6 +1,7 @@
 import { prisma } from "@dreamspos/database";
 import { StockAdjustmentCreateInput, StockTransferCreateInput } from "@dreamspos/shared";
 import { AppError, BadRequestError, ForbiddenError, NotFoundError } from "../../utils/errors";
+import { parseKarachiDateRange } from "../finance/finance.service";
 import {
   deductAvailableSellableStockTx,
   isMultiBranchInventoryActor,
@@ -1007,15 +1008,21 @@ export class InventoryService {
       fromStoreId?: string;
       toStoreId?: string;
       search?: string;
+      fromDate?: string;
+      toDate?: string;
+      sortBy?: string;
+      exportAll?: boolean;
       page?: number;
       limit?: number;
     },
     actor?: { id?: string; role?: string; storeId?: string | null; branchScope?: string | null }
   ) {
-    const page = Math.max(1, options.page || 1);
-    const limit = Math.min(200, Math.max(1, options.limit || 50));
+    const page = options.exportAll ? 1 : Math.max(1, options.page || 1);
+    const maxLimit = options.exportAll ? 5000 : 500;
+    const limit = Math.min(maxLimit, Math.max(1, options.exportAll ? 5000 : options.limit || 50));
     const skip = (page - 1) * limit;
 
+    const dateRange = parseKarachiDateRange(options.fromDate, options.toDate);
     const where: any = { companyId };
     const andClauses: any[] = [];
 
@@ -1023,6 +1030,24 @@ export class InventoryService {
     if (options.toWarehouseId) where.toWarehouseId = options.toWarehouseId;
     if (options.fromStoreId) andClauses.push({ fromWarehouse: { storeId: options.fromStoreId } });
     if (options.toStoreId) andClauses.push({ toWarehouse: { storeId: options.toStoreId } });
+
+    // Filter by effective transfer timestamp displayed in Date & Time column (Asia/Karachi):
+    // - DRAFT uses createdAt
+    // - Non-DRAFT with dispatchedAt uses dispatchedAt
+    // - Non-DRAFT without dispatchedAt falls back to createdAt
+    if (dateRange.gte || dateRange.lte) {
+      const dateBound = {
+        ...(dateRange.gte ? { gte: dateRange.gte } : {}),
+        ...(dateRange.lte ? { lte: dateRange.lte } : {}),
+      };
+      andClauses.push({
+        OR: [
+          { status: "DRAFT", createdAt: dateBound },
+          { status: { not: "DRAFT" }, dispatchedAt: dateBound },
+          { status: { not: "DRAFT" }, dispatchedAt: null, createdAt: dateBound },
+        ],
+      });
+    }
 
     if (actor && !isMultiBranchInventoryActor(actor.role, actor.branchScope)) {
       const assignedStoreId = actor.storeId ? String(actor.storeId).trim() : "";
@@ -1056,6 +1081,8 @@ export class InventoryService {
       where.AND = andClauses;
     }
 
+    const sortDir = String(options.sortBy || "").toUpperCase() === "OLDEST" ? "asc" : "desc";
+
     const [transfers, total] = await Promise.all([
       prisma.stockTransfer.findMany({
         where,
@@ -1068,12 +1095,13 @@ export class InventoryService {
             include: { product: true, variant: true }
           }
         },
-        orderBy: { createdAt: "desc" }
+        orderBy: { createdAt: sortDir }
       }),
       prisma.stockTransfer.count({ where })
     ]);
 
     const creatorMap = new Map<string, { id: string; name: string; avatar: string | null }>();
+    const updatedAtMap = new Map<string, string>();
     const locationMetaMap = new Map<
       string,
       {
@@ -1106,7 +1134,10 @@ export class InventoryService {
               avatar: log.user.avatar || null
             });
           }
-          if (log.entityId && !locationMetaMap.has(log.entityId) && log.newValues) {
+          if (log.entityId && log.action === "STOCK_TRANSFER_DRAFT_UPDATED") {
+            updatedAtMap.set(log.entityId, log.createdAt ? new Date(log.createdAt).toISOString() : new Date().toISOString());
+          }
+          if (log.entityId && log.newValues) {
             try {
               const parsed = JSON.parse(log.newValues);
               if (parsed && (parsed.fromLocationType || parsed.toLocationType)) {
@@ -1179,6 +1210,7 @@ export class InventoryService {
           itemCount: t.items.length,
           totalQuantity: t.items.reduce((sum, i) => sum + Number(i.quantity), 0),
           notes: t.notes,
+          updatedAt: updatedAtMap.get(t.id) || null,
           createdBy: creatorMap.get(t.id) || null,
           items: t.items.map(i => ({
             id: i.id,

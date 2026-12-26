@@ -10,6 +10,7 @@ import { ClothingExchangeModal } from '../../core/modals/pos-modal/ClothingExcha
 import { usePosStore } from '../../core/posStore';
 import { apiClient } from '../../core/apiClient';
 import { formatPakistanTime12h } from '../../core/utils/pakistanClock';
+import { getEffectiveRole } from '../../core/utils/rbac';
 
 const PosHeader = () => {
     const navigate = useNavigate();
@@ -313,18 +314,20 @@ const PosHeader = () => {
                         </Link>
                         </Tooltip>
                     </li>
-                    <li
-                        className="nav-item nav-item-box"
-                        data-bs-toggle="tooltip"
-                        data-bs-placement="top"
-                        data-bs-title="Today’s Profit"
-                    >
-                    <Tooltip title='Today’s Profit' placement='right'>
-                        <Link to="#" data-bs-toggle="modal" data-bs-target="#today-profit">
-                            <i className="ti ti-chart-infographic" />
-                        </Link>
-                        </Tooltip>
-                    </li>
+                    {getEffectiveRole(currentUser) !== "CASHIER" && (
+                        <li
+                            className="nav-item nav-item-box"
+                            data-bs-toggle="tooltip"
+                            data-bs-placement="top"
+                            data-bs-title="Today’s Profit"
+                        >
+                        <Tooltip title='Today’s Profit' placement='right'>
+                            <Link to="#" data-bs-toggle="modal" data-bs-target="#today-profit">
+                                <i className="ti ti-chart-infographic" />
+                            </Link>
+                            </Tooltip>
+                        </li>
+                    )}
                     <li
                         className="nav-item nav-item-box"
                         data-bs-toggle="tooltip"

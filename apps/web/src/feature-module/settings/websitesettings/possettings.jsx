@@ -29,6 +29,24 @@ const PosSettings = () => {
     const [error, setError] = useState('');
     const [success, setSuccess] = useState('');
 
+    // Customer-Based Pricing & Discount Control state (OFF by default, Super Admin controlled)
+    const [customerPricingEnabled, setCustomerPricingEnabled] = useState(false);
+    const [pricingReadiness, setPricingReadiness] = useState(null);
+    const [checkingReadiness, setCheckingReadiness] = useState(false);
+    const [togglingPricing, setTogglingPricing] = useState(false);
+    const [pricingError, setPricingError] = useState('');
+    const [pricingSuccess, setPricingSuccess] = useState('');
+
+    const isSuperAdmin = (() => {
+        try {
+            const raw = localStorage.getItem('user');
+            const parsed = raw ? JSON.parse(raw) : null;
+            return String(parsed?.role || '').toUpperCase() === 'SUPER_ADMIN';
+        } catch {
+            return false;
+        }
+    })();
+
     // Cash Registers Management state (Settings -> App Settings -> POS Settings -> Cash Registers)
     const [registers, setRegisters] = useState([]);
     const [stores, setStores] = useState([]);
@@ -87,6 +105,7 @@ const PosSettings = () => {
             setReceipt(loadedReceipt);
             setPolicies(loadedPolicies);
             setSavedState({ receipt: loadedReceipt, policies: loadedPolicies });
+            setCustomerPricingEnabled(Boolean(s.customerPricing?.enabled));
         } catch (err) {
             setError(extractApiError(err, 'Failed to load POS and receipt settings.'));
         } finally {
@@ -239,6 +258,51 @@ const PosSettings = () => {
             setError(extractApiError(err, 'Failed to save POS and receipt settings.'));
         } finally {
             setSaving(false);
+        }
+    };
+
+    const handleCheckPricingReadiness = async () => {
+        setCheckingReadiness(true);
+        setPricingError('');
+        try {
+            const res = await apiClient.get('/settings/customer-pricing/readiness');
+            if (res.data?.success && res.data.data) {
+                setPricingReadiness(res.data.data);
+                setCustomerPricingEnabled(Boolean(res.data.data.enabled));
+            }
+        } catch (err) {
+            setPricingError(extractApiError(err, 'Failed to check Customer-Based Pricing readiness.'));
+        } finally {
+            setCheckingReadiness(false);
+        }
+    };
+
+    const handleToggleCustomerPricing = async (nextEnabled) => {
+        setTogglingPricing(true);
+        setPricingError('');
+        setPricingSuccess('');
+        try {
+            const res = await apiClient.put('/settings', {
+                customerPricing: { enabled: nextEnabled },
+            });
+            const updatedEnabled = Boolean(res.data?.data?.customerPricing?.enabled);
+            setCustomerPricingEnabled(updatedEnabled);
+            setPricingSuccess(
+                updatedEnabled
+                    ? 'Customer-Based Pricing & Discount Control is now ACTIVE.'
+                    : 'Customer-Based Pricing & Discount Control has been deactivated. Existing POS pricing behavior is restored.'
+            );
+            await handleCheckPricingReadiness();
+        } catch (err) {
+            const readinessData = err?.response?.data?.readiness;
+            if (readinessData) {
+                setPricingReadiness({ enabled: customerPricingEnabled, ...readinessData });
+            }
+            setPricingError(
+                extractApiError(err, 'Unable to update Customer-Based Pricing setting.')
+            );
+        } finally {
+            setTogglingPricing(false);
         }
     };
 
@@ -460,6 +524,128 @@ const PosSettings = () => {
                                                 </div>
                                             </form>
                                         )}
+
+                                        {/* Customer-Based Pricing & Discount Control Section */}
+                                        <div className="mt-4 pt-4 border-top" id="customer-pricing-settings-section">
+                                            <div className="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-3">
+                                                <div>
+                                                    <h5 className="fs-16 fw-bold mb-1 d-flex align-items-center gap-2">
+                                                        <i className="ti ti-tags text-primary" />
+                                                        Customer-Based Pricing &amp; Discount Control
+                                                        <span
+                                                            className={`badge ${customerPricingEnabled ? 'bg-success' : 'bg-secondary'} fs-11`}
+                                                        >
+                                                            {customerPricingEnabled ? 'ACTIVE (ON)' : 'OFF (Default)'}
+                                                        </span>
+                                                    </h5>
+                                                    <p className="text-muted fs-13 mb-0">
+                                                        Enforces tiered customer pricing (Super Wholesale, Wholesale, Retail / Walk-in) and category-specific discount floors across POS, Sales, Orders, and Quotations.
+                                                    </p>
+                                                </div>
+                                                <div className="d-flex align-items-center gap-2">
+                                                    <button
+                                                        type="button"
+                                                        className="btn btn-outline-primary btn-sm"
+                                                        disabled={checkingReadiness}
+                                                        onClick={handleCheckPricingReadiness}
+                                                    >
+                                                        <i className="ti ti-checklist me-1" />
+                                                        {checkingReadiness ? 'Checking...' : 'Check Readiness'}
+                                                    </button>
+                                                    {isSuperAdmin && (
+                                                        <button
+                                                            type="button"
+                                                            className={`btn btn-sm ${customerPricingEnabled ? 'btn-outline-danger' : 'btn-success'}`}
+                                                            disabled={togglingPricing}
+                                                            onClick={() => handleToggleCustomerPricing(!customerPricingEnabled)}
+                                                        >
+                                                            {togglingPricing
+                                                                ? 'Updating...'
+                                                                : customerPricingEnabled
+                                                                    ? 'Deactivate Feature'
+                                                                    : 'Activate Feature'}
+                                                        </button>
+                                                    )}
+                                                </div>
+                                            </div>
+
+                                            {!isSuperAdmin && (
+                                                <div className="alert alert-info py-2 fs-12 mb-3">
+                                                    Only a Super Admin can activate or deactivate Customer-Based Pricing &amp; Discount Control.
+                                                </div>
+                                            )}
+
+                                            {pricingError && (
+                                                <div className="alert alert-danger py-2 fs-13 mb-3">
+                                                    <i className="ti ti-alert-circle me-1" />
+                                                    {pricingError}
+                                                </div>
+                                            )}
+                                            {pricingSuccess && (
+                                                <div className="alert alert-success py-2 fs-13 mb-3">
+                                                    <i className="ti ti-circle-check me-1" />
+                                                    {pricingSuccess}
+                                                </div>
+                                            )}
+
+                                            {pricingReadiness && (
+                                                <div className={`border rounded p-3 mb-3 ${pricingReadiness.ready ? 'border-success bg-light' : 'border-warning bg-light'}`}>
+                                                    <div className="d-flex flex-wrap gap-3 fs-13 mb-2">
+                                                        <span>
+                                                            <strong>Status:</strong>{' '}
+                                                            {pricingReadiness.ready ? (
+                                                                <span className="text-success fw-semibold">Ready for Activation</span>
+                                                            ) : (
+                                                                <span className="text-danger fw-semibold">Action Required Before Activation</span>
+                                                            )}
+                                                        </span>
+                                                        <span><strong>Active Products:</strong> {pricingReadiness.totalActiveProducts}</span>
+                                                        <span>
+                                                            <strong>Missing/Invalid Tiers:</strong>{' '}
+                                                            <span className={pricingReadiness.invalidProductCount > 0 ? 'text-danger fw-bold' : 'text-success fw-bold'}>
+                                                                {pricingReadiness.invalidProductCount}
+                                                            </span>
+                                                        </span>
+                                                        <span>
+                                                            <strong>Customer Discount Conflicts:</strong>{' '}
+                                                            <span className={pricingReadiness.discountConflictCount > 0 ? 'text-warning fw-bold' : 'text-success fw-bold'}>
+                                                                {pricingReadiness.discountConflictCount}
+                                                            </span>
+                                                        </span>
+                                                    </div>
+
+                                                    {pricingReadiness.invalidProducts?.length > 0 && (
+                                                        <div className="mt-2">
+                                                            <div className="fw-semibold fs-12 text-danger mb-1">
+                                                                Products requiring pricing tier configuration (first {Math.min(10, pricingReadiness.invalidProducts.length)} of {pricingReadiness.invalidProductCount}):
+                                                            </div>
+                                                            <ul className="mb-0 ps-3 fs-12 text-muted">
+                                                                {pricingReadiness.invalidProducts.slice(0, 10).map((p) => (
+                                                                    <li key={p.id}>
+                                                                        <strong>{p.name}</strong> ({p.sku}): {p.reason}
+                                                                    </li>
+                                                                ))}
+                                                            </ul>
+                                                        </div>
+                                                    )}
+
+                                                    {pricingReadiness.discountConflicts?.length > 0 && (
+                                                        <div className="mt-2">
+                                                            <div className="fw-semibold fs-12 text-warning mb-1">
+                                                                Customers with automatic discounts exceeding tier margins:
+                                                            </div>
+                                                            <ul className="mb-0 ps-3 fs-12 text-muted">
+                                                                {pricingReadiness.discountConflicts.slice(0, 10).map((c) => (
+                                                                    <li key={c.customerId}>
+                                                                        <strong>{c.customerName}</strong>: {c.reason}
+                                                                    </li>
+                                                                ))}
+                                                            </ul>
+                                                        </div>
+                                                    )}
+                                                </div>
+                                            )}
+                                        </div>
 
                                         {/* Cash Registers Management Section */}
                                         <div className="mt-4 pt-4 border-top">

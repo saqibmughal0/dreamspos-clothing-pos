@@ -28,37 +28,67 @@ function formatQty(val) {
   return num.toLocaleString("en-US");
 }
 
+function round2(val) {
+  return Math.round((Number(val) + Number.EPSILON) * 100) / 100;
+}
+
 function formatPkrAmount(val) {
   if (val === undefined || val === null || val === "") return "—";
   const num = Number(val);
   if (!Number.isFinite(num)) return "—";
-  return num.toLocaleString("en-US", { maximumFractionDigits: 2 });
+  const rounded = round2(num);
+  return rounded.toLocaleString("en-US", {
+    minimumFractionDigits: Number.isInteger(rounded) ? 0 : 2,
+    maximumFractionDigits: 2,
+  });
 }
 
-function resolveTransferItemPrice(item, productPriceMap) {
+/**
+ * Resolves the original unit rate recorded on the transfer item.
+ * Never falls back to the current product selling price when reprinting historical transfers.
+ */
+export function resolveTransferItemRate(item) {
   if (item?.unitPrice !== undefined && item?.unitPrice !== null && item?.unitPrice !== "") {
     const snap = Number(item.unitPrice);
-    if (Number.isFinite(snap)) {
-      return { price: snap, isFallback: false };
+    if (Number.isFinite(snap) && snap >= 0) {
+      return round2(snap);
     }
   }
-  if (
-    item?.currentSellingPrice !== undefined &&
-    item?.currentSellingPrice !== null &&
-    item?.currentSellingPrice !== ""
-  ) {
-    const current = Number(item.currentSellingPrice);
-    if (Number.isFinite(current)) {
-      return { price: current, isFallback: true };
-    }
-  }
-  if (item?.productId && productPriceMap && productPriceMap.has(item.productId)) {
-    const fromCatalog = productPriceMap.get(item.productId);
-    if (Number.isFinite(fromCatalog)) {
-      return { price: fromCatalog, isFallback: true };
-    }
-  }
-  return { price: null, isFallback: false };
+  return null;
+}
+
+export function calculateTransferSlipTotals(items, shippingChargeRaw) {
+  const safeItems = Array.isArray(items) ? items : [];
+  const parsedShipping = Number(shippingChargeRaw || 0);
+  const shippingCharge = Number.isFinite(parsedShipping) && parsedShipping >= 0 ? round2(parsedShipping) : 0;
+
+  const rows = safeItems.map((item) => {
+    const qty = Number(item?.quantity || 0);
+    const validQty = Number.isFinite(qty) ? qty : 0;
+    const rate = resolveTransferItemRate(item);
+    const amount = rate !== null ? round2(validQty * rate) : null;
+    return { item, qty: validQty, rate, amount };
+  });
+
+  const hasMissingRate = rows.some((r) => r.rate === null);
+  const totalQuantity = rows.reduce((sum, r) => sum + r.qty, 0);
+  const totalAmount =
+    rows.length === 0
+      ? 0
+      : hasMissingRate
+        ? null
+        : round2(rows.reduce((sum, r) => sum + r.amount, 0));
+  const grandTotal = totalAmount !== null ? round2(totalAmount + shippingCharge) : null;
+
+  return {
+    rows,
+    hasMissingRate,
+    totalProducts: rows.length,
+    totalQuantity,
+    totalAmount,
+    shippingCharge,
+    grandTotal,
+  };
 }
 
 function resolveTransferDateTimeText(transfer) {
@@ -81,20 +111,8 @@ function resolveTransferDateTimeText(transfer) {
  * Read-only A4 Portrait Printable Stock Transfer Slip Modal.
  * Reuses existing Stock Transfer record details without mutating stock or transfer status.
  */
-const StockTransferSlipModal = ({ transfer, products, businessSettings, onClose }) => {
+const StockTransferSlipModal = ({ transfer, businessSettings, onClose }) => {
   if (!transfer) return null;
-
-  const productPriceMap = new Map();
-  if (Array.isArray(products)) {
-    for (const p of products) {
-      if (p?.id && p.sellingPrice !== undefined && p.sellingPrice !== null && p.sellingPrice !== "") {
-        const sp = Number(p.sellingPrice);
-        if (Number.isFinite(sp)) {
-          productPriceMap.set(p.id, sp);
-        }
-      }
-    }
-  }
 
   const branding = resolveReceiptBranding(businessSettings);
   const companyHeading =
@@ -114,22 +132,22 @@ const StockTransferSlipModal = ({ transfer, products, businessSettings, onClose 
     stripLocationTypeSuffix(transfer.toLocationLabel || transfer.toWarehouse) || "—";
 
   const items = Array.isArray(transfer.items) ? transfer.items : [];
-  const resolvedItems = items.map((item) => ({
-    item,
-    priceInfo: resolveTransferItemPrice(item, productPriceMap),
-  }));
-  const hasFallbackPrice = resolvedItems.some((entry) => entry.priceInfo.isFallback);
-  const totalProducts = items.length > 0 ? items.length : Number(transfer.noOfProducts || 0);
-  const totalQuantity =
-    items.length > 0
-      ? items.reduce((sum, item) => sum + Number(item.quantity || 0), 0)
-      : Number(transfer.totalQuantity || 0);
+  const {
+    rows: resolvedItems,
+    hasMissingRate,
+    totalProducts: calculatedProducts,
+    totalQuantity: calculatedQuantity,
+    totalAmount,
+    shippingCharge,
+    grandTotal,
+  } = calculateTransferSlipTotals(items, transfer.shippingCharge);
+  const totalProducts = items.length > 0 ? calculatedProducts : Number(transfer.noOfProducts || 0);
+  const totalQuantity = items.length > 0 ? calculatedQuantity : Number(transfer.totalQuantity || 0);
 
   const refNumber = transfer.refNumber || transfer.transferNumber || "—";
   const dateTimeText = resolveTransferDateTimeText(transfer);
   const createdBy = transfer.createdByName || transfer.createdBy?.name || "—";
   const statusLabel = formatStatusLabel(transfer.status, refNumber);
-  const shippingCharge = Number(transfer.shippingCharge || 0);
   const notes = typeof transfer.notes === "string" ? transfer.notes.trim() : "";
 
   const contactParts = [
@@ -174,6 +192,8 @@ const StockTransferSlipModal = ({ transfer, products, businessSettings, onClose 
             background: #ffffff !important;
             color: #090d1a !important;
             border: none !important;
+            -webkit-print-color-adjust: exact !important;
+            print-color-adjust: exact !important;
           }
           .no-print-transfer-slip {
             display: none !important;
@@ -384,12 +404,13 @@ const StockTransferSlipModal = ({ transfer, products, businessSettings, onClose 
                   </div>
                 </div>
 
-                {/* 3. Product Details Table (4 Columns — Sr #, Article Code, Qty, Price (Rs)) */}
+                {/* 3. Product Details Table (5 Columns — Sr #, Article Code, Qty, Rate (Rs), Amount (Rs)) */}
                 <table
                   style={{
                     width: "100%",
                     borderCollapse: "collapse",
-                    marginBottom: "18px",
+                    marginBottom: hasMissingRate ? "8px" : "18px",
+                    tableLayout: "fixed",
                   }}
                 >
                   <thead>
@@ -401,7 +422,7 @@ const StockTransferSlipModal = ({ transfer, products, businessSettings, onClose 
                           fontWeight: 700,
                           textAlign: "center",
                           border: "1px solid #0f172a",
-                          width: "10%",
+                          width: "8%",
                         }}
                       >
                         Sr #
@@ -413,7 +434,7 @@ const StockTransferSlipModal = ({ transfer, products, businessSettings, onClose 
                           fontWeight: 700,
                           textAlign: "left",
                           border: "1px solid #0f172a",
-                          width: "40%",
+                          width: "32%",
                           whiteSpace: "nowrap",
                         }}
                       >
@@ -426,7 +447,7 @@ const StockTransferSlipModal = ({ transfer, products, businessSettings, onClose 
                           fontWeight: 700,
                           textAlign: "right",
                           border: "1px solid #0f172a",
-                          width: "24%",
+                          width: "18%",
                           whiteSpace: "nowrap",
                         }}
                       >
@@ -439,11 +460,24 @@ const StockTransferSlipModal = ({ transfer, products, businessSettings, onClose 
                           fontWeight: 700,
                           textAlign: "right",
                           border: "1px solid #0f172a",
-                          width: "26%",
+                          width: "20%",
                           whiteSpace: "nowrap",
                         }}
                       >
-                        {hasFallbackPrice ? "Current Price (Rs)" : "Price (Rs)"}
+                        Rate (Rs)
+                      </th>
+                      <th
+                        style={{
+                          padding: "8px 10px",
+                          fontSize: "12px",
+                          fontWeight: 700,
+                          textAlign: "right",
+                          border: "1px solid #0f172a",
+                          width: "22%",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        Amount (Rs)
                       </th>
                     </tr>
                   </thead>
@@ -451,7 +485,7 @@ const StockTransferSlipModal = ({ transfer, products, businessSettings, onClose 
                     {items.length === 0 ? (
                       <tr>
                         <td
-                          colSpan={4}
+                          colSpan={5}
                           style={{
                             padding: "14px 10px",
                             textAlign: "center",
@@ -463,7 +497,7 @@ const StockTransferSlipModal = ({ transfer, products, businessSettings, onClose 
                         </td>
                       </tr>
                     ) : (
-                      resolvedItems.map(({ item, priceInfo }, index) => {
+                      resolvedItems.map(({ item, rate, amount }, index) => {
                         const unit = item.unitName || item.unit || "Pcs";
                         return (
                           <tr
@@ -487,7 +521,7 @@ const StockTransferSlipModal = ({ transfer, products, businessSettings, onClose 
                                 padding: "8px 10px",
                                 fontWeight: 600,
                                 border: "1px solid #cbd5e1",
-                                whiteSpace: "nowrap",
+                                overflowWrap: "anywhere",
                               }}
                             >
                               {item.productArticleCode || item.articleCode || "—"}
@@ -512,7 +546,18 @@ const StockTransferSlipModal = ({ transfer, products, businessSettings, onClose 
                                 whiteSpace: "nowrap",
                               }}
                             >
-                              {formatPkrAmount(priceInfo.price)}
+                              {formatPkrAmount(rate)}
+                            </td>
+                            <td
+                              style={{
+                                padding: "8px 10px",
+                                textAlign: "right",
+                                fontWeight: 700,
+                                border: "1px solid #cbd5e1",
+                                whiteSpace: "nowrap",
+                              }}
+                            >
+                              {formatPkrAmount(amount)}
                             </td>
                           </tr>
                         );
@@ -520,6 +565,19 @@ const StockTransferSlipModal = ({ transfer, products, businessSettings, onClose 
                     )}
                   </tbody>
                 </table>
+
+                {hasMissingRate && (
+                  <div
+                    style={{
+                      fontSize: "11.5px",
+                      color: "#64748b",
+                      marginBottom: "16px",
+                      fontStyle: "italic",
+                    }}
+                  >
+                    Note: Original unit rate was not recorded for one or more historical transfer items; amounts and totals are unavailable for those lines.
+                  </div>
+                )}
 
                 {/* 4. Transfer Summary & Notes */}
                 <div className="slip-keep-together" style={{ marginBottom: "28px" }}>
@@ -532,7 +590,7 @@ const StockTransferSlipModal = ({ transfer, products, businessSettings, onClose 
                       flexWrap: "wrap",
                     }}
                   >
-                    <div style={{ flex: "1 1 320px", minWidth: "240px" }}>
+                    <div style={{ flex: "1 1 300px", minWidth: "220px" }}>
                       {notes && (
                         <div
                           style={{
@@ -561,7 +619,7 @@ const StockTransferSlipModal = ({ transfer, products, businessSettings, onClose 
 
                     <div
                       style={{
-                        minWidth: "240px",
+                        minWidth: "270px",
                         border: "1px solid #cbd5e1",
                         borderRadius: "6px",
                         overflow: "hidden",
@@ -572,13 +630,14 @@ const StockTransferSlipModal = ({ transfer, products, businessSettings, onClose 
                         style={{
                           display: "flex",
                           justifyContent: "space-between",
+                          gap: "16px",
                           padding: "8px 12px",
                           borderBottom: "1px solid #e2e8f0",
                           backgroundColor: "#ffffff",
                         }}
                       >
                         <span style={{ color: "#475569", fontWeight: 600 }}>Total Products</span>
-                        <span style={{ fontWeight: 700, color: "#090d1a" }}>
+                        <span style={{ fontWeight: 700, color: "#090d1a", whiteSpace: "nowrap" }}>
                           {formatQty(totalProducts)}
                         </span>
                       </div>
@@ -586,13 +645,14 @@ const StockTransferSlipModal = ({ transfer, products, businessSettings, onClose 
                         style={{
                           display: "flex",
                           justifyContent: "space-between",
+                          gap: "16px",
                           padding: "8px 12px",
                           borderBottom: "1px solid #e2e8f0",
                           backgroundColor: "#ffffff",
                         }}
                       >
                         <span style={{ color: "#475569", fontWeight: 600 }}>Total Quantity</span>
-                        <span style={{ fontWeight: 700, color: "#090d1a" }}>
+                        <span style={{ fontWeight: 700, color: "#090d1a", whiteSpace: "nowrap" }}>
                           {formatQty(totalQuantity)} Pcs
                         </span>
                       </div>
@@ -600,13 +660,45 @@ const StockTransferSlipModal = ({ transfer, products, businessSettings, onClose 
                         style={{
                           display: "flex",
                           justifyContent: "space-between",
-                          padding: "9px 12px",
-                          backgroundColor: "#f1f5f9",
+                          gap: "16px",
+                          padding: "8px 12px",
+                          borderBottom: "1px solid #e2e8f0",
+                          backgroundColor: "#ffffff",
                         }}
                       >
-                        <span style={{ color: "#090d1a", fontWeight: 700 }}>Shipping Charges</span>
-                        <span style={{ fontWeight: 800, color: "#090d1a" }}>
+                        <span style={{ color: "#475569", fontWeight: 600 }}>Total Amount</span>
+                        <span style={{ fontWeight: 700, color: "#090d1a", whiteSpace: "nowrap" }}>
+                          {totalAmount !== null ? `Rs ${formatPkrAmount(totalAmount)}` : "—"}
+                        </span>
+                      </div>
+                      <div
+                        style={{
+                          display: "flex",
+                          justifyContent: "space-between",
+                          gap: "16px",
+                          padding: "8px 12px",
+                          borderBottom: "1px solid #e2e8f0",
+                          backgroundColor: "#f8fafc",
+                        }}
+                      >
+                        <span style={{ color: "#475569", fontWeight: 600 }}>Shipping Charges</span>
+                        <span style={{ fontWeight: 700, color: "#090d1a", whiteSpace: "nowrap" }}>
                           Rs {formatPkrAmount(shippingCharge)}
+                        </span>
+                      </div>
+                      <div
+                        style={{
+                          display: "flex",
+                          justifyContent: "space-between",
+                          gap: "16px",
+                          padding: "10px 12px",
+                          backgroundColor: "#0f172a",
+                          color: "#ffffff",
+                        }}
+                      >
+                        <span style={{ fontWeight: 800, color: "#ffffff" }}>Grand Total</span>
+                        <span style={{ fontWeight: 800, color: "#ffffff", whiteSpace: "nowrap" }}>
+                          {grandTotal !== null ? `Rs ${formatPkrAmount(grandTotal)}` : "—"}
                         </span>
                       </div>
                     </div>

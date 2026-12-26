@@ -196,6 +196,7 @@ export class PosController {
         userId: req.user!.id,
         role: req.user!.role,
         userStoreId: req.user!.storeId || null,
+        branchScope: req.user!.branchScope || null,
         requestedStoreId,
       });
       res.status(200).json({ success: true, data });
@@ -215,6 +216,7 @@ export class PosController {
         userId: req.user!.id,
         role: req.user!.role,
         userStoreId: req.user!.storeId || null,
+        branchScope: req.user!.branchScope || null,
         requestedStoreId,
       });
       res.status(200).json({ success: true, data });

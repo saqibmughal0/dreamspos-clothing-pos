@@ -133,7 +133,21 @@ export class InventoryController {
   async listTransfers(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const companyId = req.user!.companyId;
-      const { fromWarehouseId, toWarehouseId, fromStoreId, toStoreId, search, page, limit } = req.query;
+      const {
+        fromWarehouseId,
+        toWarehouseId,
+        fromStoreId,
+        toStoreId,
+        search,
+        fromDate,
+        toDate,
+        startDate,
+        endDate,
+        sortBy,
+        exportAll,
+        page,
+        limit
+      } = req.query;
 
       const result = await inventoryService.listTransfers(
         companyId,
@@ -143,6 +157,10 @@ export class InventoryController {
           fromStoreId: fromStoreId as string,
           toStoreId: toStoreId as string,
           search: search as string,
+          fromDate: (fromDate || startDate) as string,
+          toDate: (toDate || endDate) as string,
+          sortBy: sortBy as string,
+          exportAll: String(exportAll || "").toLowerCase() === "true",
           page: page ? parseInt(page as string, 10) : 1,
           limit: limit ? parseInt(limit as string, 10) : 50
         },

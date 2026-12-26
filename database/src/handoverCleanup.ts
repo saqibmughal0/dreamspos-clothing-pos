@@ -353,6 +353,9 @@ export const PRESERVED_SYSTEM_TABLES: Array<{ model: string; table: string; note
   { model: "cashRegister", table: "cash_registers", notes: "Cash register master records for fresh shifts" },
   { model: "storeInvoiceSetting", table: "store_invoice_settings", notes: "Store-specific invoice settings (cleared when stores are removed in fresh-setup/production handover)" },
   { model: "setting", table: "settings", notes: "Company settings, M. Bilal Collection branding, receipt templates" },
+  { model: "softwareRelease", table: "software_releases", notes: "Software version release history & release notes (preserved across Factory Resets)" },
+  { model: "systemBackup", table: "system_backups", notes: "Verified backup history & metadata (preserved across Factory Resets)" },
+  { model: "systemMaintenanceOperation", table: "system_maintenance_operations", notes: "Factory Reset, Settings Reset & Restore audit history (preserved across Factory Resets)" },
 ];
 
 export const AMBIGUOUS_REVIEW_TABLES: Array<{ model: string; table: string; notes: string }> = [
@@ -370,9 +373,19 @@ export const AMBIGUOUS_REVIEW_TABLES: Array<{ model: string; table: string; note
 ];
 
 const PROTECTED_AUDIT_ACTIONS_REGEX =
-  /^(AUTH_|LOGIN|LOGOUT|REGISTER|PASSWORD|EMAIL_|USER_|ROLE_|PERMISSION_|SECURITY_|HANDOVER_CLEANUP)/i;
+  /^(AUTH_|LOGIN|LOGOUT|REGISTER|PASSWORD|EMAIL_|USER_|ROLE_|PERMISSION_|SECURITY_|HANDOVER_CLEANUP|VERSION_|RELEASE_|BACKUP_|FACTORY_RESET|SETTINGS_RESET|CUSTOMER_PRICING_)/i;
 
-const PROTECTED_AUDIT_ENTITIES = new Set(["USER", "ROLE", "PERMISSION", "AUTH", "SECURITY", "SYSTEM"]);
+const PROTECTED_AUDIT_ENTITIES = new Set([
+  "USER",
+  "ROLE",
+  "PERMISSION",
+  "AUTH",
+  "SECURITY",
+  "SYSTEM",
+  "SOFTWARE_RELEASE",
+  "SYSTEM_BACKUP",
+  "SYSTEM_MAINTENANCE_OPERATION",
+]);
 
 const OFFICIAL_MBILAL_BRAND_REGEX = /^m\.?\s*bilal(\s+collections?)?$/i;
 const LEGITIMATE_PIECES_UNIT_NAME_REGEX = /^(piece|pieces|pc|pcs)$/i;

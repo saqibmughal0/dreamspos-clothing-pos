@@ -36,10 +36,12 @@ financeRouter.post("/expense-categories", requireRoles(expenseViewAndCreateRoles
 financeRouter.put("/expense-categories/:id", requireRoles(financeManageRoles), financeController.updateExpenseCategory);
 financeRouter.delete("/expense-categories/:id", requireRoles(financeAdminRoles), financeController.deleteExpenseCategory);
 
+financeRouter.get("/expense-payment-sources", requireRoles(expenseViewAndCreateRoles), financeController.listExpensePaymentSources);
 financeRouter.get("/expenses", requireRoles(expenseViewAndCreateRoles), financeController.listExpenses);
 financeRouter.get("/expenses/:id", requireRoles(expenseViewAndCreateRoles), financeController.getExpenseById);
 financeRouter.post("/expenses", requireRoles(expenseViewAndCreateRoles), validateBody(ExpenseCreateSchema), financeController.createExpense);
 financeRouter.put("/expenses/:id", requireRoles(financeManageRoles), financeController.updateExpense);
+financeRouter.post("/expenses/:id/cancel", requireRoles(financeManageRoles), financeController.cancelExpense);
 financeRouter.delete("/expenses/:id", requireRoles(financeAdminRoles), financeController.deleteExpense);
 
 financeRouter.get("/accounts", requireRoles(financeAccountsViewRoles), financeController.listAccounts);

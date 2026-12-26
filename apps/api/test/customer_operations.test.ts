@@ -199,7 +199,7 @@ describe("Customers Module Operations — List, Search, Status, Add, View, Edit,
     } as any);
 
     const resOk = await runRouter(customerRouter, "POST", "/", {
-      headers: { authorization: `Bearer ${cashierTokenA}` },
+      headers: { authorization: `Bearer ${adminTokenA}` },
       body: { name: "Bilal Ahmed", email: "", phone: "+923001234567", customerType: "WHOLESALE" },
     });
     expect(resOk.status).toBe(201);

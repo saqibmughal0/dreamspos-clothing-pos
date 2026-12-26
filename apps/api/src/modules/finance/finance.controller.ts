@@ -68,15 +68,26 @@ export class FinanceController {
   async listExpenses(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const companyId = req.user!.companyId;
-      const { categoryId, status, search, page, limit } = req.query;
+      const { categoryId, status, search, fromDate, toDate, startDate, endDate, page, limit } = req.query;
 
-      const result = await financeService.listExpenses(companyId, {
-        categoryId: categoryId as string,
-        status: status as string,
-        search: search as string,
-        page: page ? parseInt(page as string, 10) : 1,
-        limit: limit ? parseInt(limit as string, 10) : 20
-      });
+      const result = await financeService.listExpenses(
+        companyId,
+        {
+          categoryId: categoryId as string,
+          status: status as string,
+          search: search as string,
+          fromDate: (fromDate || startDate) as string,
+          toDate: (toDate || endDate) as string,
+          page: page ? parseInt(page as string, 10) : 1,
+          limit: limit ? parseInt(limit as string, 10) : 20
+        },
+        {
+          userId: req.user!.id,
+          role: req.user!.role,
+          storeId: req.user!.storeId || null,
+          branchScope: req.user!.branchScope || null
+        }
+      );
 
       res.status(200).json({ success: true, data: result });
     } catch (err) {
@@ -99,10 +110,30 @@ export class FinanceController {
     }
   }
 
+  async listExpensePaymentSources(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const companyId = req.user!.companyId;
+      const result = await financeService.listExpensePaymentSources(companyId, {
+        userId: req.user!.id,
+        role: req.user!.role,
+        storeId: req.user!.storeId || null,
+        branchScope: req.user!.branchScope || null
+      });
+      res.status(200).json({ success: true, data: result });
+    } catch (err) {
+      next(err);
+    }
+  }
+
   async createExpense(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const companyId = req.user!.companyId;
-      const expense = await financeService.createExpense(companyId, req.body);
+      const expense = await financeService.createExpense(companyId, req.body, {
+        userId: req.user!.id,
+        role: req.user!.role,
+        storeId: req.user!.storeId || null,
+        branchScope: req.user!.branchScope || null
+      });
       res.status(201).json({ success: true, data: expense });
     } catch (err) {
       next(err);
@@ -113,7 +144,28 @@ export class FinanceController {
     try {
       const companyId = req.user!.companyId;
       const id = req.params.id as string;
-      const expense = await financeService.updateExpense(companyId, id, req.body);
+      const expense = await financeService.updateExpense(companyId, id, req.body, {
+        userId: req.user!.id,
+        role: req.user!.role,
+        storeId: req.user!.storeId || null,
+        branchScope: req.user!.branchScope || null
+      });
+      res.status(200).json({ success: true, data: expense });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async cancelExpense(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const companyId = req.user!.companyId;
+      const id = req.params.id as string;
+      const expense = await financeService.cancelExpense(companyId, id, {
+        userId: req.user!.id,
+        role: req.user!.role,
+        storeId: req.user!.storeId || null,
+        branchScope: req.user!.branchScope || null
+      });
       res.status(200).json({ success: true, data: expense });
     } catch (err) {
       next(err);
@@ -124,7 +176,12 @@ export class FinanceController {
     try {
       const companyId = req.user!.companyId;
       const id = req.params.id as string;
-      const result = await financeService.deleteExpense(companyId, id);
+      const result = await financeService.deleteExpense(companyId, id, {
+        userId: req.user!.id,
+        role: req.user!.role,
+        storeId: req.user!.storeId || null,
+        branchScope: req.user!.branchScope || null
+      });
       res.status(200).json({ success: true, data: result });
     } catch (err) {
       next(err);

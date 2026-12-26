@@ -18,6 +18,35 @@ export class StockLifecycleController {
     }
   }
 
+  async updateDraftTransfer(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const data = await stockLifecycleService.updateDraftTransfer(
+        req.user!.companyId,
+        String(req.params.id),
+        req.body,
+        req.user!.id,
+        { id: req.user!.id, role: req.user!.role, storeId: req.user!.storeId, branchScope: req.user!.branchScope }
+      );
+      res.status(200).json({ success: true, data });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async deleteDraftTransfer(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const data = await stockLifecycleService.deleteDraftTransfer(
+        req.user!.companyId,
+        String(req.params.id),
+        req.user!.id,
+        { id: req.user!.id, role: req.user!.role, storeId: req.user!.storeId, branchScope: req.user!.branchScope }
+      );
+      res.status(200).json({ success: true, data, message: data.message });
+    } catch (err) {
+      next(err);
+    }
+  }
+
   async createAndDispatchTransfer(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const data = await stockLifecycleService.createAndDispatchTransfer(
@@ -185,11 +214,26 @@ export class StockLifecycleController {
   // --- STOCK COUNT / AUDIT ---
   async listCounts(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
-      const { warehouseId, status } = req.query;
-      const data = await stockLifecycleService.listStockCounts(req.user!.companyId, {
-        warehouseId: warehouseId as string | undefined,
-        status: status as string | undefined,
-      });
+      const { warehouseId, storeId, status, search, fromDate, toDate, startDate, endDate, page, limit } = req.query;
+      const data = await stockLifecycleService.listStockCounts(
+        req.user!.companyId,
+        {
+          warehouseId: warehouseId as string | undefined,
+          storeId: storeId as string | undefined,
+          status: status as string | undefined,
+          search: search as string | undefined,
+          fromDate: (fromDate || startDate) as string | undefined,
+          toDate: (toDate || endDate) as string | undefined,
+          page: page ? parseInt(String(page), 10) : 1,
+          limit: limit ? parseInt(String(limit), 10) : 200,
+        },
+        {
+          id: req.user!.id,
+          role: req.user!.role,
+          storeId: req.user!.storeId,
+          branchScope: req.user!.branchScope,
+        }
+      );
       res.status(200).json({ success: true, data });
     } catch (err) {
       next(err);
@@ -201,7 +245,13 @@ export class StockLifecycleController {
       const data = await stockLifecycleService.createStockCount(
         req.user!.companyId,
         req.body,
-        req.user!.id
+        req.user!.id,
+        {
+          id: req.user!.id,
+          role: req.user!.role,
+          storeId: req.user!.storeId,
+          branchScope: req.user!.branchScope,
+        }
       );
       res.status(201).json({ success: true, data });
     } catch (err) {
@@ -213,7 +263,13 @@ export class StockLifecycleController {
     try {
       const data = await stockLifecycleService.submitStockCount(
         req.user!.companyId,
-        String(req.params.id)
+        String(req.params.id),
+        {
+          id: req.user!.id,
+          role: req.user!.role,
+          storeId: req.user!.storeId,
+          branchScope: req.user!.branchScope,
+        }
       );
       res.status(200).json({ success: true, data });
     } catch (err) {
@@ -226,7 +282,13 @@ export class StockLifecycleController {
       const data = await stockLifecycleService.approveStockCount(
         req.user!.companyId,
         String(req.params.id),
-        req.user!.id
+        req.user!.id,
+        {
+          id: req.user!.id,
+          role: req.user!.role,
+          storeId: req.user!.storeId,
+          branchScope: req.user!.branchScope,
+        }
       );
       res.status(200).json({ success: true, data });
     } catch (err) {
@@ -240,7 +302,13 @@ export class StockLifecycleController {
         req.user!.companyId,
         String(req.params.id),
         req.user!.id,
-        req.body?.reason
+        req.body?.reason,
+        {
+          id: req.user!.id,
+          role: req.user!.role,
+          storeId: req.user!.storeId,
+          branchScope: req.user!.branchScope,
+        }
       );
       res.status(200).json({ success: true, data });
     } catch (err) {
@@ -294,17 +362,29 @@ export class StockLifecycleController {
   // --- ENHANCED MOVEMENTS & BUCKETS ---
   async getEnhancedMovements(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
-      const { productId, warehouseId, type, search, startDate, endDate, page, limit } = req.query;
-      const data = await stockLifecycleService.getEnhancedMovements(req.user!.companyId, {
-        productId: productId as string | undefined,
-        warehouseId: warehouseId as string | undefined,
-        type: type as string | undefined,
-        search: search as string | undefined,
-        startDate: startDate as string | undefined,
-        endDate: endDate as string | undefined,
-        page: page ? parseInt(page as string, 10) : 1,
-        limit: limit ? parseInt(limit as string, 10) : 25,
-      });
+      const { productId, warehouseId, storeId, type, stockBucket, search, startDate, endDate, page, limit, exportAll } = req.query;
+      const data = await stockLifecycleService.getEnhancedMovements(
+        req.user!.companyId,
+        {
+          productId: productId as string | undefined,
+          warehouseId: warehouseId as string | undefined,
+          storeId: storeId as string | undefined,
+          type: type as string | undefined,
+          stockBucket: stockBucket as string | undefined,
+          search: search as string | undefined,
+          startDate: startDate as string | undefined,
+          endDate: endDate as string | undefined,
+          page: page ? parseInt(page as string, 10) : 1,
+          limit: limit ? parseInt(limit as string, 10) : 25,
+          exportAll: exportAll === "true",
+        },
+        {
+          id: req.user!.id,
+          role: req.user!.role,
+          storeId: req.user!.storeId,
+          branchScope: req.user!.branchScope,
+        }
+      );
       res.status(200).json({ success: true, data });
     } catch (err) {
       next(err);

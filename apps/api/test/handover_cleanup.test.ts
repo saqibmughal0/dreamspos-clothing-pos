@@ -94,6 +94,9 @@ function createIsolatedStatefulDb() {
       { id: "set-2", companyId: "comp-1", group: "BRANDING", key: "poweredBy", value: "Blank Slate Technology" },
       { id: "set-3", companyId: "comp-1", group: "USER_REGISTER_ASSIGNMENT", key: "u-csh", value: "reg-01" },
     ],
+    softwareRelease: [],
+    systemBackup: [],
+    systemMaintenanceOperation: [],
 
     // Category B: Business Transaction Data (39 tables)
     appNotification: [{ id: "an-1", eventType: "LOW_STOCK", title: "Low Stock" }],
@@ -312,7 +315,7 @@ describe("Dream POS — Phase 2 Hardened Handover Cleanup Verification", () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it("1. Covers all 76 Prisma models (+ _prisma_migrations = 77 tables) with zero duplicates", () => {
+  it("1. Covers all 79 Prisma models (+ _prisma_migrations = 80 tables) with zero duplicates", () => {
     const allModels = [
       ...PRESERVED_SYSTEM_TABLES.map((t) => t.model),
       ...FK_SAFE_DELETION_PLAN.map((t) => t.model),
@@ -320,8 +323,8 @@ describe("Dream POS — Phase 2 Hardened Handover Cleanup Verification", () => {
       "customer",
       ...AMBIGUOUS_REVIEW_TABLES.map((t) => t.model),
     ];
-    expect(allModels.length).toBe(76);
-    expect(new Set(allModels).size).toBe(76);
+    expect(allModels.length).toBe(79);
+    expect(new Set(allModels).size).toBe(79);
   });
 
   it("2. Safe .env loader handles special characters without Bash source .env errors", () => {
@@ -357,7 +360,7 @@ describe("Dream POS — Phase 2 Hardened Handover Cleanup Verification", () => {
 
     expect(res.executed).toBe(false);
     expect(db.deletionOrderLog.length).toBe(0);
-    expect(res.manifest.summary.totalTablesClassified).toBe(77);
+    expect(res.manifest.summary.totalTablesClassified).toBe(80);
     expect(res.manifest.categoryEPlan.brandsToPreserve.map((b) => b.id)).toEqual(["br-mbilal"]);
     expect(res.manifest.categoryEPlan.brandsToDeleteIds).toEqual(["br-demo"]);
     expect(res.manifest.categoryEPlan.unitsToPreserve.map((u) => u.id)).toEqual(["unit-pcs"]);
