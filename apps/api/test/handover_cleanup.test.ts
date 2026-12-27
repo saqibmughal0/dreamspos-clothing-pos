@@ -978,4 +978,133 @@ describe("Dream POS — Phase 2 Hardened Handover Cleanup Verification", () => {
     expect(db.state.auditLog.some((l) => l.action === "HANDOVER_CLEANUP_EXECUTED")).toBe(true);
     expect(db.state.auditLog.some((l) => l.id === "al-3")).toBe(false);
   });
+
+  it("17. Classifies branch_pricing_access_rules (0 unclassified tables), preserves on dry-run, clears before stores on Factory Reset, and still blocks unknown future tables", async () => {
+    const db = createIsolatedStatefulDb();
+    db.state.role.push(
+      { id: "role-acc", name: "ACCOUNTANT", description: "Accountant", isSystem: true },
+      { id: "role-inv", name: "INVENTORY", description: "Inventory", isSystem: true },
+      { id: "role-sup", name: "SUPERVISOR", description: "Supervisor", isSystem: true }
+    );
+    db.state.branchPricingAccessRule = [
+      {
+        id: "bpar-1",
+        companyId: "comp-1",
+        storeId: "store-1",
+        roleId: "role-csh",
+        allowedCategories: JSON.stringify(["SUPER_WHOLESALE", "WHOLESALE"]),
+        defaultCategory: "SUPER_WHOLESALE",
+        isActive: true,
+      },
+    ];
+    const testDbName = "dreamspos_test";
+    const testHost = "localhost:3306";
+    const testDbUrl = `mysql://root:pass@${testHost}/${testDbName}`;
+    const localTmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "bpar-reset-"));
+    try {
+      const manifestPath = path.join(localTmpDir, "bpar-manifest.json");
+      const backupPath = path.join(localTmpDir, "bpar-backup.sql");
+      const backupContent = `-- MySQL dump\n-- Host: localhost    Database: ${testDbName}\nCREATE TABLE test_ok (id INT);\n`;
+      fs.writeFileSync(backupPath, backupContent, "utf8");
+      const backupSha256 = crypto.createHash("sha256").update(backupContent).digest("hex");
+
+      // Attach $queryRaw so verifyDatabaseSchema runs against simulated information_schema.TABLES
+      let simulatedTables: Array<{ TABLE_NAME: string; ENGINE: string }> = [
+        { TABLE_NAME: "branch_pricing_access_rules", ENGINE: "InnoDB" },
+        { TABLE_NAME: "stores", ENGINE: "InnoDB" },
+        { TABLE_NAME: "users", ENGINE: "InnoDB" },
+        { TABLE_NAME: "roles", ENGINE: "InnoDB" },
+        { TABLE_NAME: "_prisma_migrations", ENGINE: "InnoDB" },
+      ];
+      db.prisma.$queryRaw = async (strings: TemplateStringsArray) => {
+        const sql = (Array.isArray(strings) ? strings.join(" ") : String(strings)).toUpperCase();
+        if (sql.includes("INFORMATION_SCHEMA.TABLES")) {
+          return simulatedTables;
+        }
+        if (sql.includes("INFORMATION_SCHEMA.KEY_COLUMN_USAGE")) {
+          return [
+            {
+              TABLE_NAME: "branch_pricing_access_rules",
+              COLUMN_NAME: "storeId",
+              REFERENCED_TABLE_NAME: "stores",
+              REFERENCED_COLUMN_NAME: "id",
+            },
+          ];
+        }
+        if (sql.includes("_PRISMA_MIGRATIONS")) {
+          return [{ migration_name: "20261227190000_add_branch_pricing_access_rules", finished_at: new Date() }];
+        }
+        return [];
+      };
+
+      // 1. Dry-run reports 0 unclassified tables, includes branch_pricing_access_rules in manifest, and does NOT delete it
+      const dryRes = await runHandoverCleanup(db.prisma, testDbUrl, {
+        mode: "dry-run",
+        freshSetupMode: true,
+        confirmFreshSetup: true,
+        productionHandoverMode: true,
+        authorizeProductionDb: testDbName,
+        applyCategoryE: true,
+        pruneBusinessAuditLogs: true,
+        superAdminEmail: "superadmin@bilalofficial.com",
+        manifestOutPath: manifestPath,
+      });
+
+      expect(dryRes.executed).toBe(false);
+      expect(dryRes.manifest.blockers).toEqual([]);
+      expect(dryRes.manifest.schemaVerification.checkedViaInformationSchema).toBe(true);
+      expect(dryRes.manifest.schemaVerification.unclassifiedTables).toEqual([]);
+      const bparEntry = dryRes.manifest.tableClassification.find((t) => t.table === "branch_pricing_access_rules");
+      expect(bparEntry).toBeTruthy();
+      expect(bparEntry?.proposedDeleteCount).toBe(1);
+      expect(dryRes.manifest.productionHandoverPlan?.branchPricingAccessRulesToDeleteCount).toBe(1);
+      const delOrder = dryRes.manifest.deletionOrder;
+      expect(delOrder.indexOf("branch_pricing_access_rules (all — fresh-setup/production handover)")).toBeGreaterThan(-1);
+      expect(delOrder.indexOf("branch_pricing_access_rules (all — fresh-setup/production handover)")).toBeLessThan(
+        delOrder.indexOf("stores (all — fresh-setup mode)")
+      );
+      // Dry-run must NOT mutate live records
+      expect(db.state.branchPricingAccessRule.length).toBe(1);
+
+      // 2. Execute Factory Reset -> deletes branch_pricing_access_rules cleanly before stores
+      const execRes = await runHandoverCleanup(db.prisma, testDbUrl, {
+        mode: "execute",
+        targetHost: testHost,
+        targetDb: testDbName,
+        confirmToken: `CLEANUP-PRODUCTION-HANDOVER-${testDbName}`,
+        manifestPath,
+        backupFilePath: backupPath,
+        backupSha256,
+        backupRestoreVerified: true,
+        maintenanceWindowConfirmed: true,
+        productionHandoverMode: true,
+        authorizeProductionDb: testDbName,
+        freshSetupMode: true,
+        confirmFreshSetup: true,
+        applyCategoryE: true,
+        pruneBusinessAuditLogs: true,
+        superAdminEmail: "superadmin@bilalofficial.com",
+      });
+
+      expect(execRes.executed).toBe(true);
+      expect(execRes.deletedCounts.branch_pricing_access_rules).toBe(1);
+      expect(db.state.branchPricingAccessRule.length).toBe(0);
+      expect(db.state.store.length).toBe(0);
+
+      // 3. Unknown future table MUST STILL block Factory Reset
+      simulatedTables = [
+        ...simulatedTables,
+        { TABLE_NAME: "future_unclassified_table", ENGINE: "InnoDB" },
+      ];
+      const unknownRes = await runHandoverCleanup(db.prisma, testDbUrl, {
+        mode: "dry-run",
+        freshSetupMode: true,
+        confirmFreshSetup: true,
+      });
+      expect(unknownRes.manifest.schemaVerification.unclassifiedTables).toContain("future_unclassified_table");
+      expect(unknownRes.manifest.blockers.some((b) => b.includes("future_unclassified_table"))).toBe(true);
+    } finally {
+      fs.rmSync(localTmpDir, { recursive: true, force: true });
+    }
+  });
 });

@@ -84,6 +84,7 @@ export interface ProductionHandoverPlan {
   preservedSystemRolesFingerprintSha256?: string;
   rolePermissionsToDeleteCount?: number;
   storeInvoiceSettingsToDeleteCount: number;
+  branchPricingAccessRulesToDeleteCount?: number;
   superAdminCredentialFingerprintSha256: string;
 }
 
@@ -917,6 +918,7 @@ export async function inspectSchemaAndEngines(db: any, databaseName: string): Pr
     "accounts",
     "customers",
     "store_invoice_settings",
+    "branch_pricing_access_rules",
     ...AMBIGUOUS_REVIEW_TABLES.map((t) => t.table),
   ]);
 
@@ -1390,6 +1392,9 @@ export async function buildCleanupManifest(
     });
     const superAdminRole = allRoles.find((r) => String(r.name || "").toUpperCase() === "SUPER_ADMIN");
     const storeInvoiceSettingCount = await db.storeInvoiceSetting.count();
+    const branchPricingAccessRuleCount = db.branchPricingAccessRule?.count
+      ? await db.branchPricingAccessRule.count()
+      : 0;
 
     if (!matchedSuperAdmin) {
       blockers.push(`Super Admin user with email "${options.superAdminEmail || ""}" was not found in target database.`);
@@ -1460,6 +1465,7 @@ export async function buildCleanupManifest(
       preservedSystemRolesFingerprintSha256,
       rolePermissionsToDeleteCount,
       storeInvoiceSettingsToDeleteCount: storeInvoiceSettingCount,
+      branchPricingAccessRulesToDeleteCount: branchPricingAccessRuleCount,
       superAdminCredentialFingerprintSha256,
     };
   }
@@ -2066,6 +2072,7 @@ export async function buildCleanupManifest(
       ? [
           "settings (obsolete USER_REGISTER_ASSIGNMENT & template placeholders only)",
           "store_invoice_settings (all — fresh-setup/production handover)",
+          "branch_pricing_access_rules (all — fresh-setup/production handover)",
           productionHandoverMode
             ? "users (re-link Super Admin to SUPER_ADMIN, store_id = NULL; delete all other active & inactive users)"
             : "users (set store_id = NULL on preserved active users)",
@@ -2542,6 +2549,9 @@ export async function runHandoverCleanup(
           }
         }
         const remainingInvoiceSettings = await tx.storeInvoiceSetting.count();
+        const remainingBranchPricingRules = tx.branchPricingAccessRule?.count
+          ? await tx.branchPricingAccessRule.count()
+          : 0;
         const remainingCustomers = await tx.customer.count();
         const remainingEmployees = await tx.employee.count();
         const nonZeroAccountCount = await tx.account.count({ where: { balance: { not: 0 } } });
@@ -2550,12 +2560,13 @@ export async function runHandoverCleanup(
           postConfigFingerprint.warehouseCount !== 0 ||
           postConfigFingerprint.cashRegisterCount !== 0 ||
           remainingInvoiceSettings !== 0 ||
+          remainingBranchPricingRules !== 0 ||
           remainingCustomers !== 0 ||
           remainingEmployees !== 0 ||
           nonZeroAccountCount !== 0
         ) {
           throw new Error(
-            `CRITICAL INTEGRITY FAILURE: Post-handover residual records detected (stores=${postConfigFingerprint.storeCount}, warehouses=${postConfigFingerprint.warehouseCount}, registers=${postConfigFingerprint.cashRegisterCount}, invoiceSettings=${remainingInvoiceSettings}, customers=${remainingCustomers}, employees=${remainingEmployees}, nonZeroAccounts=${nonZeroAccountCount}).`
+            `CRITICAL INTEGRITY FAILURE: Post-handover residual records detected (stores=${postConfigFingerprint.storeCount}, warehouses=${postConfigFingerprint.warehouseCount}, registers=${postConfigFingerprint.cashRegisterCount}, invoiceSettings=${remainingInvoiceSettings}, branchPricingRules=${remainingBranchPricingRules}, customers=${remainingCustomers}, employees=${remainingEmployees}, nonZeroAccounts=${nonZeroAccountCount}).`
           );
         }
       } else if (freshSetupEnabled && freshPlan) {
