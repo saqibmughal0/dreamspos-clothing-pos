@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback } from "react";
 import { apiClient } from "../../core/apiClient";
 import CommonFooter from "../../core/common/footer/commonFooter";
 import { CashRegisterModal } from "../../core/modals/pos-modal/CashRegisterModal";
+import ShiftClosingReportModal from "./ShiftClosingReportModal";
 
 const fmtRs = (v) =>
   `Rs ${Number(v || 0).toLocaleString("en-PK", {
@@ -19,7 +20,19 @@ const CashRegisterShifts = () => {
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
   const [selectedShift, setSelectedShift] = useState(null);
+  const [businessSettings, setBusinessSettings] = useState(null);
   const [showRegisterModal, setShowRegisterModal] = useState(false);
+
+  useEffect(() => {
+    apiClient
+      .get("/settings")
+      .then((res) => {
+        if (res.data?.success && res.data?.data) {
+          setBusinessSettings(res.data.data);
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   const loadOverview = useCallback(async () => {
     setLoading(true);
@@ -254,60 +267,13 @@ const CashRegisterShifts = () => {
       </div>
       <CommonFooter />
 
-      {/* Shift Closing Report Detail Modal */}
+      {/* Branded A4 Shift Closing Report Modal */}
       {selectedShift && (
-        <div className="modal fade show d-block" style={{ backgroundColor: "rgba(0,0,0,0.55)", zIndex: 1060 }}>
-          <div className="modal-dialog modal-dialog-centered">
-            <div className="modal-content">
-              <div className="modal-header">
-                <h5 className="modal-title fw-bold">
-                  Shift Closing Report — {selectedShift.registerReference} ({selectedShift.storeName})
-                </h5>
-                <button type="button" className="btn-close" onClick={() => setSelectedShift(null)} />
-              </div>
-              <div className="modal-body fs-13">
-                <table className="table table-sm table-bordered mb-0">
-                  <tbody>
-                    <tr><th>Branch</th><td>{selectedShift.storeName || "—"}</td></tr>
-                    <tr><th>Cash Register</th><td>{selectedShift.registerReference} ({selectedShift.registerName})</td></tr>
-                    <tr><th>Cashier</th><td>{selectedShift.cashierName}</td></tr>
-                    <tr><th>Opened At</th><td>{new Date(selectedShift.openedAt).toLocaleString()}</td></tr>
-                    <tr><th>Closed At</th><td>{selectedShift.closedAt ? new Date(selectedShift.closedAt).toLocaleString() : "Still Open"}</td></tr>
-                    <tr><th>Opening Cash Float</th><td className="text-end">{fmtRs(selectedShift.openingFloat)}</td></tr>
-                    <tr><th>Cash Sales (Net)</th><td className="text-end">{fmtRs(selectedShift.cashSalesTotal)}</td></tr>
-                    <tr><th>Cash Customer Dues Received</th><td className="text-end">{fmtRs(selectedShift.cashCustomerPaymentsTotal || 0)}</td></tr>
-                    <tr><th>Cash In</th><td className="text-end text-success">+{fmtRs(selectedShift.cashIn)}</td></tr>
-                    <tr>
-                      <th>Total Cash Out</th>
-                      <td className="text-end fw-bold text-danger">-{fmtRs(selectedShift.totalCashOut ?? selectedShift.cashOut ?? 0)}</td>
-                    </tr>
-                    <tr>
-                      <th className="ps-4 fw-normal text-muted">↳ Manual Cash Out</th>
-                      <td className="text-end text-danger">-{fmtRs(selectedShift.manualCashOut ?? 0)}</td>
-                    </tr>
-                    <tr>
-                      <th className="ps-4 fw-normal text-muted">↳ Cash Expenses (Automatic)</th>
-                      <td className="text-end text-danger">-{fmtRs(selectedShift.cashExpensesTotal ?? 0)}</td>
-                    </tr>
-                    <tr><th>Cash Refunds</th><td className="text-end text-danger">-{fmtRs(selectedShift.cashRefundsTotal)}</td></tr>
-                    <tr className="table-light"><th>Expected Closing Cash</th><td className="text-end fw-bold">{fmtRs(selectedShift.expectedCash)}</td></tr>
-                    <tr><th>Actual Counted Cash</th><td className="text-end fw-bold">{selectedShift.closingCash !== null ? fmtRs(selectedShift.closingCash) : "Pending"}</td></tr>
-                    <tr><th>Cash Difference / Variance</th><td className="text-end fw-bold">{selectedShift.difference !== null ? fmtRs(selectedShift.difference) : "Pending"}</td></tr>
-                    <tr><th>Card Sales (Non-Cash)</th><td className="text-end">{fmtRs(selectedShift.cardSalesTotal)}</td></tr>
-                    <tr><th>Bank Transfer Sales (Non-Cash)</th><td className="text-end">{fmtRs(selectedShift.bankSalesTotal)}</td></tr>
-                    <tr><th>Closing Notes</th><td>{selectedShift.closingNotes || "—"}</td></tr>
-                  </tbody>
-                </table>
-              </div>
-              <div className="modal-footer">
-                <button type="button" className="btn btn-outline-secondary" onClick={() => window.print()}>
-                  <i className="ti ti-printer me-1" /> Print Report
-                </button>
-                <button type="button" className="btn btn-primary" onClick={() => setSelectedShift(null)}>Close</button>
-              </div>
-            </div>
-          </div>
-        </div>
+        <ShiftClosingReportModal
+          shift={selectedShift}
+          businessSettings={businessSettings}
+          onClose={() => setSelectedShift(null)}
+        />
       )}
 
       <CashRegisterModal

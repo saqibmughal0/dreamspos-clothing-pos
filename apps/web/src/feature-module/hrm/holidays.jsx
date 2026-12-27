@@ -6,12 +6,16 @@ import RefreshIcon from "../../core/common/tooltip-content/refresh.jsx";
 import CollapesIcon from "../../core/common/tooltip-content/collapes.jsx";
 import CommonFooter from "../../core/common/footer/commonFooter.jsx";
 import { apiClient } from "../../core/apiClient";
+import { isSuperAdminUser } from "../../core/utils/rbac";
 
 const Holidays = () => {
+  const isSuperAdmin = isSuperAdminUser();
   const [dataSource, setDataSource] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [form, setForm] = useState({ name: "", fromDate: "", toDate: "", description: "" });
+  const [editTarget, setEditTarget] = useState(null);
+  const [editForm, setEditForm] = useState({ name: "", fromDate: "", toDate: "", description: "" });
   const [submitting, setSubmitting] = useState(false);
 
   const fetchHolidays = useCallback(() => {
@@ -24,8 +28,11 @@ const Holidays = () => {
           id: h.id,
           key: h.id,
           name: h.name,
+          rawFromDate: h.fromDate ? new Date(h.fromDate).toISOString().slice(0, 10) : "",
+          rawToDate: h.toDate ? new Date(h.toDate).toISOString().slice(0, 10) : "",
           date: `${new Date(h.fromDate).toLocaleDateString("en-PK")} - ${new Date(h.toDate).toLocaleDateString("en-PK")}`,
           description: h.description || "—",
+          rawDescription: h.description || "",
           status: h.isActive ? "Active" : "Inactive",
         })));
       })
@@ -56,9 +63,25 @@ const Holidays = () => {
     }
   };
 
-  const handleDelete = async (id) => {
+  const handleUpdate = async (e) => {
+    e.preventDefault();
+    if (!editTarget || !editForm.name.trim()) return;
+    setSubmitting(true);
     try {
-      await apiClient.delete(`/hrm/holidays/${id}`);
+      await apiClient.put(`/hrm/holidays/${editTarget.id}`, editForm);
+      setEditTarget(null);
+      fetchHolidays();
+    } catch (err) {
+      setError(err?.response?.data?.message || err?.message || "Failed to update holiday");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleDelete = async (record) => {
+    if (!window.confirm(`Delete holiday "${record.name}"?`)) return;
+    try {
+      await apiClient.delete(`/hrm/holidays/${record.id}`);
       fetchHolidays();
     } catch (err) {
       setError(err?.response?.data?.message || err?.message || "Failed to delete holiday");
@@ -71,12 +94,37 @@ const Holidays = () => {
     { title: "Description", dataIndex: "description" },
     { title: "Status", dataIndex: "status", render: (text) => <span className="badge bg-success badge-xs">{text}</span> },
     {
-      title: "",
+      title: "Actions",
       key: "actions",
       render: (_, record) => (
-        <Link className="p-2 text-danger" to="#" onClick={() => handleDelete(record.id)}>
-          <i data-feather="trash-2" className="feather-trash-2" />
-        </Link>
+        <div className="d-inline-flex align-items-center gap-1">
+          {isSuperAdmin && (
+            <button
+              type="button"
+              className="btn btn-sm btn-outline-primary"
+              title="Edit Holiday (Super Admin)"
+              onClick={() => {
+                setEditTarget(record);
+                setEditForm({
+                  name: record.name,
+                  fromDate: record.rawFromDate,
+                  toDate: record.rawToDate,
+                  description: record.rawDescription,
+                });
+              }}
+            >
+              <i className="ti ti-edit" />
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn btn-sm btn-outline-danger"
+            title="Delete Holiday"
+            onClick={() => handleDelete(record)}
+          >
+            <i className="ti ti-trash" />
+          </button>
+        </div>
       ),
     },
   ];
@@ -152,6 +200,45 @@ const Holidays = () => {
           </div>
         </div>
       </div>
+
+      {editTarget && (
+        <div className="modal fade show d-block" style={{ backgroundColor: "rgba(9, 13, 26, 0.55)", zIndex: 1065 }}>
+          <div className="modal-dialog modal-dialog-centered">
+            <div className="modal-content">
+              <div className="modal-header">
+                <h5 className="modal-title fw-bold">Edit Holiday — {editTarget.name}</h5>
+                <button type="button" className="btn-close" onClick={() => setEditTarget(null)} />
+              </div>
+              <form onSubmit={handleUpdate}>
+                <div className="modal-body">
+                  <div className="mb-3">
+                    <label className="form-label">Holiday Name *</label>
+                    <input type="text" className="form-control" value={editForm.name} onChange={(e) => setEditForm({ ...editForm, name: e.target.value })} required />
+                  </div>
+                  <div className="row mb-3">
+                    <div className="col-6">
+                      <label className="form-label">From Date *</label>
+                      <input type="date" className="form-control" value={editForm.fromDate} onChange={(e) => setEditForm({ ...editForm, fromDate: e.target.value })} required />
+                    </div>
+                    <div className="col-6">
+                      <label className="form-label">To Date *</label>
+                      <input type="date" className="form-control" value={editForm.toDate} onChange={(e) => setEditForm({ ...editForm, toDate: e.target.value })} required />
+                    </div>
+                  </div>
+                  <div className="mb-0">
+                    <label className="form-label">Description</label>
+                    <input type="text" className="form-control" value={editForm.description} onChange={(e) => setEditForm({ ...editForm, description: e.target.value })} />
+                  </div>
+                </div>
+                <div className="modal-footer">
+                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => setEditTarget(null)} disabled={submitting}>Cancel</button>
+                  <button type="submit" className="btn btn-primary btn-sm" disabled={submitting}>{submitting ? "Saving..." : "Save Changes"}</button>
+                </div>
+              </form>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

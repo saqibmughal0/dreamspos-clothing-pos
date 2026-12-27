@@ -11,6 +11,7 @@ export class SalesOrderController {
           role: req.user!.role,
           userStoreId: req.user!.storeId || null,
           branchScope: req.user!.branchScope || null,
+          isSystemRole: req.user!.isSystemRole === true,
         },
         {
           status: status as string | undefined,
@@ -33,7 +34,11 @@ export class SalesOrderController {
       const data = await salesOrderService.createOrder(
         req.user!.companyId,
         req.user!.id,
-        { role: req.user!.role, userStoreId: req.user!.storeId || null },
+        {
+          role: req.user!.role,
+          userStoreId: req.user!.storeId || null,
+          isSystemRole: req.user!.isSystemRole === true,
+        },
         req.body
       );
       res.status(201).json({ success: true, data });
@@ -48,7 +53,11 @@ export class SalesOrderController {
         req.user!.companyId,
         String(req.params.id),
         req.user!.id,
-        { role: req.user!.role, userStoreId: req.user!.storeId || null }
+        {
+          role: req.user!.role,
+          userStoreId: req.user!.storeId || null,
+          isSystemRole: req.user!.isSystemRole === true,
+        }
       );
       res.status(200).json({ success: true, data });
     } catch (err) {
@@ -62,7 +71,11 @@ export class SalesOrderController {
         req.user!.companyId,
         String(req.params.id),
         req.user!.id,
-        { role: req.user!.role, userStoreId: req.user!.storeId || null },
+        {
+          role: req.user!.role,
+          userStoreId: req.user!.storeId || null,
+          isSystemRole: req.user!.isSystemRole === true,
+        },
         req.body
       );
       res.status(200).json({ success: true, data });
@@ -77,7 +90,11 @@ export class SalesOrderController {
         req.user!.companyId,
         String(req.params.id),
         req.user!.id,
-        { role: req.user!.role, userStoreId: req.user!.storeId || null },
+        {
+          role: req.user!.role,
+          userStoreId: req.user!.storeId || null,
+          isSystemRole: req.user!.isSystemRole === true,
+        },
         req.body
       );
       res.status(201).json({ success: true, data });
@@ -92,7 +109,11 @@ export class SalesOrderController {
         req.user!.companyId,
         String(req.params.id),
         req.user!.id,
-        { role: req.user!.role, userStoreId: req.user!.storeId || null },
+        {
+          role: req.user!.role,
+          userStoreId: req.user!.storeId || null,
+          isSystemRole: req.user!.isSystemRole === true,
+        },
         req.body?.reason
       );
       res.status(200).json({ success: true, data });

@@ -24,9 +24,11 @@ const LowStock = () => {
         if (res.data?.success && res.data.data) {
           const { lowStockItems = [], outOfStockItems = [] } = res.data.data;
           const mapItem = (item, idx) => ({
+            id: item.productId || item.id,
             key: item.variantId || item.id || idx,
-            warehouse: "Main Warehouse",
-            store: "M. BILAL POS",
+            productId: item.productId || item.id,
+            warehouse: item.warehouseName || "Main Warehouse",
+            store: item.storeName || "M. BILAL POS",
             product: item.name,
             img: item.image || "/assets/img/products/no-product-image.svg",
             category: item.category || "Apparel",
@@ -104,25 +106,27 @@ const LowStock = () => {
     },
 
     {
-      title: "",
+      title: "Actions",
       dataIndex: "actions",
       key: "actions",
-      render: () => (
+      render: (_, record) => (
         <div className="action-table-data">
-          <div className="edit-delete-action">
+          <div className="edit-delete-action d-flex align-items-center gap-1">
+            {record.productId && (
+              <Link
+                className="p-2 border rounded text-primary"
+                to={`/edit-product/${record.productId}`}
+                title="Edit Product & Alert Threshold"
+              >
+                <i className="ti ti-edit fs-15" />
+              </Link>
+            )}
             <Link
-              className="me-2 p-2"
-              to="#"
-              data-bs-toggle="modal"
-              data-bs-target="#edit-stock"
+              className="p-2 border rounded text-success"
+              to="/manage-stocks"
+              title="Restock / Adjust Stock"
             >
-              <i data-feather="edit" className="feather-edit"></i>
-            </Link>
-            <Link data-bs-toggle="modal" data-bs-target="#delete-modal" className="p-2" to="#">
-              <i
-                data-feather="trash-2"
-                className="feather-trash-2"
-              ></i>
+              <i className="ti ti-package fs-15" />
             </Link>
           </div>
         </div>

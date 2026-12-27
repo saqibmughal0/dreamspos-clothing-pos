@@ -7,8 +7,10 @@ import Table from "../../../core/pagination/datatable";
 import CommonFooter from '../../../core/common/footer/commonFooter';
 import { PlusCircle } from 'feather-icons-react/build/IconComponents';
 import { apiClient } from '../../../core/apiClient';
+import { isSuperAdminUser } from '../../../core/utils/rbac';
 
 const Moneytransfer = () => {
+    const isSuperAdmin = isSuperAdminUser();
     const [dataSource, setDataSource] = useState([]);
     const [accounts, setAccounts] = useState([]);
     const [loading, setLoading] = useState(true);
@@ -16,6 +18,10 @@ const Moneytransfer = () => {
     const [form, setForm] = useState({ fromAccountId: '', toAccountId: '', amount: '', notes: '' });
     const [submitting, setSubmitting] = useState(false);
     const [formError, setFormError] = useState(null);
+    const [notice, setNotice] = useState("");
+    const [reverseTarget, setReverseTarget] = useState(null);
+    const [reverseReason, setReverseReason] = useState("");
+    const [reversing, setReversing] = useState(false);
 
     const fetchData = useCallback(async () => {
         setLoading(true);
@@ -29,6 +35,7 @@ const Moneytransfer = () => {
             const accs = accRes.data?.data || [];
             setAccounts(accs);
             setDataSource(items.map((t) => ({
+                id: t.id,
                 key: t.id,
                 Date: new Date(t.date).toLocaleDateString('en-PK'),
                 Reference_Number: t.referenceNumber,
@@ -36,6 +43,7 @@ const Moneytransfer = () => {
                 To_Account: t.toAccountName,
                 Amount: `Rs ${Number(t.amount).toFixed(2)}`,
                 Notes: t.notes || '—',
+                isReversal: String(t.referenceNumber || '').startsWith('REV-'),
             })));
         } catch (err) {
             setError(err?.response?.data?.message || err?.message || 'Failed to load money transfers');
@@ -74,6 +82,27 @@ const Moneytransfer = () => {
         }
     };
 
+    const handleReverseTransfer = async (e) => {
+        e.preventDefault();
+        if (!reverseTarget || reverseReason.trim().length < 3) return;
+        setReversing(true);
+        setError(null);
+        try {
+            const res = await apiClient.post(`/finance/money-transfers/${reverseTarget.id}/reverse`, {
+                reason: reverseReason.trim(),
+            });
+            setNotice(res.data?.message || `Transfer ${reverseTarget.Reference_Number} reversed safely.`);
+            setReverseTarget(null);
+            setReverseReason("");
+            fetchData();
+        } catch (err) {
+            setError(err?.response?.data?.message || "Failed to reverse money transfer.");
+            setReverseTarget(null);
+        } finally {
+            setReversing(false);
+        }
+    };
+
     const columns = [
         { title: "Date", dataIndex: "Date" },
         { title: "Reference Number", dataIndex: "Reference_Number" },
@@ -81,6 +110,26 @@ const Moneytransfer = () => {
         { title: "To Account", dataIndex: "To_Account" },
         { title: "Amount", dataIndex: "Amount" },
         { title: "Notes", dataIndex: "Notes" },
+        ...(isSuperAdmin ? [{
+            title: "Actions",
+            key: "actions",
+            render: (_, record) =>
+                !record.isReversal ? (
+                    <button
+                        type="button"
+                        className="btn btn-sm btn-outline-danger"
+                        title="Reverse Money Transfer (Super Admin)"
+                        onClick={() => {
+                            setReverseReason("");
+                            setReverseTarget(record);
+                        }}
+                    >
+                        <i className="ti ti-rotate-clockwise me-1" /> Reverse
+                    </button>
+                ) : (
+                    <span className="badge bg-light text-muted border">Reversal</span>
+                ),
+        }] : []),
     ];
 
     return (
@@ -107,6 +156,7 @@ const Moneytransfer = () => {
 
                 <div className="card table-list-card">
                     <div className="card-body">
+                        {notice && <div className="alert alert-success py-2 fs-13">{notice}</div>}
                         <div className="table-responsive">
                             {loading && <div className="text-center py-5"><div className="spinner-border text-primary" /></div>}
                             {!loading && error && <div className="alert alert-danger">{error}</div>}
@@ -165,6 +215,43 @@ const Moneytransfer = () => {
                     </div>
                 </div>
             </div>
+
+            {reverseTarget && (
+                <div className="modal fade show d-block" style={{ backgroundColor: "rgba(9, 13, 26, 0.55)", zIndex: 1065 }}>
+                    <div className="modal-dialog modal-dialog-centered">
+                        <div className="modal-content">
+                            <div className="modal-header">
+                                <h5 className="modal-title fw-bold text-danger">Reverse Money Transfer — {reverseTarget.Reference_Number}</h5>
+                                <button type="button" className="btn-close" onClick={() => setReverseTarget(null)} />
+                            </div>
+                            <form onSubmit={handleReverseTransfer}>
+                                <div className="modal-body fs-13">
+                                    <p>
+                                        This will create an offsetting reversal transfer of <strong>{reverseTarget.Amount}</strong> from{" "}
+                                        <strong>{reverseTarget.To_Account}</strong> back to <strong>{reverseTarget.From_Account}</strong> and record the reason in the audit trail.
+                                    </p>
+                                    <label className="form-label fw-medium">Mandatory Reversal Reason *</label>
+                                    <input
+                                        type="text"
+                                        className="form-control"
+                                        placeholder="Enter reason (min 3 characters)"
+                                        value={reverseReason}
+                                        onChange={(e) => setReverseReason(e.target.value)}
+                                        minLength={3}
+                                        required
+                                    />
+                                </div>
+                                <div className="modal-footer">
+                                    <button type="button" className="btn btn-secondary btn-sm" onClick={() => setReverseTarget(null)} disabled={reversing}>Cancel</button>
+                                    <button type="submit" className="btn btn-danger btn-sm" disabled={reversing || reverseReason.trim().length < 3}>
+                                        {reversing ? "Reversing..." : "Confirm Reversal"}
+                                    </button>
+                                </div>
+                            </form>
+                        </div>
+                    </div>
+                </div>
+            )}
         </div>
     );
 };

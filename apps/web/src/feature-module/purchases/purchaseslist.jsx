@@ -9,6 +9,7 @@ import CollapesIcon from "../../core/common/tooltip-content/collapes";
 import ImportPurchases from "../../core/modals/purchases/importpurchases";
 import AddPurchases from "../../core/modals/purchases/addpurchases";
 import { apiClient } from "../../core/apiClient";
+import { getCurrentUser, isSuperAdminUser } from "../../core/utils/rbac";
 import {
   exportPurchasesToPdf,
   exportPurchasesToExcel,
@@ -308,6 +309,51 @@ const PurchasesList = () => {
     }
   };
 
+  const isSuperAdmin = isSuperAdminUser(getCurrentUser());
+  const [editTarget, setEditTarget] = useState(null);
+  const [editForm, setEditForm] = useState({ taxAmount: 0, notes: "", correctionReason: "" });
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [editError, setEditError] = useState("");
+
+  const openEditPurchase = (record) => {
+    setEditError("");
+    setEditTarget(record);
+    setEditForm({
+      taxAmount: Number(record.taxAmount || 0),
+      notes: record.notes || "",
+      correctionReason: "",
+    });
+  };
+
+  const handleSaveEditPurchase = async (e) => {
+    e.preventDefault();
+    if (!editTarget || savingEdit) return;
+    const isUnreceived = ["PENDING", "ORDERED", "DRAFT"].includes(String(editTarget.status || "").toUpperCase());
+    if (!isUnreceived && editForm.correctionReason.trim().length < 3) {
+      setEditError("Please enter a mandatory correction reason (at least 3 characters).");
+      return;
+    }
+    setSavingEdit(true);
+    setEditError("");
+    try {
+      const payload = {
+        notes: editForm.notes,
+        correctionReason: editForm.correctionReason.trim(),
+      };
+      if (isUnreceived) {
+        payload.taxAmount = Number(editForm.taxAmount || 0);
+      }
+      const res = await apiClient.put(`/purchases/${editTarget.id}`, payload);
+      setEditTarget(null);
+      await fetchPurchases({ isRefresh: true });
+      setNotice({ type: "success", text: res.data?.message || `Purchase ${editTarget.reference} updated.` });
+    } catch (err) {
+      setEditError(err?.response?.data?.message || err?.message || "Failed to update purchase.");
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
   const confirmCancelOrDelete = async () => {
     if (!cancelTarget || cancelling) return;
     setCancelling(true);
@@ -437,18 +483,33 @@ const PurchasesList = () => {
                 <i className="ti ti-cash" />
               </Link>
             )}
-            {record.status !== "CANCELLED" && (
+            {isSuperAdmin && (
+              <Link
+                className="me-2 p-2 text-primary"
+                to="#"
+                title="Edit Purchase (Super Admin)"
+                aria-label="Edit Purchase"
+                onClick={(e) => {
+                  e.preventDefault();
+                  openEditPurchase(record);
+                }}
+              >
+                <i className="ti ti-edit" aria-hidden="true" />
+              </Link>
+            )}
+            {isSuperAdmin && record.status !== "CANCELLED" && (
               <Link
                 className="p-2 text-danger"
                 to="#"
-                title="Cancel / Delete"
+                title="Cancel / Delete (Super Admin)"
+                aria-label="Delete Purchase"
                 onClick={(e) => {
                   e.preventDefault();
                   setCancelTarget(record);
                   setCancelReason("");
                 }}
               >
-                <i className="ti ti-trash" />
+                <i className="ti ti-trash" aria-hidden="true" />
               </Link>
             )}
           </div>
@@ -861,6 +922,92 @@ const PurchasesList = () => {
                   {cancelling ? "Processing…" : "Confirm"}
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Super Admin Exclusive Edit Purchase Modal */}
+      {isSuperAdmin && editTarget && (
+        <div
+          className="modal fade show d-block"
+          style={{ backgroundColor: "rgba(9, 13, 26, 0.55)", zIndex: 1065 }}
+          tabIndex={-1}
+          role="dialog"
+        >
+          <div className="modal-dialog modal-lg modal-dialog-centered modal-dialog-scrollable">
+            <div className="modal-content">
+              <div className="modal-header">
+                <div>
+                  <h5 className="modal-title fw-bold mb-0">Edit Purchase — {editTarget.reference}</h5>
+                  <small className="text-muted">Super Admin audited purchase correction</small>
+                </div>
+                <button type="button" className="btn-close" disabled={savingEdit} onClick={() => setEditTarget(null)} />
+              </div>
+              <form onSubmit={handleSaveEditPurchase}>
+                <div className="modal-body small">
+                  {editError && <div className="alert alert-danger py-2">{editError}</div>}
+                  <div className="row g-2 border rounded p-3 bg-light mb-3">
+                    <div className="col-md-4"><strong>Reference:</strong><div>{editTarget.reference}</div></div>
+                    <div className="col-md-4"><strong>Supplier:</strong><div>{editTarget.supplierName}</div></div>
+                    <div className="col-md-4"><strong>Date:</strong><div>{editTarget.date}</div></div>
+                    <div className="col-md-4"><strong>Status:</strong><div>{editTarget.statusLabel}</div></div>
+                    <div className="col-md-4"><strong>Payment Status:</strong><div>{editTarget.paymentStatusLabel}</div></div>
+                    <div className="col-md-4"><strong>Grand Total / Paid / Due:</strong><div>{editTarget.grandTotal} / {editTarget.paid} / {editTarget.due}</div></div>
+                  </div>
+
+                  {!["PENDING", "ORDERED", "DRAFT"].includes(String(editTarget.status || "").toUpperCase()) && (
+                    <div className="alert alert-warning py-2 mb-3">
+                      This purchase is <strong>{editTarget.statusLabel}</strong>. Received quantities and financial totals are locked to protect warehouse stock and supplier ledgers. You may update audited notes below, or use <strong>Purchase Return</strong> / <strong>Cancel</strong> to adjust stock.
+                    </div>
+                  )}
+
+                  {["PENDING", "ORDERED", "DRAFT"].includes(String(editTarget.status || "").toUpperCase()) && (
+                    <div className="mb-3">
+                      <label className="form-label fw-semibold">Tax Amount (Rs)</label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        className="form-control form-control-sm"
+                        value={editForm.taxAmount}
+                        onChange={(e) => setEditForm((p) => ({ ...p, taxAmount: e.target.value }))}
+                      />
+                    </div>
+                  )}
+
+                  <div className="mb-3">
+                    <label className="form-label fw-semibold">Notes / Remarks</label>
+                    <textarea
+                      rows={2}
+                      className="form-control form-control-sm"
+                      value={editForm.notes}
+                      onChange={(e) => setEditForm((p) => ({ ...p, notes: e.target.value }))}
+                    />
+                  </div>
+
+                  <div className="mb-0">
+                    <label className="form-label fw-semibold">
+                      Correction Reason {!["PENDING", "ORDERED", "DRAFT"].includes(String(editTarget.status || "").toUpperCase()) && <span className="text-danger">*</span>}
+                    </label>
+                    <textarea
+                      rows={2}
+                      className="form-control form-control-sm"
+                      required={!["PENDING", "ORDERED", "DRAFT"].includes(String(editTarget.status || "").toUpperCase())}
+                      minLength={3}
+                      placeholder="Enter audit reason for editing this purchase..."
+                      value={editForm.correctionReason}
+                      onChange={(e) => setEditForm((p) => ({ ...p, correctionReason: e.target.value }))}
+                    />
+                  </div>
+                </div>
+                <div className="modal-footer">
+                  <button type="button" className="btn btn-secondary btn-sm" disabled={savingEdit} onClick={() => setEditTarget(null)}>Cancel</button>
+                  <button type="submit" className="btn btn-primary btn-sm" disabled={savingEdit}>
+                    {savingEdit ? "Saving..." : "Save Changes"}
+                  </button>
+                </div>
+              </form>
             </div>
           </div>
         </div>

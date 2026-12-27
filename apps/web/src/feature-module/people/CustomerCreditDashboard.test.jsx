@@ -11,6 +11,8 @@ vi.mock("../../core/apiClient", () => ({
   apiClient: {
     get: (...args) => mockGet(...args),
     post: vi.fn(),
+    put: vi.fn(),
+    delete: vi.fn(),
   },
 }));
 
@@ -103,5 +105,57 @@ describe("CustomerCreditDashboard — Removed Customer Payments Module", () => {
     expect(bodyText).toContain("Receive Customer Payment");
     expect(bodyText).not.toContain("Payment Receipts History");
     expect(bodyText).not.toContain("Customer Payments");
+  });
+
+  it("shows Edit and Delete icons ONLY for genuine Super Admin (hidden for ADMIN, CASHIER, STORE_MANAGER, ACCOUNTANT) and opens populated Edit/Delete modals", async () => {
+    // Non-Super-Admin roles must NEVER see Edit or Delete icons
+    for (const role of ["ADMIN", "CASHIER", "STORE_MANAGER", "ACCOUNTANT"]) {
+      window.localStorage.setItem("user", JSON.stringify({ id: `u-${role}`, role, email: `${role}@pos.local` }));
+      await act(async () => {
+        root.render(
+          <MemoryRouter initialEntries={["/customer-credit?tab=receivables"]}>
+            <CustomerCreditDashboard />
+          </MemoryRouter>
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(container.querySelector('button[aria-label="Edit Credit Account"]')).toBeNull();
+      expect(container.querySelector('button[aria-label="Delete Credit Account"]')).toBeNull();
+    }
+
+    // Genuine Super Admin sees both Edit and Delete icons
+    window.localStorage.setItem(
+      "user",
+      JSON.stringify({ id: "u-sa", role: "SUPER_ADMIN", email: "hmsaqibmughal@gmail.com" })
+    );
+    await act(async () => {
+      root.render(
+        <MemoryRouter initialEntries={["/customer-credit?tab=receivables"]}>
+          <CustomerCreditDashboard />
+        </MemoryRouter>
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const editBtn = container.querySelector('button[aria-label="Edit Credit Account"]');
+    const deleteBtn = container.querySelector('button[aria-label="Delete Credit Account"]');
+    expect(editBtn).not.toBeNull();
+    expect(deleteBtn).not.toBeNull();
+
+    // Open Edit modal -> populated with actual saved values & link to payment/advance corrections
+    await act(async () => {
+      editBtn.click();
+    });
+    expect(container.textContent).toContain("Edit Customer Credit Account — Ali Fabrics");
+    expect(container.textContent).toContain("Correct Payments / Advances");
+
+    // Open Delete modal -> shows Reconciliation Required because balance/advance > 0
+    await act(async () => {
+      deleteBtn.click();
+    });
+    expect(container.textContent).toContain("Delete / Archive Credit Account");
+    expect(container.textContent).toContain("Reconciliation Required");
   });
 });

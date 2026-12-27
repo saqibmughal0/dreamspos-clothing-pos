@@ -104,6 +104,7 @@ export const PosCheckoutSchema = z.object({
   ),
   shippingFee: z.number().nonnegative().default(0),
   payments: z.array(PosPaymentSchema).default([]),
+  saleDate: z.string().trim().nullable().optional(),
   dueDate: z.string().nullable().optional(),
   useAdvanceAmount: z.number().nonnegative().default(0),
   allowCreditOverride: z.boolean().optional(),

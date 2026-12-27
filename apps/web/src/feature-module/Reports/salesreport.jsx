@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useCallback } from "react";
+import { Link } from "react-router-dom";
 import CommonFooter from "../../core/common/footer/commonFooter";
 import { apiClient } from "../../core/apiClient";
-import { getCurrentUser, getEffectiveRole } from "../../core/utils/rbac";
+import { getCurrentUser, getEffectiveRole, isSuperAdminUser } from "../../core/utils/rbac";
 import ReportFilterBar from "./components/ReportFilterBar";
 import ReportSummaryCards from "./components/ReportSummaryCards";
 import {
@@ -449,13 +450,14 @@ const SalesReport = () => {
                     <th className="text-end">Due Amt</th>
                     <th>Payment Method</th>
                     <th>Status</th>
+                    {isSuperAdminUser() && <th className="text-end">Actions</th>}
                   </tr>
                 </thead>
                 <tbody>
                   {loading ? (
-                    <tr><td colSpan={14} className="text-center py-4 text-muted">Loading sales report...</td></tr>
+                    <tr><td colSpan={isSuperAdminUser() ? 15 : 14} className="text-center py-4 text-muted">Loading sales report...</td></tr>
                   ) : rows.length === 0 ? (
-                    <tr><td colSpan={14} className="text-center py-4 text-muted">No sales invoices found for the selected filters.</td></tr>
+                    <tr><td colSpan={isSuperAdminUser() ? 15 : 14} className="text-center py-4 text-muted">No sales invoices found for the selected filters.</td></tr>
                   ) : (
                     rows.map((r) => (
                       <tr key={r.id}>
@@ -477,6 +479,24 @@ const SalesReport = () => {
                             {r.paymentStatus}
                           </span>
                         </td>
+                        {isSuperAdminUser() && (
+                          <td className="text-end text-nowrap">
+                            <Link
+                              to={`/invoice-details?id=${encodeURIComponent(r.id)}`}
+                              className="btn btn-sm btn-outline-primary me-1"
+                              title="View Source Invoice"
+                            >
+                              <i className="ti ti-eye" />
+                            </Link>
+                            <Link
+                              to="/sales-list"
+                              className="btn btn-sm btn-outline-secondary"
+                              title="Manage / Void Sale in Sales List"
+                            >
+                              <i className="ti ti-edit" />
+                            </Link>
+                          </td>
+                        )}
                       </tr>
                     ))
                   )}
@@ -492,7 +512,7 @@ const SalesReport = () => {
                       <td className="text-end">{formatPkr(totals.netTotal)}</td>
                       <td className="text-end text-success">{formatPkr(totals.paidAmount)}</td>
                       <td className="text-end text-danger">{formatPkr(totals.dueAmount)}</td>
-                      <td colSpan={2} />
+                      <td colSpan={isSuperAdminUser() ? 3 : 2} />
                     </tr>
                   </tfoot>
                 )}

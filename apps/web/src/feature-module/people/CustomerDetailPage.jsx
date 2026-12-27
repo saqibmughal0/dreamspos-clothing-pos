@@ -1,8 +1,10 @@
-import React, { useState, useEffect, useCallback } from "react";
-import { useParams, Link } from "react-router-dom";
+import React, { useState, useEffect, useCallback, useMemo } from "react";
+import { useParams, useSearchParams, Link } from "react-router-dom";
 import { apiClient } from "../../core/apiClient";
-import { CustomerPaymentModal, exportPaymentReceiptPdf } from "../../core/modals/CustomerPaymentModal";
+import { CustomerPaymentModal } from "../../core/modals/CustomerPaymentModal";
+import CustomerPaymentReceiptModal, { downloadPaymentReceiptPdf } from "../../core/modals/CustomerPaymentReceiptModal";
 import { generateBrandedReportPdf } from "../../core/utils/reportPdfTemplate";
+import { canManageCustomerCreditSettings, getCurrentUser, isSuperAdminUser } from "../../core/utils/rbac";
 
 const fmtRs = (v) =>
   `Rs ${Number(v || 0).toLocaleString("en-PK", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -18,10 +20,39 @@ const LEDGER_PRESETS = [
   { value: "CUSTOM", label: "Custom Range" },
 ];
 
+const ALLOWED_BASE_TABS = new Set(["OVERVIEW", "SALES", "OUTSTANDING", "PAYMENTS", "LEDGER"]);
+
 const CustomerDetailPage = () => {
   const { id } = useParams();
-  const [activeTab, setActiveTab] = useState("LEDGER");
+  const [searchParams, setSearchParams] = useSearchParams();
+  const currentUser = useMemo(() => getCurrentUser(), []);
+  const canManageCredit = canManageCustomerCreditSettings(currentUser);
+  const isSuperAdmin = isSuperAdminUser(currentUser);
+
+  const resolveInitialTab = () => {
+    const raw = String(searchParams.get("tab") || "").trim().toUpperCase();
+    if (raw === "SETTINGS") {
+      return canManageCredit ? "SETTINGS" : "OVERVIEW";
+    }
+    if (ALLOWED_BASE_TABS.has(raw)) return raw;
+    return "LEDGER";
+  };
+
+  const [activeTab, setActiveTab] = useState(resolveInitialTab);
   const [loading, setLoading] = useState(true);
+
+  // Enforce navigation protection if URL/query parameter or state targets restricted SETTINGS tab
+  useEffect(() => {
+    const raw = String(searchParams.get("tab") || "").trim().toUpperCase();
+    if (!canManageCredit && (raw === "SETTINGS" || activeTab === "SETTINGS")) {
+      setActiveTab("OVERVIEW");
+      if (raw === "SETTINGS") {
+        const next = new URLSearchParams(searchParams);
+        next.set("tab", "OVERVIEW");
+        setSearchParams(next, { replace: true });
+      }
+    }
+  }, [canManageCredit, searchParams, activeTab, setSearchParams]);
   const [profile, setProfile] = useState(null);
   const [salesHistory, setSalesHistory] = useState([]);
   const [outstandingInvoices, setOutstandingInvoices] = useState([]);
@@ -41,6 +72,19 @@ const CustomerDetailPage = () => {
   const [refundForm, setRefundForm] = useState({ amount: "", paymentMethod: "CASH", reason: "" });
 
   const [paymentModalOpen, setPaymentModalOpen] = useState(false);
+  const [receiptTarget, setReceiptTarget] = useState(null);
+  const [reversePayTarget, setReversePayTarget] = useState(null);
+  const [reversePayReason, setReversePayReason] = useState("");
+  const [correctPayTarget, setCorrectPayTarget] = useState(null);
+  const [correctPayForm, setCorrectPayForm] = useState({
+    correctedAmount: "",
+    paymentMethod: "CASH",
+    referenceNumber: "",
+    correctionReason: "",
+  });
+  const [reverseLedgerTarget, setReverseLedgerTarget] = useState(null);
+  const [reverseLedgerReason, setReverseLedgerReason] = useState("");
+  const [businessSettings, setBusinessSettings] = useState(null);
   const [saving, setSaving] = useState(false);
   const [statusMsg, setStatusMsg] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
@@ -100,11 +144,21 @@ const CustomerDetailPage = () => {
   }, [fetchAll]);
 
   useEffect(() => {
+    apiClient
+      .get("/settings")
+      .then((res) => {
+        if (res.data?.success && res.data?.data) setBusinessSettings(res.data.data);
+      })
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
     fetchLedger();
   }, [fetchLedger]);
 
   const handleSaveCreditSettings = async (e) => {
     e.preventDefault();
+    if (!canManageCredit) return;
     setSaving(true);
     setErrorMsg("");
     try {
@@ -132,6 +186,7 @@ const CustomerDetailPage = () => {
 
   const handlePostAdjustment = async (e) => {
     e.preventDefault();
+    if (!canManageCredit) return;
     if (!adjForm.amount || !adjForm.reason.trim()) return;
     setSaving(true);
     setErrorMsg("");
@@ -154,6 +209,7 @@ const CustomerDetailPage = () => {
 
   const handleRefundAdvance = async (e) => {
     e.preventDefault();
+    if (!canManageCredit) return;
     if (!refundForm.amount || !refundForm.reason.trim()) return;
     setSaving(true);
     setErrorMsg("");
@@ -169,6 +225,27 @@ const CustomerDetailPage = () => {
       fetchLedger();
     } catch (err) {
       setErrorMsg(err?.response?.data?.message || "Failed to refund customer advance.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleReversePayment = async (e) => {
+    e.preventDefault();
+    if (!isSuperAdmin || !reversePayTarget || reversePayReason.trim().length < 3) return;
+    setSaving(true);
+    setErrorMsg("");
+    try {
+      await apiClient.post(`/customer-credit/payments/${reversePayTarget.id}/reverse`, {
+        reason: reversePayReason.trim(),
+      });
+      setStatusMsg(`Payment receipt ${reversePayTarget.receiptNumber} reversed safely.`);
+      setReversePayTarget(null);
+      setReversePayReason("");
+      fetchAll();
+      fetchLedger();
+    } catch (err) {
+      setErrorMsg(err?.response?.data?.message || "Failed to reverse customer payment.");
     } finally {
       setSaving(false);
     }
@@ -353,7 +430,7 @@ const CustomerDetailPage = () => {
           </div>
         </div>
 
-        {/* 6 Profile Tabs */}
+        {/* Profile Tabs (Credit Settings & Adjustments strictly hidden for Cashiers) */}
         <ul className="nav nav-tabs mb-3">
           {[
             { key: "OVERVIEW", label: "Overview" },
@@ -361,7 +438,9 @@ const CustomerDetailPage = () => {
             { key: "OUTSTANDING", label: `Outstanding Invoices (${outstandingInvoices.length})` },
             { key: "PAYMENTS", label: `Payment History (${payments.length})` },
             { key: "LEDGER", label: "Customer Lifetime Ledger" },
-            { key: "SETTINGS", label: "Credit Settings & Adjustments" },
+            ...(canManageCredit
+              ? [{ key: "SETTINGS", label: "Credit Settings & Adjustments" }]
+              : []),
           ].map((t) => (
             <li className="nav-item" key={t.key}>
               <button
@@ -414,7 +493,7 @@ const CustomerDetailPage = () => {
                       salesHistory.map((s) => (
                         <tr key={s.id}>
                           <td className="fw-semibold">{s.invoiceNumber}</td>
-                          <td>{new Date(s.createdAt).toLocaleDateString()}</td>
+                          <td>{new Date(s.saleDate || s.createdAt).toLocaleDateString()}</td>
                           <td className="text-end">{fmtRs(s.totalAmount)}</td>
                           <td className="text-end text-success">{fmtRs(s.paidAmount)}</td>
                           <td className="text-end text-danger fw-semibold">{fmtRs(s.dueAmount)}</td>
@@ -452,7 +531,7 @@ const CustomerDetailPage = () => {
                       outstandingInvoices.map((inv) => (
                         <tr key={inv.id}>
                           <td className="fw-semibold">{inv.invoiceNumber}</td>
-                          <td>{new Date(inv.createdAt).toLocaleDateString()}</td>
+                          <td>{new Date(inv.saleDate || inv.createdAt).toLocaleDateString()}</td>
                           <td>{inv.dueDate ? new Date(inv.dueDate).toLocaleDateString() : "No Due Date"}</td>
                           <td className="text-end">{fmtRs(inv.totalAmount)}</td>
                           <td className="text-end text-success">{fmtRs(inv.paidAmount)}</td>
@@ -500,9 +579,57 @@ const CustomerDetailPage = () => {
                           <td className="text-end">{fmtRs(p.newBalance)}</td>
                           <td><span className={`badge ${p.status === "POSTED" ? "bg-success" : p.status === "PENDING" ? "bg-warning" : "bg-danger"}`}>{p.status}</span></td>
                           <td className="text-end">
-                            <button type="button" className="btn btn-sm btn-outline-primary" onClick={() => exportPaymentReceiptPdf(p)}>
-                              <i className="ti ti-file-type-pdf me-1" /> PDF
-                            </button>
+                            <div className="d-inline-flex gap-1">
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-outline-dark"
+                                title="View / Print A4 Receipt"
+                                onClick={() => setReceiptTarget(p)}
+                              >
+                                <i className="ti ti-printer me-1" /> Print
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-outline-primary"
+                                title="Download A4 PDF Receipt"
+                                onClick={() => downloadPaymentReceiptPdf(p, businessSettings, customer)}
+                              >
+                                <i className="ti ti-file-type-pdf me-1" /> PDF
+                              </button>
+                              {isSuperAdmin && p.status === "POSTED" && (
+                                <>
+                                  <button
+                                    type="button"
+                                    className="btn btn-sm btn-outline-primary"
+                                    title="Correct Payment / Advance Amount (Super Admin)"
+                                    aria-label="Correct Payment"
+                                    onClick={() => {
+                                      setCorrectPayTarget(p);
+                                      setCorrectPayForm({
+                                        correctedAmount: String(Number(p.amount || 0)),
+                                        paymentMethod: p.paymentMethod || "CASH",
+                                        referenceNumber: p.referenceNumber || "",
+                                        correctionReason: "",
+                                      });
+                                    }}
+                                  >
+                                    <i className="ti ti-edit" aria-hidden="true" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn btn-sm btn-outline-danger"
+                                    title="Reverse Payment (Super Admin)"
+                                    aria-label="Reverse Payment"
+                                    onClick={() => {
+                                      setReversePayReason("");
+                                      setReversePayTarget(p);
+                                    }}
+                                  >
+                                    <i className="ti ti-rotate-clockwise me-1" /> Reverse
+                                  </button>
+                                </>
+                              )}
+                            </div>
                           </td>
                         </tr>
                       ))
@@ -570,6 +697,7 @@ const CustomerDetailPage = () => {
                       <th className="text-end">Debit (Rs)</th>
                       <th className="text-end">Credit (Rs)</th>
                       <th className="text-end">Running Balance</th>
+                      {isSuperAdmin && <th className="text-end">Action</th>}
                     </tr>
                   </thead>
                   <tbody>
@@ -578,22 +706,50 @@ const CustomerDetailPage = () => {
                       <td className="text-end">-</td>
                       <td className="text-end">-</td>
                       <td className="text-end">{fmtRs(ledger?.openingBalance || 0)}</td>
+                      {isSuperAdmin && <td />}
                     </tr>
                     {(ledger?.entries || []).length === 0 ? (
-                      <tr><td colSpan={8} className="text-center py-4 text-muted">No ledger transactions found for the selected filter.</td></tr>
+                      <tr><td colSpan={isSuperAdmin ? 9 : 8} className="text-center py-4 text-muted">No ledger transactions found for the selected filter.</td></tr>
                     ) : (
-                      ledger.entries.map((e) => (
-                        <tr key={e.id}>
-                          <td>{new Date(e.effectiveDate).toLocaleDateString()}</td>
-                          <td><span className="badge bg-light text-dark border">{e.entryType}</span></td>
-                          <td className="fw-semibold">{e.referenceNumber}</td>
-                          <td>{e.description}</td>
-                          <td>{e.paymentMethod || "-"}</td>
-                          <td className="text-end text-danger">{e.debit > 0 ? fmtRs(e.debit) : "-"}</td>
-                          <td className="text-end text-success">{e.credit > 0 ? fmtRs(e.credit) : "-"}</td>
-                          <td className="text-end fw-bold">{fmtRs(e.runningBalance)}</td>
-                        </tr>
-                      ))
+                      ledger.entries.map((e) => {
+                        const reversibleType = [
+                          "PAYMENT_RECEIPT",
+                          "ADVANCE_DEPOSIT",
+                          "DEBIT_ADJUSTMENT",
+                          "CREDIT_ADJUSTMENT",
+                          "OPENING_BALANCE",
+                        ].includes(String(e.entryType || "").toUpperCase());
+                        return (
+                          <tr key={e.id}>
+                            <td>{new Date(e.effectiveDate).toLocaleDateString()}</td>
+                            <td><span className="badge bg-light text-dark border">{e.entryType}</span></td>
+                            <td className="fw-semibold">{e.referenceNumber}</td>
+                            <td>{e.description}</td>
+                            <td>{e.paymentMethod || "-"}</td>
+                            <td className="text-end text-danger">{e.debit > 0 ? fmtRs(e.debit) : "-"}</td>
+                            <td className="text-end text-success">{e.credit > 0 ? fmtRs(e.credit) : "-"}</td>
+                            <td className="text-end fw-bold">{fmtRs(e.runningBalance)}</td>
+                            {isSuperAdmin && (
+                              <td className="text-end">
+                                {reversibleType && (
+                                  <button
+                                    type="button"
+                                    className="btn btn-sm btn-outline-danger py-0 px-2"
+                                    title="Reverse Ledger Transaction (Super Admin)"
+                                    aria-label="Reverse Ledger Entry"
+                                    onClick={() => {
+                                      setReverseLedgerReason("");
+                                      setReverseLedgerTarget(e);
+                                    }}
+                                  >
+                                    <i className="ti ti-rotate-clockwise" aria-hidden="true" />
+                                  </button>
+                                )}
+                              </td>
+                            )}
+                          </tr>
+                        );
+                      })
                     )}
                     {ledger && (
                       <tr className="table-light fw-bold">
@@ -601,6 +757,7 @@ const CustomerDetailPage = () => {
                         <td className="text-end text-danger">{fmtRs(ledger.totalDebit)}</td>
                         <td className="text-end text-success">{fmtRs(ledger.totalCredit)}</td>
                         <td className="text-end text-primary">{fmtRs(ledger.closingBalance)}</td>
+                        {isSuperAdmin && <td />}
                       </tr>
                     )}
                   </tbody>
@@ -610,7 +767,7 @@ const CustomerDetailPage = () => {
           </div>
         )}
 
-        {activeTab === "SETTINGS" && (
+        {canManageCredit && activeTab === "SETTINGS" && (
           <div className="row g-4">
             <div className="col-lg-7">
               <div className="card">
@@ -836,6 +993,203 @@ const CustomerDetailPage = () => {
           fetchLedger();
         }}
       />
+
+      {receiptTarget && (
+        <CustomerPaymentReceiptModal
+          payment={receiptTarget}
+          fallbackCustomer={customer}
+          businessSettings={businessSettings}
+          onClose={() => setReceiptTarget(null)}
+        />
+      )}
+
+      {isSuperAdmin && correctPayTarget && (
+        <div className="modal fade show d-block" style={{ backgroundColor: "rgba(9, 13, 26, 0.55)", zIndex: 1065 }}>
+          <div className="modal-dialog modal-dialog-centered">
+            <div className="modal-content">
+              <div className="modal-header">
+                <div>
+                  <h5 className="modal-title fw-bold mb-0">Correct Payment / Advance — {correctPayTarget.receiptNumber}</h5>
+                  <small className="text-muted">Super Admin audited reverse-and-replace workflow</small>
+                </div>
+                <button type="button" className="btn-close" onClick={() => setCorrectPayTarget(null)} />
+              </div>
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  setSaving(true);
+                  setErrorMsg("");
+                  try {
+                    const res = await apiClient.put(`/customer-credit/payments/${correctPayTarget.id}/correct`, {
+                      correctedAmount: Number(correctPayForm.correctedAmount),
+                      paymentMethod: correctPayForm.paymentMethod,
+                      referenceNumber: correctPayForm.referenceNumber,
+                      correctionReason: correctPayForm.correctionReason.trim(),
+                    });
+                    setCorrectPayTarget(null);
+                    setStatusMsg(res.data?.message || "Payment corrected safely.");
+                    await fetchAll();
+                    await fetchLedger();
+                  } catch (err) {
+                    setErrorMsg(err?.response?.data?.message || "Failed to correct payment.");
+                  } finally {
+                    setSaving(false);
+                  }
+                }}
+              >
+                <div className="modal-body fs-13">
+                  <div className="bg-light border rounded p-2 mb-3">
+                    <div>Original Amount: <strong>{fmtRs(correctPayTarget.amount)}</strong></div>
+                    {Number(correctPayTarget.advanceAmount || 0) > 0 && (
+                      <div>Advance Portion: <strong className="text-primary">{fmtRs(correctPayTarget.advanceAmount)}</strong></div>
+                    )}
+                    <div>
+                      Difference:{" "}
+                      <strong className={Number(correctPayForm.correctedAmount || 0) - Number(correctPayTarget.amount || 0) < 0 ? "text-danger" : "text-success"}>
+                        {fmtRs(Number(correctPayForm.correctedAmount || 0) - Number(correctPayTarget.amount || 0))}
+                      </strong>
+                    </div>
+                  </div>
+                  <div className="mb-2">
+                    <label className="form-label fw-medium">Corrected Amount (Rs, 0 = Full Reversal) *</label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      className="form-control form-control-sm"
+                      value={correctPayForm.correctedAmount}
+                      onChange={(e) => setCorrectPayForm((p) => ({ ...p, correctedAmount: e.target.value }))}
+                      required
+                    />
+                  </div>
+                  <div className="mb-2">
+                    <label className="form-label fw-medium">Reference #</label>
+                    <input
+                      type="text"
+                      className="form-control form-control-sm"
+                      value={correctPayForm.referenceNumber}
+                      onChange={(e) => setCorrectPayForm((p) => ({ ...p, referenceNumber: e.target.value }))}
+                    />
+                  </div>
+                  <div className="mb-0">
+                    <label className="form-label fw-medium">Mandatory Correction Reason *</label>
+                    <textarea
+                      rows={2}
+                      className="form-control form-control-sm"
+                      minLength={3}
+                      placeholder="e.g. Entered 133,000 instead of 13,300"
+                      value={correctPayForm.correctionReason}
+                      onChange={(e) => setCorrectPayForm((p) => ({ ...p, correctionReason: e.target.value }))}
+                      required
+                    />
+                  </div>
+                </div>
+                <div className="modal-footer">
+                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => setCorrectPayTarget(null)} disabled={saving}>Cancel</button>
+                  <button type="submit" className="btn btn-primary btn-sm" disabled={saving || correctPayForm.correctionReason.trim().length < 3}>
+                    {saving ? "Applying..." : "Apply Audited Correction"}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {isSuperAdmin && reverseLedgerTarget && (
+        <div className="modal fade show d-block" style={{ backgroundColor: "rgba(9, 13, 26, 0.55)", zIndex: 1065 }}>
+          <div className="modal-dialog modal-dialog-centered">
+            <div className="modal-content">
+              <div className="modal-header">
+                <h5 className="modal-title fw-bold text-danger">
+                  Reverse Ledger Entry — {reverseLedgerTarget.referenceNumber}
+                </h5>
+                <button type="button" className="btn-close" onClick={() => setReverseLedgerTarget(null)} />
+              </div>
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  setSaving(true);
+                  setErrorMsg("");
+                  try {
+                    const res = await apiClient.post(`/customer-credit/ledger/${reverseLedgerTarget.id}/reverse`, {
+                      reason: reverseLedgerReason.trim(),
+                    });
+                    setReverseLedgerTarget(null);
+                    setStatusMsg(res.data?.message || "Ledger transaction reversed safely.");
+                    await fetchAll();
+                    await fetchLedger();
+                  } catch (err) {
+                    setErrorMsg(err?.response?.data?.message || "Failed to reverse ledger entry.");
+                  } finally {
+                    setSaving(false);
+                  }
+                }}
+              >
+                <div className="modal-body fs-13">
+                  <p>
+                    This will post an audited offsetting reversal for <strong>{reverseLedgerTarget.entryType}</strong> ({reverseLedgerTarget.referenceNumber}) without deleting historical ledger records.
+                  </p>
+                  <label className="form-label fw-medium">Mandatory Reversal Reason *</label>
+                  <input
+                    type="text"
+                    className="form-control"
+                    minLength={3}
+                    placeholder="Enter reason (min 3 characters)"
+                    value={reverseLedgerReason}
+                    onChange={(e) => setReverseLedgerReason(e.target.value)}
+                    required
+                  />
+                </div>
+                <div className="modal-footer">
+                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => setReverseLedgerTarget(null)} disabled={saving}>Cancel</button>
+                  <button type="submit" className="btn btn-danger btn-sm" disabled={saving || reverseLedgerReason.trim().length < 3}>
+                    {saving ? "Reversing..." : "Confirm Reversal"}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {isSuperAdmin && reversePayTarget && (
+        <div className="modal fade show d-block" style={{ backgroundColor: "rgba(9, 13, 26, 0.55)", zIndex: 1065 }}>
+          <div className="modal-dialog modal-dialog-centered">
+            <div className="modal-content">
+              <div className="modal-header">
+                <h5 className="modal-title fw-bold text-danger">
+                  Reverse Payment — {reversePayTarget.receiptNumber}
+                </h5>
+                <button type="button" className="btn-close" onClick={() => setReversePayTarget(null)} />
+              </div>
+              <form onSubmit={handleReversePayment}>
+                <div className="modal-body fs-13">
+                  <p>
+                    This will safely reverse payment <strong>{reversePayTarget.receiptNumber}</strong> ({fmtRs(reversePayTarget.amount)}), restore affected invoice dues and customer balance, and log an audit reversal entry.
+                  </p>
+                  <label className="form-label fw-medium">Mandatory Reversal Reason *</label>
+                  <input
+                    type="text"
+                    className="form-control"
+                    minLength={3}
+                    placeholder="Enter reason (min 3 characters)"
+                    value={reversePayReason}
+                    onChange={(e) => setReversePayReason(e.target.value)}
+                    required
+                  />
+                </div>
+                <div className="modal-footer">
+                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => setReversePayTarget(null)} disabled={saving}>Cancel</button>
+                  <button type="submit" className="btn btn-danger btn-sm" disabled={saving || reversePayReason.trim().length < 3}>
+                    {saving ? "Reversing..." : "Confirm Reversal"}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

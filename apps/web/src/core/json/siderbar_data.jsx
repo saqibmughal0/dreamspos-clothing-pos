@@ -329,13 +329,6 @@ export const SidebarData = [
         submenu: false,
       },
       {
-        label: "Customer Credit",
-        link: route.customercredit,
-        icon: 'cash-banknote',
-        showSubRoute: false,
-        submenu: false,
-      },
-      {
         label: "Billers",
         link: "/billers",
         icon: 'user-up',

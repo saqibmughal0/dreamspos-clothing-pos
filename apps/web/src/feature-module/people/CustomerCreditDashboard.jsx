@@ -3,11 +3,13 @@ import { Link, useSearchParams } from "react-router-dom";
 import { apiClient } from "../../core/apiClient";
 import { CustomerPaymentModal } from "../../core/modals/CustomerPaymentModal";
 import { generateBrandedReportPdf } from "../../core/utils/reportPdfTemplate";
+import { getCurrentUser, isSuperAdminUser } from "../../core/utils/rbac";
 
 const fmtRs = (v) =>
   `Rs ${Number(v || 0).toLocaleString("en-PK", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 const CustomerCreditDashboard = () => {
+  const isSuperAdmin = isSuperAdminUser(getCurrentUser());
   const [searchParams, setSearchParams] = useSearchParams();
   const resolveTabFromQuery = (raw) => {
     const t = String(raw || "").toLowerCase();
@@ -41,6 +43,91 @@ const CustomerCreditDashboard = () => {
   const [selectedCustomer, setSelectedCustomer] = useState(null);
   const [statusMessage, setStatusMessage] = useState("");
   const [errorMessage, setErrorMessage] = useState("");
+
+  // Super Admin Exclusive Edit & Delete/Archive Credit Account Modals
+  const [editTarget, setEditTarget] = useState(null);
+  const [editForm, setEditForm] = useState({
+    creditLimit: 0,
+    creditAccountStatus: "ACTIVE",
+    paymentTerms: "",
+    defaultDueDays: 30,
+    creditNotes: "",
+    correctionReason: "",
+  });
+  const [editError, setEditError] = useState("");
+  const [savingEdit, setSavingEdit] = useState(false);
+
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleteReason, setDeleteReason] = useState("");
+  const [deleteError, setDeleteError] = useState("");
+  const [deletingAccount, setDeletingAccount] = useState(false);
+
+  const openEditAccount = (c) => {
+    setEditError("");
+    setEditTarget(c);
+    setEditForm({
+      creditLimit: Number(c.creditLimit || 0),
+      creditAccountStatus: c.accountStatus || "ACTIVE",
+      paymentTerms: c.paymentTerms || "",
+      defaultDueDays: Number(c.defaultDueDays ?? 30),
+      creditNotes: c.creditNotes || "",
+      correctionReason: "",
+    });
+  };
+
+  const handleSaveEditAccount = async (e) => {
+    e.preventDefault();
+    if (!editTarget || savingEdit) return;
+    if (editForm.correctionReason.trim().length < 3) {
+      setEditError("Please enter a mandatory correction reason (at least 3 characters).");
+      return;
+    }
+    setSavingEdit(true);
+    setEditError("");
+    try {
+      const res = await apiClient.put(`/customer-credit/customers/${editTarget.id}/account`, {
+        creditLimit: Number(editForm.creditLimit || 0),
+        creditAccountStatus: editForm.creditAccountStatus,
+        paymentTerms: editForm.paymentTerms,
+        defaultDueDays: Number(editForm.defaultDueDays || 0),
+        creditNotes: editForm.creditNotes,
+        correctionReason: editForm.correctionReason.trim(),
+      });
+      setEditTarget(null);
+      setStatusMessage(res.data?.message || `Credit account for ${editTarget.name} updated.`);
+      await fetchDashboard();
+      if (activeTab === "REPORTS") await fetchReport(reportType);
+    } catch (err) {
+      setEditError(err?.response?.data?.message || "Failed to update customer credit account.");
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
+  const handleConfirmDeleteAccount = async (e) => {
+    e.preventDefault();
+    if (!deleteTarget || deletingAccount) return;
+    if (deleteReason.trim().length < 3) {
+      setDeleteError("A mandatory reason (at least 3 characters) is required.");
+      return;
+    }
+    setDeletingAccount(true);
+    setDeleteError("");
+    try {
+      const res = await apiClient.delete(`/customer-credit/customers/${deleteTarget.id}/account`, {
+        data: { reason: deleteReason.trim() },
+      });
+      setDeleteTarget(null);
+      setDeleteReason("");
+      setStatusMessage(res.data?.message || `Credit account for ${deleteTarget.name} updated.`);
+      await fetchDashboard();
+      if (activeTab === "REPORTS") await fetchReport(reportType);
+    } catch (err) {
+      setDeleteError(err?.response?.data?.message || "Failed to deactivate/archive credit account.");
+    } finally {
+      setDeletingAccount(false);
+    }
+  };
 
   const fetchDashboard = useCallback(async () => {
     setLoading(true);
@@ -371,7 +458,7 @@ const CustomerCreditDashboard = () => {
                             </span>
                           </td>
                           <td className="text-end">
-                            <div className="d-inline-flex gap-1">
+                            <div className="d-inline-flex gap-1 flex-nowrap">
                               <Link to={`/customers/${c.id}`} className="btn btn-sm btn-outline-primary" title="View Ledger & Profile">
                                 <i className="ti ti-book" />
                               </Link>
@@ -386,6 +473,32 @@ const CustomerCreditDashboard = () => {
                               >
                                 <i className="ti ti-cash" />
                               </button>
+                              {isSuperAdmin && (
+                                <>
+                                  <button
+                                    type="button"
+                                    className="btn btn-sm btn-outline-primary"
+                                    title="Edit Credit Account (Super Admin)"
+                                    aria-label="Edit Credit Account"
+                                    onClick={() => openEditAccount(c)}
+                                  >
+                                    <i className="ti ti-edit" aria-hidden="true" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn btn-sm btn-outline-danger"
+                                    title="Delete / Archive Credit Account (Super Admin)"
+                                    aria-label="Delete Credit Account"
+                                    onClick={() => {
+                                      setDeleteError("");
+                                      setDeleteReason("");
+                                      setDeleteTarget(c);
+                                    }}
+                                  >
+                                    <i className="ti ti-trash" aria-hidden="true" />
+                                  </button>
+                                </>
+                              )}
                             </div>
                           </td>
                         </tr>
@@ -439,6 +552,7 @@ const CustomerCreditDashboard = () => {
                           <th className="text-end">Due Amount</th>
                           <th>Days Overdue</th>
                           <th>Bucket</th>
+                          {isSuperAdmin && <th className="text-end">Action</th>}
                         </tr>
                       </thead>
                       <tbody>
@@ -450,6 +564,19 @@ const CustomerCreditDashboard = () => {
                             <td className="text-end fw-bold">{fmtRs(r.dueAmount)}</td>
                             <td>{r.daysOverdue}</td>
                             <td><span className="badge bg-secondary">{r.bucket}</span></td>
+                            {isSuperAdmin && (
+                              <td className="text-end">
+                                {r.customerId && (
+                                  <Link
+                                    to={`/customers/${r.customerId}?tab=LEDGER`}
+                                    className="btn btn-sm btn-outline-primary py-0 px-2"
+                                    title="Open Customer Ledger & Corrections"
+                                  >
+                                    <i className="ti ti-edit" />
+                                  </Link>
+                                )}
+                              </td>
+                            )}
                           </tr>
                         ))}
                       </tbody>
@@ -498,6 +625,195 @@ const CustomerCreditDashboard = () => {
           fetchDashboard();
         }}
       />
+
+      {/* Super Admin Exclusive Edit Customer Credit Account Modal */}
+      {isSuperAdmin && editTarget && (
+        <div className="modal fade show d-block" style={{ backgroundColor: "rgba(9, 13, 26, 0.55)", zIndex: 1065 }}>
+          <div className="modal-dialog modal-lg modal-dialog-centered modal-dialog-scrollable">
+            <div className="modal-content">
+              <div className="modal-header">
+                <div>
+                  <h5 className="modal-title fw-bold mb-0">Edit Customer Credit Account — {editTarget.name}</h5>
+                  <small className="text-muted">Super Admin credit settings &amp; ledger correction gateway</small>
+                </div>
+                <button type="button" className="btn-close" disabled={savingEdit} onClick={() => setEditTarget(null)} />
+              </div>
+              <form onSubmit={handleSaveEditAccount}>
+                <div className="modal-body">
+                  {editError && <div className="alert alert-danger py-2 small">{editError}</div>}
+
+                  <div className="row g-2 small border rounded p-3 bg-light mb-3">
+                    <div className="col-md-4"><strong>Customer Code:</strong><div>{editTarget.code || "—"}</div></div>
+                    <div className="col-md-4"><strong>Customer Name:</strong><div>{editTarget.name}</div></div>
+                    <div className="col-md-4"><strong>Phone Number:</strong><div>{editTarget.phone || "—"}</div></div>
+                    <div className="col-md-3"><strong>Total Purchases:</strong><div>{fmtRs(editTarget.totalPurchases)}</div></div>
+                    <div className="col-md-3"><strong>Total Received:</strong><div className="text-success fw-semibold">{fmtRs(editTarget.totalReceivedPayments)}</div></div>
+                    <div className="col-md-3"><strong>Outstanding:</strong><div className="text-danger fw-bold">{fmtRs(editTarget.outstandingBalance)}</div></div>
+                    <div className="col-md-3"><strong>Available Advance:</strong><div className="text-primary fw-bold">{fmtRs(editTarget.advanceBalance)}</div></div>
+                  </div>
+
+                  <div className="alert alert-info py-2 small d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3">
+                    <span>
+                      Calculated balances are derived from authoritative transactions. To correct an incorrect payment, advance, or ledger entry:
+                    </span>
+                    <Link
+                      to={`/customers/${editTarget.id}?tab=PAYMENTS`}
+                      className="btn btn-sm btn-outline-primary"
+                      onClick={() => setEditTarget(null)}
+                    >
+                      Correct Payments / Advances &rarr;
+                    </Link>
+                  </div>
+
+                  <div className="row g-3 mb-3">
+                    <div className="col-md-4">
+                      <label className="form-label small fw-semibold">Credit Limit (Rs, 0 = Unlimited)</label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        className="form-control form-control-sm"
+                        value={editForm.creditLimit}
+                        onChange={(e) => setEditForm((p) => ({ ...p, creditLimit: e.target.value }))}
+                      />
+                    </div>
+                    <div className="col-md-4">
+                      <label className="form-label small fw-semibold">Credit Account Status</label>
+                      <select
+                        className="form-select form-select-sm"
+                        value={editForm.creditAccountStatus}
+                        onChange={(e) => setEditForm((p) => ({ ...p, creditAccountStatus: e.target.value }))}
+                      >
+                        <option value="ACTIVE">ACTIVE</option>
+                        <option value="ON_HOLD">ON_HOLD</option>
+                        <option value="BLOCKED">BLOCKED</option>
+                      </select>
+                    </div>
+                    <div className="col-md-4">
+                      <label className="form-label small fw-semibold">Payment Terms</label>
+                      <input
+                        type="text"
+                        className="form-control form-control-sm"
+                        placeholder="e.g. Net 30 Days"
+                        value={editForm.paymentTerms}
+                        onChange={(e) => setEditForm((p) => ({ ...p, paymentTerms: e.target.value }))}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="mb-3">
+                    <label className="form-label small fw-semibold">Notes / Remarks</label>
+                    <textarea
+                      rows={2}
+                      className="form-control form-control-sm"
+                      value={editForm.creditNotes}
+                      onChange={(e) => setEditForm((p) => ({ ...p, creditNotes: e.target.value }))}
+                    />
+                  </div>
+
+                  <div className="mb-0">
+                    <label className="form-label small fw-semibold">
+                      Correction Reason <span className="text-danger">*</span>
+                    </label>
+                    <textarea
+                      rows={2}
+                      className="form-control form-control-sm"
+                      required
+                      minLength={3}
+                      placeholder="Enter mandatory audit reason..."
+                      value={editForm.correctionReason}
+                      onChange={(e) => setEditForm((p) => ({ ...p, correctionReason: e.target.value }))}
+                    />
+                  </div>
+                </div>
+                <div className="modal-footer">
+                  <button type="button" className="btn btn-secondary btn-sm" disabled={savingEdit} onClick={() => setEditTarget(null)}>Cancel</button>
+                  <button type="submit" className="btn btn-primary btn-sm" disabled={savingEdit}>
+                    {savingEdit ? "Saving..." : "Save Changes"}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Super Admin Exclusive Delete / Archive Customer Credit Account Modal */}
+      {isSuperAdmin && deleteTarget && (
+        <div className="modal fade show d-block" style={{ backgroundColor: "rgba(9, 13, 26, 0.55)", zIndex: 1065 }}>
+          <div className="modal-dialog modal-dialog-centered">
+            <div className="modal-content">
+              <div className="modal-header">
+                <div>
+                  <h5 className="modal-title fw-bold text-danger mb-0">Delete / Archive Credit Account</h5>
+                  <small className="text-muted">Super Admin controlled credit account management</small>
+                </div>
+                <button type="button" className="btn-close" disabled={deletingAccount} onClick={() => setDeleteTarget(null)} />
+              </div>
+              <form onSubmit={handleConfirmDeleteAccount}>
+                <div className="modal-body">
+                  {deleteError && <div className="alert alert-danger py-2 small">{deleteError}</div>}
+
+                  <div className="small bg-light border rounded p-2 mb-3">
+                    <div><span className="text-muted">Customer Code:</span> <strong>{deleteTarget.code || "—"}</strong></div>
+                    <div><span className="text-muted">Customer Name:</span> <strong>{deleteTarget.name}</strong></div>
+                    <div><span className="text-muted">Outstanding Balance:</span> <strong className="text-danger">{fmtRs(deleteTarget.outstandingBalance)}</strong></div>
+                    <div><span className="text-muted">Available Advance:</span> <strong className="text-primary">{fmtRs(deleteTarget.advanceBalance)}</strong></div>
+                  </div>
+
+                  {Number(deleteTarget.outstandingBalance || 0) > 0 || Number(deleteTarget.advanceBalance || 0) > 0 ? (
+                    <div className="alert alert-warning py-2 small mb-3">
+                      <strong>Reconciliation Required:</strong> This account has a non-zero Outstanding Balance or Available Advance. Reconcile or reverse payments/advances in the customer ledger before archiving.
+                      <div className="mt-2">
+                        <Link
+                          to={`/customers/${deleteTarget.id}?tab=PAYMENTS`}
+                          className="btn btn-sm btn-outline-primary"
+                          onClick={() => setDeleteTarget(null)}
+                        >
+                          Open Customer Payments &amp; Advances &rarr;
+                        </Link>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="alert alert-info py-2 small mb-3">
+                      <strong>Impact:</strong> This will safely deactivate or archive the credit account configuration while preserving the customer master record in <strong>People &rarr; Customers</strong> and all historical invoices, payments, and ledger entries.
+                    </div>
+                  )}
+
+                  <div className="mb-0">
+                    <label className="form-label small fw-semibold">
+                      Mandatory Reason <span className="text-danger">*</span>
+                    </label>
+                    <textarea
+                      rows={2}
+                      className="form-control form-control-sm"
+                      required
+                      minLength={3}
+                      placeholder="Enter reason for deactivating or archiving this credit account..."
+                      value={deleteReason}
+                      onChange={(e) => setDeleteReason(e.target.value)}
+                    />
+                  </div>
+                </div>
+                <div className="modal-footer">
+                  <button type="button" className="btn btn-secondary btn-sm" disabled={deletingAccount} onClick={() => setDeleteTarget(null)}>Cancel</button>
+                  <button
+                    type="submit"
+                    className="btn btn-danger btn-sm"
+                    disabled={
+                      deletingAccount ||
+                      Number(deleteTarget.outstandingBalance || 0) > 0 ||
+                      Number(deleteTarget.advanceBalance || 0) > 0
+                    }
+                  >
+                    {deletingAccount ? "Processing..." : "Confirm"}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -16,6 +16,10 @@ import {
 } from "../../core/utils/productExport";
 import { ThermalReceiptModal } from "../../core/modals/pos-modal/ThermalReceiptModal";
 import { getCashierName } from "../../core/utils/receiptHelpers";
+import {
+  formatDateToDDMMYYYY,
+  formatIsoToDDMMYYYY,
+} from "../../core/utils/dateRangePresets";
 
 const formatPkr = (val) =>
   `Rs ${Number(val || 0).toLocaleString("en-US", {
@@ -51,10 +55,29 @@ const Invoice = () => {
 
   // Filters & search
   const [searchTerm, setSearchTerm] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [customerFilter, setCustomerFilter] = useState("ALL");
   const [paymentFilter, setPaymentFilter] = useState("ALL");
   const [saleStatusFilter, setSaleStatusFilter] = useState("ALL");
-  const [dateFilter, setDateFilter] = useState("ALL");
+  const [fromDate, setFromDate] = useState("");
+  const [toDate, setToDate] = useState("");
+  const [sortBy, setSortBy] = useState("NEWEST");
+  const [totalCount, setTotalCount] = useState(0);
+
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedSearch(searchTerm.trim()), 250);
+    return () => clearTimeout(timer);
+  }, [searchTerm]);
+
+  const isInvalidDateRange = Boolean(fromDate && toDate && fromDate > toDate);
+  const dateRangeLabel =
+    fromDate && toDate
+      ? `${formatIsoToDDMMYYYY(fromDate)} – ${formatIsoToDDMMYYYY(toDate)}`
+      : fromDate
+        ? `From ${formatIsoToDDMMYYYY(fromDate)}`
+        : toDate
+          ? `Up to ${formatIsoToDDMMYYYY(toDate)}`
+          : "All Dates";
 
   // Modals
   const [receiptSale, setReceiptSale] = useState(null);
@@ -72,175 +95,205 @@ const Invoice = () => {
     }, 5000);
   };
 
-  const fetchInvoices = useCallback(async ({ silent = false } = {}) => {
-    if (silent) {
-      setRefreshing(true);
-    } else {
-      setLoading(true);
-    }
-    setError(null);
+  const mapSaleRows = useCallback((salesArr, dueDays) => {
+    return salesArr.map((s) => {
+      const totalNum = Number(s.totalAmount || 0);
+      const paidNum = Number(s.paidAmount || 0);
+      const dueNum = Number(s.dueAmount ?? Math.max(0, totalNum - paidNum));
+      const businessDateRaw = s.saleDate || s.createdAt;
+      const created = businessDateRaw ? new Date(businessDateRaw) : null;
+      const due = s.dueDate
+        ? new Date(s.dueDate)
+        : created
+          ? new Date(created.getTime() + dueDays * 24 * 60 * 60 * 1000)
+          : null;
+      const rawStatus = String(s.status || "COMPLETED").toUpperCase();
+      const rawPaymentStatus = String(s.paymentStatus || "PAID").toUpperCase();
 
-    try {
-      const [salesRes, custRes, settingsRes] = await Promise.all([
-        apiClient.get("/sales", { params: { limit: 200 } }),
-        apiClient.get("/customers", { params: { limit: 200 } }).catch(() => ({ data: { data: [] } })),
-        apiClient.get("/settings").catch(() => ({ data: { data: null } })),
-      ]);
+      return {
+        id: s.id,
+        key: s.id,
+        invoiceno: s.invoiceNumber,
+        customerId: s.customerId || "WALK_IN",
+        customer: s.customer?.name || "Walk-in Customer",
+        channel: s.channel || "POS",
+        saleDate: s.saleDate || s.createdAt,
+        createdAt: s.createdAt,
+        invoiceDate: formatDateToDDMMYYYY(businessDateRaw),
+        duedate: due ? formatDateToDDMMYYYY(due) : "—",
+        dueTimestamp: due ? due.getTime() : 0,
+        totalNum,
+        paidNum,
+        dueNum,
+        amount: formatPkr(totalNum),
+        paid: formatPkr(paidNum),
+        amountdue: formatPkr(dueNum),
+        rawPaymentStatus,
+        status: mapPaymentStatus(rawPaymentStatus),
+        rawStatus,
+        lifecycleStatus: mapLifecycleStatus(rawStatus),
+        biller: getCashierName(s) || "—",
+        hasReturns: Array.isArray(s.returns) && s.returns.length > 0,
+        shiftClosed: s.registerSession?.status === "CLOSED",
+        rawSale: s,
+      };
+    });
+  }, []);
 
+  const buildFilterParams = useCallback(
+    ({ exportAll = false } = {}) => {
+      const params = {
+        limit: exportAll ? 5000 : 500,
+        sortBy,
+      };
+      if (exportAll) params.exportAll = "true";
+      if (debouncedSearch) params.search = debouncedSearch;
+      if (customerFilter !== "ALL") params.customerId = customerFilter;
+      if (paymentFilter !== "ALL") params.paymentStatus = paymentFilter;
+      if (saleStatusFilter !== "ALL") params.status = saleStatusFilter;
+      if (fromDate) params.fromDate = fromDate;
+      if (toDate) params.toDate = toDate;
+      return params;
+    },
+    [
+      sortBy,
+      debouncedSearch,
+      customerFilter,
+      paymentFilter,
+      saleStatusFilter,
+      fromDate,
+      toDate,
+    ]
+  );
+
+  useEffect(() => {
+    Promise.all([
+      apiClient.get("/customers", { params: { limit: 200 } }).catch(() => ({ data: { data: [] } })),
+      apiClient.get("/settings").catch(() => ({ data: { data: null } })),
+    ]).then(([custRes, settingsRes]) => {
       const rawCustomers = Array.isArray(custRes.data?.data)
         ? custRes.data.data
         : custRes.data?.data?.items || [];
       setCustomers(rawCustomers);
-
       const loadedSettings = settingsRes.data?.success ? settingsRes.data.data : null;
       if (loadedSettings) setSettings(loadedSettings);
-
-      const dueDays = Number(loadedSettings?.invoice?.dueDays ?? 0);
-      const salesArr = Array.isArray(salesRes.data?.data) ? salesRes.data.data : [];
-
-      setData(
-        salesArr.map((s) => {
-          const totalNum = Number(s.totalAmount || 0);
-          const paidNum = Number(s.paidAmount || 0);
-          const dueNum = Number(s.dueAmount ?? Math.max(0, totalNum - paidNum));
-          const created = s.createdAt ? new Date(s.createdAt) : null;
-          const due = created
-            ? new Date(created.getTime() + dueDays * 24 * 60 * 60 * 1000)
-            : null;
-          const rawStatus = String(s.status || "COMPLETED").toUpperCase();
-          const rawPaymentStatus = String(s.paymentStatus || "PAID").toUpperCase();
-
-          return {
-            id: s.id,
-            key: s.id,
-            invoiceno: s.invoiceNumber,
-            customerId: s.customerId || "WALK_IN",
-            customer: s.customer?.name || "Walk-in Customer",
-            channel: s.channel || "POS",
-            createdAt: s.createdAt,
-            invoiceDate: created ? created.toLocaleDateString("en-PK") : "—",
-            duedate: due ? due.toLocaleDateString("en-PK") : "—",
-            totalNum,
-            paidNum,
-            dueNum,
-            amount: formatPkr(totalNum),
-            paid: formatPkr(paidNum),
-            amountdue: formatPkr(dueNum),
-            rawPaymentStatus,
-            status: mapPaymentStatus(rawPaymentStatus),
-            rawStatus,
-            lifecycleStatus: mapLifecycleStatus(rawStatus),
-            biller: getCashierName(s) || "—",
-            hasReturns: Array.isArray(s.returns) && s.returns.length > 0,
-            shiftClosed: s.registerSession?.status === "CLOSED",
-            rawSale: s,
-          };
-        })
-      );
-    } catch (err) {
-      setError(extractApiError(err, "Failed to load invoices."));
-      if (!silent) {
-        setData([]);
-      }
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
+    });
   }, []);
+
+  const fetchInvoices = useCallback(
+    async ({ silent = false } = {}) => {
+      if (isInvalidDateRange) {
+        setError("From Date cannot be later than To Date.");
+        return;
+      }
+      if (silent) {
+        setRefreshing(true);
+      } else {
+        setLoading(true);
+      }
+      setError(null);
+
+      try {
+        const salesRes = await apiClient.get("/sales", { params: buildFilterParams() });
+        const dueDays = Number(settings?.invoice?.dueDays ?? 0);
+        const salesArr = Array.isArray(salesRes.data?.data) ? salesRes.data.data : [];
+        const total = Number(salesRes.data?.meta?.total ?? salesArr.length);
+        setTotalCount(total);
+        setData(mapSaleRows(salesArr, dueDays));
+      } catch (err) {
+        setError(extractApiError(err, "Failed to load invoices."));
+        if (!silent) {
+          setData([]);
+          setTotalCount(0);
+        }
+      } finally {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    },
+    [buildFilterParams, isInvalidDateRange, mapSaleRows, settings?.invoice?.dueDays]
+  );
 
   useEffect(() => {
     fetchInvoices();
   }, [fetchInvoices]);
 
-  const filteredData = (() => {
-    const now = Date.now();
-    const list = data.filter((row) => {
-      const q = searchTerm.trim().toLowerCase();
-      if (q) {
-        const matches =
-          (row.invoiceno || "").toLowerCase().includes(q) ||
-          (row.customer || "").toLowerCase().includes(q) ||
-          (row.biller || "").toLowerCase().includes(q) ||
-          (row.channel || "").toLowerCase().includes(q);
-        if (!matches) return false;
-      }
-
-      if (customerFilter !== "ALL" && row.customerId !== customerFilter) return false;
-      if (paymentFilter !== "ALL" && row.rawPaymentStatus !== paymentFilter) return false;
-      if (saleStatusFilter !== "ALL" && row.rawStatus !== saleStatusFilter) return false;
-
-      if (dateFilter === "LAST_7_DAYS") {
-        if (now - new Date(row.createdAt || 0).getTime() > 7 * 24 * 60 * 60 * 1000) return false;
-      } else if (dateFilter === "LAST_30_DAYS") {
-        if (now - new Date(row.createdAt || 0).getTime() > 30 * 24 * 60 * 60 * 1000) return false;
-      }
-      return true;
-    });
-
-    if (dateFilter === "OLDEST") {
-      return [...list].sort(
-        (a, b) => new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime()
-      );
-    }
-    return [...list].sort(
-      (a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
-    );
-  })();
+  const filteredData = data;
+  const filterKey = `${debouncedSearch}|${customerFilter}|${paymentFilter}|${saleStatusFilter}|${fromDate}|${toDate}|${sortBy}`;
 
   const hasActiveFilters =
     Boolean(searchTerm.trim()) ||
     customerFilter !== "ALL" ||
     paymentFilter !== "ALL" ||
     saleStatusFilter !== "ALL" ||
-    dateFilter !== "ALL";
+    Boolean(fromDate) ||
+    Boolean(toDate) ||
+    sortBy !== "NEWEST";
 
   const resetFilters = () => {
     setSearchTerm("");
+    setDebouncedSearch("");
     setCustomerFilter("ALL");
     setPaymentFilter("ALL");
     setSaleStatusFilter("ALL");
-    setDateFilter("ALL");
+    setFromDate("");
+    setToDate("");
+    setSortBy("NEWEST");
   };
 
   const handleRefresh = () => {
     fetchInvoices({ silent: true });
   };
 
-  const handleExportPdf = () => {
-    if (filteredData.length === 0) {
-      showNotice("warning", "No matching invoices available to export to PDF.");
+  const handleExportPdf = async () => {
+    if (isInvalidDateRange) {
+      showNotice("warning", "From Date cannot be later than To Date.");
       return;
     }
     try {
+      const res = await apiClient.get("/sales", { params: buildFilterParams({ exportAll: true }) });
+      const dueDays = Number(settings?.invoice?.dueDays ?? 0);
+      const exportRows = mapSaleRows(Array.isArray(res.data?.data) ? res.data.data : [], dueDays);
+      if (exportRows.length === 0) {
+        showNotice("warning", "No matching invoices available to export to PDF.");
+        return;
+      }
       const custLabel =
         customerFilter === "ALL"
           ? "ALL"
           : customerFilter === "WALK_IN"
             ? "Walk-in Customer"
             : customers.find((c) => c.id === customerFilter)?.name || customerFilter;
-      exportInvoicesToPdf(filteredData, {
-        search: searchTerm.trim(),
+      exportInvoicesToPdf(exportRows, {
+        search: debouncedSearch,
         customer: custLabel,
         paymentStatus: paymentFilter,
         saleStatus: saleStatusFilter,
-        range: dateFilter,
+        range: dateRangeLabel,
       });
-      showNotice("success", `Exported ${filteredData.length} invoice(s) to PDF.`);
+      showNotice("success", `Exported ${exportRows.length} invoice(s) to PDF.`);
     } catch (err) {
-      showNotice("danger", err?.message || "Failed to generate PDF export.");
+      showNotice("danger", extractApiError(err, "Failed to generate PDF export."));
     }
   };
 
-  const handleExportExcel = () => {
-    if (filteredData.length === 0) {
-      showNotice("warning", "No matching invoices available to export to Excel.");
+  const handleExportExcel = async () => {
+    if (isInvalidDateRange) {
+      showNotice("warning", "From Date cannot be later than To Date.");
       return;
     }
     try {
-      exportInvoicesToExcel(filteredData);
-      showNotice("success", `Exported ${filteredData.length} invoice(s) to Excel (.xlsx).`);
+      const res = await apiClient.get("/sales", { params: buildFilterParams({ exportAll: true }) });
+      const dueDays = Number(settings?.invoice?.dueDays ?? 0);
+      const exportRows = mapSaleRows(Array.isArray(res.data?.data) ? res.data.data : [], dueDays);
+      if (exportRows.length === 0) {
+        showNotice("warning", "No matching invoices available to export to Excel.");
+        return;
+      }
+      exportInvoicesToExcel(exportRows);
+      showNotice("success", `Exported ${exportRows.length} invoice(s) to Excel (.xlsx).`);
     } catch (err) {
-      showNotice("danger", err?.message || "Failed to generate Excel export.");
+      showNotice("danger", extractApiError(err, "Failed to generate Excel export."));
     }
   };
 
@@ -288,6 +341,13 @@ const Invoice = () => {
       ),
     },
     {
+      title: "Invoice Date",
+      dataIndex: "invoiceDate",
+      sorter: (a, b) =>
+        new Date(a.saleDate || a.createdAt || 0).getTime() -
+        new Date(b.saleDate || b.createdAt || 0).getTime(),
+    },
+    {
       title: "Customer",
       dataIndex: "customer",
       sorter: (a, b) => a.customer.localeCompare(b.customer),
@@ -306,8 +366,7 @@ const Invoice = () => {
     {
       title: "Due Date",
       dataIndex: "duedate",
-      sorter: (a, b) =>
-        new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime(),
+      sorter: (a, b) => Number(a.dueTimestamp || 0) - Number(b.dueTimestamp || 0),
     },
     {
       title: "Amount",
@@ -521,17 +580,47 @@ const Invoice = () => {
                   <option value="VOIDED">Voided</option>
                   <option value="CANCELLED">Cancelled</option>
                 </select>
+                <div className="d-flex align-items-center gap-1" style={{ flex: "0 0 auto" }}>
+                  <label htmlFor="invoice-from-date" className="mb-0 text-muted fs-12 text-nowrap">
+                    From
+                  </label>
+                  <input
+                    id="invoice-from-date"
+                    type="date"
+                    className="form-control form-control-sm"
+                    style={{ minWidth: 145, height: 34 }}
+                    aria-label="From Date"
+                    title="From Date"
+                    value={fromDate}
+                    max={toDate || undefined}
+                    onChange={(e) => setFromDate(e.target.value)}
+                  />
+                </div>
+                <div className="d-flex align-items-center gap-1" style={{ flex: "0 0 auto" }}>
+                  <label htmlFor="invoice-to-date" className="mb-0 text-muted fs-12 text-nowrap">
+                    To
+                  </label>
+                  <input
+                    id="invoice-to-date"
+                    type="date"
+                    className="form-control form-control-sm"
+                    style={{ minWidth: 145, height: 34 }}
+                    aria-label="To Date"
+                    title="To Date"
+                    value={toDate}
+                    min={fromDate || undefined}
+                    onChange={(e) => setToDate(e.target.value)}
+                  />
+                </div>
                 <select
                   className="form-select form-select-sm"
-                  style={{ width: "auto", minWidth: 145 }}
-                  value={dateFilter}
-                  onChange={(e) => setDateFilter(e.target.value)}
-                  aria-label="Sort or filter by date"
+                  style={{ width: "auto", minWidth: 135 }}
+                  value={sortBy}
+                  onChange={(e) => setSortBy(e.target.value)}
+                  aria-label="Sort invoices"
                 >
-                  <option value="ALL">Sort: Recently Added</option>
-                  <option value="LAST_7_DAYS">Last 7 Days</option>
-                  <option value="LAST_30_DAYS">Last 30 Days</option>
-                  <option value="OLDEST">Oldest First</option>
+                  <option value="NEWEST">Sort: Newest</option>
+                  <option value="OLDEST">Sort: Oldest</option>
                 </select>
                 {hasActiveFilters && (
                   <button
@@ -568,7 +657,20 @@ const Invoice = () => {
                   </div>
                 )}
                 {!loading && !error && (
-                  <Table columns={columns} dataSource={filteredData} hideSearch />
+                  <>
+                    <div className="d-flex justify-content-between align-items-center mb-2 fs-12 text-muted">
+                      <span>
+                        Showing <strong>{filteredData.length}</strong> of <strong>{totalCount}</strong> invoice(s)
+                        {(fromDate || toDate) ? ` • ${dateRangeLabel}` : ""}
+                      </span>
+                    </div>
+                    <Table
+                      columns={columns}
+                      dataSource={filteredData}
+                      props={filterKey}
+                      hideSearch
+                    />
+                  </>
                 )}
               </div>
             </div>

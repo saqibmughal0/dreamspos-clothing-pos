@@ -12,6 +12,11 @@ import {
   exportSalesReturnsToExcel,
   exportSalesReturnsToPdf,
 } from "../../core/utils/productExport";
+import {
+  formatDateToDDMMYYYY,
+  formatIsoToDDMMYYYY,
+} from "../../core/utils/dateRangePresets";
+import { getCurrentUser, isSuperAdminUser } from "../../core/utils/rbac";
 
 const formatPkr = (val) =>
   `Rs ${Number(val || 0).toLocaleString("en-US", {
@@ -80,10 +85,30 @@ const SalesReturn = () => {
 
   // Filters & Search
   const [searchTerm, setSearchTerm] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [customerFilter, setCustomerFilter] = useState("ALL");
   const [statusFilter, setStatusFilter] = useState("ALL");
   const [paymentFilter, setPaymentFilter] = useState("ALL");
-  const [dateSortFilter, setDateSortFilter] = useState("ALL");
+  const [fromDate, setFromDate] = useState("");
+  const [toDate, setToDate] = useState("");
+  const [sortBy, setSortBy] = useState("NEWEST");
+  const [totalCount, setTotalCount] = useState(0);
+  const [totalRefundAmount, setTotalRefundAmount] = useState(0);
+
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedSearch(searchTerm.trim()), 250);
+    return () => clearTimeout(timer);
+  }, [searchTerm]);
+
+  const isInvalidDateRange = Boolean(fromDate && toDate && fromDate > toDate);
+  const dateRangeLabel =
+    fromDate && toDate
+      ? `${formatIsoToDDMMYYYY(fromDate)} – ${formatIsoToDDMMYYYY(toDate)}`
+      : fromDate
+        ? `From ${formatIsoToDDMMYYYY(fromDate)}`
+        : toDate
+          ? `Up to ${formatIsoToDDMMYYYY(toDate)}`
+          : "All Dates";
 
   // Modals
   const [addModalOpen, setAddModalOpen] = useState(false);
@@ -95,6 +120,18 @@ const SalesReturn = () => {
   const [reverseError, setReverseError] = useState("");
   const reversingRef = useRef(false);
 
+  // Super Admin Exclusive Edit & Delete Sales Return Modals
+  const isSuperAdmin = isSuperAdminUser(getCurrentUser());
+  const [editReturnTarget, setEditReturnTarget] = useState(null);
+  const [editReturnForm, setEditReturnForm] = useState({ reason: "", correctionReason: "" });
+  const [savingReturnEdit, setSavingReturnEdit] = useState(false);
+  const [editReturnError, setEditReturnError] = useState("");
+
+  const [deleteReturnTarget, setDeleteReturnTarget] = useState(null);
+  const [deleteReturnReason, setDeleteReturnReason] = useState("");
+  const [deletingReturn, setDeletingReturn] = useState(false);
+  const [deleteReturnError, setDeleteReturnError] = useState("");
+
   const showNotice = (type, text) => {
     setNotice({ type, text });
     setTimeout(() => {
@@ -102,130 +139,166 @@ const SalesReturn = () => {
     }, 5000);
   };
 
-  const fetchReturns = useCallback(async ({ silent = false } = {}) => {
-    if (silent) {
-      setRefreshing(true);
-    } else {
-      setLoading(true);
-    }
-    setError(null);
+  const mapReturnRows = useCallback((rows, tz) => {
+    return rows.map((r) => {
+      const items = Array.isArray(r.items) ? r.items : [];
+      const totalQty = items.reduce((s, it) => s + Number(it.quantity || 0), 0);
+      const firstItem = items[0];
+      const firstProdName = firstItem?.product?.name || r.returnNumber;
+      const firstVariant = [
+        firstItem?.saleItem?.color || firstItem?.saleItem?.variant?.color,
+        firstItem?.saleItem?.size || firstItem?.saleItem?.variant?.size,
+      ]
+        .filter(Boolean)
+        .join(" / ");
+      const extraCount = items.length > 1 ? ` +${items.length - 1} more` : "";
+      const productSummary = items
+        .map((it) => {
+          const nm = it.product?.name || "Item";
+          const vr = [
+            it.saleItem?.color || it.saleItem?.variant?.color,
+            it.saleItem?.size || it.saleItem?.variant?.size,
+          ]
+            .filter(Boolean)
+            .join("/");
+          return vr ? `${nm} (${vr} x${Number(it.quantity)})` : `${nm} (x${Number(it.quantity)})`;
+        })
+        .join(", ");
 
-    try {
-      const [retRes, custRes, settingsRes] = await Promise.all([
-        apiClient.get("/sales/returns", { params: { limit: 200 } }),
-        apiClient.get("/customers", { params: { limit: 200 } }).catch(() => ({ data: { data: [] } })),
-        apiClient.get("/settings").catch(() => ({ data: { data: null } })),
-      ]);
+      const rawStatus = String(r.status || "COMPLETED").toUpperCase();
+      const statusLabel = mapReturnStatus(rawStatus);
+      const paymentStatusLabel = mapPaymentStatusFromReturn(rawStatus);
 
+      const refundNum = Number(r.refundAmount || 0);
+      const paidNum = rawStatus === "COMPLETED" ? refundNum : 0;
+      const dueNum = rawStatus === "PENDING" ? refundNum : 0;
+      const dateDisplay = formatDateToDDMMYYYY(r.createdAt);
+
+      const shiftClosed =
+        rawStatus === "COMPLETED" &&
+        String(r.refundMethod || "").toUpperCase() === "CASH" &&
+        r.sale?.registerSession?.status === "CLOSED";
+
+      const customerName = r.sale?.customer?.name || "Walk-in Customer";
+
+      return {
+        id: r.id,
+        key: r.id,
+        returnNumber: r.returnNumber,
+        saleId: r.saleId,
+        invoiceNumber: r.sale?.invoiceNumber || "—",
+        productname: firstVariant ? `${firstProdName} (${firstVariant})${extraCount}` : `${firstProdName}${extraCount}`,
+        productSummary: productSummary || firstProdName,
+        itemSkus: items.map((it) => it.product?.sku || "").filter(Boolean).join(" "),
+        img: firstItem?.product?.image || "/assets/img/products/no-product-image.svg",
+        createdAt: r.createdAt,
+        createdDay: toBusinessDayStr(r.createdAt, tz),
+        date: dateDisplay,
+        customerId: r.sale?.customerId || "WALK_IN",
+        customer: customerName,
+        customerPhone: r.sale?.customer?.phone || "",
+        rawStatus,
+        status: statusLabel,
+        totalQty,
+        refundNum,
+        paidNum,
+        dueNum,
+        grandtotal: formatPkr(refundNum),
+        paid: formatPkr(paidNum),
+        due: formatPkr(dueNum),
+        refundMethod: r.refundMethod || "CASH",
+        paymentstatus: paymentStatusLabel,
+        reason: r.reason || "",
+        storeName: r.store?.name || "",
+        createdByName: r.createdBy?.name || r.createdBy?.email || "",
+        reversedByName: r.reversedBy?.name || r.reversedBy?.email || "",
+        shiftClosed,
+        restockedItemsCount: items.filter((it) => it.isRestocked).length,
+        rawReturn: r,
+      };
+    });
+  }, []);
+
+  const buildFilterParams = useCallback(
+    ({ exportAll = false } = {}) => {
+      const params = {
+        limit: exportAll ? 5000 : 500,
+        sortBy,
+      };
+      if (exportAll) params.exportAll = "true";
+      if (debouncedSearch) params.search = debouncedSearch;
+      if (customerFilter !== "ALL") params.customerId = customerFilter;
+      if (statusFilter !== "ALL") params.status = statusFilter;
+      if (paymentFilter !== "ALL") params.paymentStatus = paymentFilter;
+      if (fromDate) params.fromDate = fromDate;
+      if (toDate) params.toDate = toDate;
+      return params;
+    },
+    [
+      sortBy,
+      debouncedSearch,
+      customerFilter,
+      statusFilter,
+      paymentFilter,
+      fromDate,
+      toDate,
+    ]
+  );
+
+  useEffect(() => {
+    Promise.all([
+      apiClient.get("/customers", { params: { limit: 200 } }).catch(() => ({ data: { data: [] } })),
+      apiClient.get("/settings").catch(() => ({ data: { data: null } })),
+    ]).then(([custRes, settingsRes]) => {
       const rawCustomers = Array.isArray(custRes.data?.data)
         ? custRes.data.data
         : custRes.data?.data?.items || [];
       setCustomers(rawCustomers);
-
       const loadedSettings = settingsRes.data?.success ? settingsRes.data.data : null;
       if (loadedSettings) setSettings(loadedSettings);
-
-      const timezone = loadedSettings?.timezone || "Asia/Karachi";
-      const rows = Array.isArray(retRes.data?.data) ? retRes.data.data : [];
-
-      setDataSource(
-        rows.map((r) => {
-          const items = Array.isArray(r.items) ? r.items : [];
-          const totalQty = items.reduce((s, it) => s + Number(it.quantity || 0), 0);
-          const firstItem = items[0];
-          const firstProdName = firstItem?.product?.name || r.returnNumber;
-          const firstVariant = [
-            firstItem?.saleItem?.color || firstItem?.saleItem?.variant?.color,
-            firstItem?.saleItem?.size || firstItem?.saleItem?.variant?.size,
-          ]
-            .filter(Boolean)
-            .join(" / ");
-          const extraCount = items.length > 1 ? ` +${items.length - 1} more` : "";
-          const productSummary = items
-            .map((it) => {
-              const nm = it.product?.name || "Item";
-              const vr = [
-                it.saleItem?.color || it.saleItem?.variant?.color,
-                it.saleItem?.size || it.saleItem?.variant?.size,
-              ]
-                .filter(Boolean)
-                .join("/");
-              return vr ? `${nm} (${vr} x${Number(it.quantity)})` : `${nm} (x${Number(it.quantity)})`;
-            })
-            .join(", ");
-
-          const rawStatus = String(r.status || "COMPLETED").toUpperCase();
-          const statusLabel = mapReturnStatus(rawStatus);
-          const paymentStatusLabel = mapPaymentStatusFromReturn(rawStatus);
-
-          const refundNum = Number(r.refundAmount || 0);
-          const paidNum = rawStatus === "COMPLETED" ? refundNum : 0;
-          const dueNum = rawStatus === "PENDING" ? refundNum : 0;
-
-          const createdDate = r.createdAt ? new Date(r.createdAt) : null;
-          let dateDisplay = "—";
-          if (createdDate && !Number.isNaN(createdDate.getTime())) {
-            try {
-              dateDisplay = createdDate.toLocaleDateString("en-PK", { timeZone: timezone });
-            } catch {
-              dateDisplay = createdDate.toLocaleDateString("en-PK");
-            }
-          }
-
-          const shiftClosed =
-            rawStatus === "COMPLETED" &&
-            String(r.refundMethod || "").toUpperCase() === "CASH" &&
-            r.sale?.registerSession?.status === "CLOSED";
-
-          const customerName = r.sale?.customer?.name || "Walk-in Customer";
-
-          return {
-            id: r.id,
-            key: r.id,
-            returnNumber: r.returnNumber,
-            saleId: r.saleId,
-            invoiceNumber: r.sale?.invoiceNumber || "—",
-            productname: firstVariant ? `${firstProdName} (${firstVariant})${extraCount}` : `${firstProdName}${extraCount}`,
-            productSummary: productSummary || firstProdName,
-            itemSkus: items.map((it) => it.product?.sku || "").filter(Boolean).join(" "),
-            img: firstItem?.product?.image || "/assets/img/products/no-product-image.svg",
-            createdAt: r.createdAt,
-            createdDay: toBusinessDayStr(r.createdAt, timezone),
-            date: dateDisplay,
-            customerId: r.sale?.customerId || "WALK_IN",
-            customer: customerName,
-            customerPhone: r.sale?.customer?.phone || "",
-            rawStatus,
-            status: statusLabel,
-            totalQty,
-            refundNum,
-            paidNum,
-            dueNum,
-            grandtotal: formatPkr(refundNum),
-            paid: formatPkr(paidNum),
-            due: formatPkr(dueNum),
-            refundMethod: r.refundMethod || "CASH",
-            paymentstatus: paymentStatusLabel,
-            reason: r.reason || "",
-            storeName: r.store?.name || "",
-            createdByName: r.createdBy?.name || r.createdBy?.email || "",
-            reversedByName: r.reversedBy?.name || r.reversedBy?.email || "",
-            shiftClosed,
-            restockedItemsCount: items.filter((it) => it.isRestocked).length,
-            rawReturn: r,
-          };
-        })
-      );
-    } catch (err) {
-      setError(extractApiError(err, "Failed to load sales returns."));
-      if (!silent) {
-        setDataSource([]);
-      }
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
+    });
   }, []);
+
+  const fetchReturns = useCallback(
+    async ({ silent = false } = {}) => {
+      if (isInvalidDateRange) {
+        setError("From Date cannot be later than To Date.");
+        return;
+      }
+      if (silent) {
+        setRefreshing(true);
+      } else {
+        setLoading(true);
+      }
+      setError(null);
+
+      try {
+        const retRes = await apiClient.get("/sales/returns", { params: buildFilterParams() });
+        const tz = settings?.timezone || "Asia/Karachi";
+        const rows = Array.isArray(retRes.data?.data) ? retRes.data.data : [];
+        const mapped = mapReturnRows(rows, tz);
+        setDataSource(mapped);
+        setTotalCount(Number(retRes.data?.meta?.total ?? mapped.length));
+        setTotalRefundAmount(
+          Number(
+            retRes.data?.meta?.totalRefundAmount ??
+              mapped.reduce((sum, r) => sum + Number(r.refundNum || 0), 0)
+          )
+        );
+      } catch (err) {
+        setError(extractApiError(err, "Failed to load sales returns."));
+        if (!silent) {
+          setDataSource([]);
+          setTotalCount(0);
+          setTotalRefundAmount(0);
+        }
+      } finally {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    },
+    [buildFilterParams, isInvalidDateRange, mapReturnRows, settings?.timezone]
+  );
 
   useEffect(() => {
     fetchReturns();
@@ -237,74 +310,8 @@ const SalesReturn = () => {
     return () => window.removeEventListener("pos:financial-updated", handler);
   }, [fetchReturns]);
 
-  const timezone = settings?.timezone || "Asia/Karachi";
-
-  const filteredData = useMemo(() => {
-    const q = searchTerm.trim().toLowerCase();
-    const todayStr = getTimezoneDayBounds(timezone, 0);
-    const sevenDaysAgoStr = getTimezoneDayBounds(timezone, 7);
-    const thirtyDaysAgoStr = getTimezoneDayBounds(timezone, 30);
-
-    const list = dataSource.filter((row) => {
-      if (q) {
-        const hay = [
-          row.returnNumber,
-          row.invoiceNumber,
-          row.productSummary,
-          row.itemSkus,
-          row.customer,
-          row.customerPhone,
-          row.refundMethod,
-          row.reason,
-        ]
-          .join(" ")
-          .toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-
-      if (customerFilter !== "ALL" && row.customerId !== customerFilter) {
-        return false;
-      }
-
-      if (statusFilter !== "ALL" && row.rawStatus !== statusFilter) {
-        return false;
-      }
-
-      if (paymentFilter !== "ALL" && row.paymentstatus.toUpperCase() !== paymentFilter) {
-        return false;
-      }
-
-      if (dateSortFilter === "TODAY" && row.createdDay !== todayStr) {
-        return false;
-      }
-      if (dateSortFilter === "LAST_7_DAYS" && row.createdDay && row.createdDay < sevenDaysAgoStr) {
-        return false;
-      }
-      if (dateSortFilter === "LAST_MONTH" && row.createdDay && row.createdDay < thirtyDaysAgoStr) {
-        return false;
-      }
-
-      return true;
-    });
-
-    if (dateSortFilter === "ASCENDING") {
-      return [...list].sort((a, b) => a.refundNum - b.refundNum);
-    }
-    if (dateSortFilter === "DESCENDING") {
-      return [...list].sort((a, b) => b.refundNum - a.refundNum);
-    }
-    return [...list].sort(
-      (a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
-    );
-  }, [
-    dataSource,
-    searchTerm,
-    customerFilter,
-    statusFilter,
-    paymentFilter,
-    dateSortFilter,
-    timezone,
-  ]);
+  const filteredData = dataSource;
+  const filterKey = `${debouncedSearch}|${customerFilter}|${statusFilter}|${paymentFilter}|${fromDate}|${toDate}|${sortBy}`;
 
   const selectedCustomerLabel = useMemo(() => {
     if (customerFilter === "ALL") return "Customer";
@@ -326,60 +333,88 @@ const SalesReturn = () => {
     return "Payment Status";
   }, [paymentFilter]);
 
-  const selectedDateSortLabel = useMemo(() => {
+  const selectedSortLabel = useMemo(() => {
     const labels = {
-      ALL: "Sort By : All Dates",
-      RECENT: "Sort By : Recently Added",
-      LAST_7_DAYS: "Sort By : Last 7 Days",
-      LAST_MONTH: "Sort By : Last 30 Days",
-      TODAY: "Sort By : Today",
-      ASCENDING: "Sort By : Amount Low-High",
-      DESCENDING: "Sort By : Amount High-Low",
+      NEWEST: "Sort: Newest",
+      OLDEST: "Sort: Oldest",
+      AMOUNT_ASC: "Sort: Amount Low-High",
+      AMOUNT_DESC: "Sort: Amount High-Low",
     };
-    return labels[dateSortFilter] || "Sort By : All Dates";
-  }, [dateSortFilter]);
+    return labels[sortBy] || "Sort: Newest";
+  }, [sortBy]);
 
   const hasActiveFilters =
     Boolean(searchTerm.trim()) ||
     customerFilter !== "ALL" ||
     statusFilter !== "ALL" ||
     paymentFilter !== "ALL" ||
-    dateSortFilter !== "ALL";
+    Boolean(fromDate) ||
+    Boolean(toDate) ||
+    sortBy !== "NEWEST";
 
   const handleResetFilters = () => {
     setSearchTerm("");
+    setDebouncedSearch("");
     setCustomerFilter("ALL");
     setStatusFilter("ALL");
     setPaymentFilter("ALL");
-    setDateSortFilter("ALL");
+    setFromDate("");
+    setToDate("");
+    setSortBy("NEWEST");
   };
 
   const handleRefresh = () => {
     fetchReturns({ silent: true });
   };
 
-  const handleExportPdf = () => {
-    if (filteredData.length === 0) {
-      showNotice("warning", "No matching sales return records found to export as PDF.");
+  const handleExportPdf = async () => {
+    if (isInvalidDateRange) {
+      showNotice("warning", "From Date cannot be later than To Date.");
       return;
     }
-    exportSalesReturnsToPdf(filteredData, {
-      search: searchTerm.trim(),
-      customer: customerFilter === "ALL" ? "ALL" : selectedCustomerLabel,
-      status: statusFilter === "ALL" ? "ALL" : selectedStatusLabel,
-      paymentStatus: paymentFilter === "ALL" ? "ALL" : selectedPaymentLabel,
-      range: selectedDateSortLabel,
-    });
-    showNotice("success", `Exported ${filteredData.length} sales return record(s) to PDF.`);
+    try {
+      const res = await apiClient.get("/sales/returns", {
+        params: buildFilterParams({ exportAll: true }),
+      });
+      const tz = settings?.timezone || "Asia/Karachi";
+      const exportRows = mapReturnRows(Array.isArray(res.data?.data) ? res.data.data : [], tz);
+      if (exportRows.length === 0) {
+        showNotice("warning", "No matching sales return records found to export as PDF.");
+        return;
+      }
+      exportSalesReturnsToPdf(exportRows, {
+        search: debouncedSearch,
+        customer: customerFilter === "ALL" ? "ALL" : selectedCustomerLabel,
+        status: statusFilter === "ALL" ? "ALL" : selectedStatusLabel,
+        paymentStatus: paymentFilter === "ALL" ? "ALL" : selectedPaymentLabel,
+        range: dateRangeLabel,
+      });
+      showNotice("success", `Exported ${exportRows.length} sales return record(s) to PDF.`);
+    } catch (err) {
+      showNotice("danger", extractApiError(err, "Failed to generate PDF export."));
+    }
   };
 
-  const handleExportExcel = () => {
-    if (filteredData.length === 0) {
-      showNotice("warning", "No matching sales return records found to export to Excel.");
+  const handleExportExcel = async () => {
+    if (isInvalidDateRange) {
+      showNotice("warning", "From Date cannot be later than To Date.");
       return;
     }
-    exportSalesReturnsToExcel(filteredData);
-    showNotice("success", `Exported ${filteredData.length} sales return record(s) to Excel.`);
+    try {
+      const res = await apiClient.get("/sales/returns", {
+        params: buildFilterParams({ exportAll: true }),
+      });
+      const tz = settings?.timezone || "Asia/Karachi";
+      const exportRows = mapReturnRows(Array.isArray(res.data?.data) ? res.data.data : [], tz);
+      if (exportRows.length === 0) {
+        showNotice("warning", "No matching sales return records found to export to Excel.");
+        return;
+      }
+      exportSalesReturnsToExcel(exportRows);
+      showNotice("success", `Exported ${exportRows.length} sales return record(s) to Excel.`);
+    } catch (err) {
+      showNotice("danger", extractApiError(err, "Failed to generate Excel export."));
+    }
   };
 
   const handleConfirmReverse = async (e) => {
@@ -581,7 +616,7 @@ const SalesReturn = () => {
 
         return (
           <div className="action-table-data">
-            <div className="edit-delete-action d-flex align-items-center gap-1">
+            <div className="edit-delete-action d-flex align-items-center gap-1 flex-nowrap">
               <button
                 type="button"
                 className="btn btn-link p-2 d-flex align-items-center justify-content-center border rounded text-primary bg-transparent"
@@ -590,6 +625,40 @@ const SalesReturn = () => {
               >
                 <i className="ti ti-eye fs-15" />
               </button>
+              {isSuperAdmin && (
+                <>
+                  <button
+                    type="button"
+                    className="btn btn-link p-2 d-flex align-items-center justify-content-center border rounded text-primary bg-transparent"
+                    title="Edit Sales Return (Super Admin)"
+                    aria-label="Edit Sales Return"
+                    onClick={() => {
+                      setEditReturnError("");
+                      setEditReturnTarget(record);
+                      setEditReturnForm({
+                        reason: record.reason || record.rawReturn?.reason || "",
+                        correctionReason: "",
+                      });
+                    }}
+                  >
+                    <i className="ti ti-edit fs-15" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-link p-2 d-flex align-items-center justify-content-center border rounded text-danger bg-transparent"
+                    title="Delete / Reverse Sales Return (Super Admin)"
+                    aria-label="Delete Sales Return"
+                    disabled={isClosedStatus}
+                    onClick={() => {
+                      setDeleteReturnError("");
+                      setDeleteReturnReason("");
+                      setDeleteReturnTarget(record);
+                    }}
+                  >
+                    <i className="ti ti-trash fs-15" aria-hidden="true" />
+                  </button>
+                </>
+              )}
               <button
                 type="button"
                 className={`btn btn-link p-2 d-flex align-items-center justify-content-center border rounded bg-transparent ${
@@ -797,30 +866,61 @@ const SalesReturn = () => {
                   </ul>
                 </div>
 
-                {/* Sort / Date Filter */}
+                {/* Direct From & To Auto Date Filters */}
+                <div className="d-flex align-items-center gap-1" style={{ flex: "0 0 auto" }}>
+                  <label htmlFor="returns-from-date" className="mb-0 text-muted fs-12 text-nowrap">
+                    From
+                  </label>
+                  <input
+                    id="returns-from-date"
+                    type="date"
+                    className="form-control form-control-sm"
+                    style={{ minWidth: 145, height: 34 }}
+                    aria-label="From Date"
+                    title="From Date"
+                    value={fromDate}
+                    max={toDate || undefined}
+                    onChange={(e) => setFromDate(e.target.value)}
+                  />
+                </div>
+                <div className="d-flex align-items-center gap-1" style={{ flex: "0 0 auto" }}>
+                  <label htmlFor="returns-to-date" className="mb-0 text-muted fs-12 text-nowrap">
+                    To
+                  </label>
+                  <input
+                    id="returns-to-date"
+                    type="date"
+                    className="form-control form-control-sm"
+                    style={{ minWidth: 145, height: 34 }}
+                    aria-label="To Date"
+                    title="To Date"
+                    value={toDate}
+                    min={fromDate || undefined}
+                    onChange={(e) => setToDate(e.target.value)}
+                  />
+                </div>
+
+                {/* Sort Dropdown */}
                 <div className="dropdown">
                   <button
                     type="button"
                     className="dropdown-toggle btn btn-white btn-md d-inline-flex align-items-center"
                     data-bs-toggle="dropdown"
                   >
-                    {selectedDateSortLabel}
+                    {selectedSortLabel}
                   </button>
                   <ul className="dropdown-menu dropdown-menu-end p-2">
                     {[
-                      { val: "ALL", label: "All Dates (Newest)" },
-                      { val: "RECENT", label: "Recently Added" },
-                      { val: "TODAY", label: "Today" },
-                      { val: "LAST_7_DAYS", label: "Last 7 Days" },
-                      { val: "LAST_MONTH", label: "Last 30 Days" },
-                      { val: "ASCENDING", label: "Amount: Low to High" },
-                      { val: "DESCENDING", label: "Amount: High to Low" },
+                      { val: "NEWEST", label: "Newest First" },
+                      { val: "OLDEST", label: "Oldest First" },
+                      { val: "AMOUNT_ASC", label: "Amount: Low to High" },
+                      { val: "AMOUNT_DESC", label: "Amount: High to Low" },
                     ].map((opt) => (
                       <li key={opt.val}>
                         <button
                           type="button"
-                          className={`dropdown-item rounded-1 ${dateSortFilter === opt.val ? "active" : ""}`}
-                          onClick={() => setDateSortFilter(opt.val)}
+                          className={`dropdown-item rounded-1 ${sortBy === opt.val ? "active" : ""}`}
+                          onClick={() => setSortBy(opt.val)}
                         >
                           {opt.label}
                         </button>
@@ -866,7 +966,23 @@ const SalesReturn = () => {
                 )}
 
                 {!loading && !error && (
-                  <Table columns={columns} dataSource={filteredData} hideSearch />
+                  <>
+                    <div className="d-flex justify-content-between align-items-center mb-2 fs-12 text-muted flex-wrap gap-2">
+                      <span>
+                        Showing <strong>{filteredData.length}</strong> of <strong>{totalCount}</strong> sales return(s)
+                        {(fromDate || toDate) ? ` • ${dateRangeLabel}` : ""}
+                      </span>
+                      <span>
+                        Total Refund: <strong className="text-dark">{formatPkr(totalRefundAmount)}</strong>
+                      </span>
+                    </div>
+                    <Table
+                      columns={columns}
+                      dataSource={filteredData}
+                      props={filterKey}
+                      hideSearch
+                    />
+                  </>
                 )}
               </div>
             </div>
@@ -1154,6 +1270,199 @@ const SalesReturn = () => {
                       : reverseTarget.rawStatus === "PENDING"
                         ? "Confirm Cancel Return"
                         : "Confirm Reverse Return"}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Super Admin Exclusive Edit Sales Return Modal */}
+      {isSuperAdmin && editReturnTarget && (
+        <div
+          className="modal fade show d-block"
+          tabIndex={-1}
+          role="dialog"
+          aria-modal="true"
+          style={{ backgroundColor: "rgba(9, 13, 26, 0.55)", zIndex: 1065 }}
+        >
+          <div className="modal-dialog modal-lg modal-dialog-centered modal-dialog-scrollable">
+            <div className="modal-content">
+              <div className="modal-header border-bottom">
+                <div>
+                  <h5 className="modal-title fw-bold mb-0">
+                    Edit Sales Return — {editReturnTarget.returnNumber}
+                  </h5>
+                  <small className="text-muted">Super Admin audited sales return correction</small>
+                </div>
+                <button
+                  type="button"
+                  className="btn-close"
+                  disabled={savingReturnEdit}
+                  onClick={() => setEditReturnTarget(null)}
+                />
+              </div>
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (savingReturnEdit) return;
+                  if (editReturnForm.correctionReason.trim().length < 3) {
+                    setEditReturnError("Please enter a mandatory correction reason (at least 3 characters).");
+                    return;
+                  }
+                  setSavingReturnEdit(true);
+                  setEditReturnError("");
+                  try {
+                    const res = await apiClient.put(`/sales/returns/${editReturnTarget.id}`, {
+                      reason: editReturnForm.reason,
+                      correctionReason: editReturnForm.correctionReason.trim(),
+                    });
+                    setEditReturnTarget(null);
+                    showNotice("success", res.data?.message || `Sales return ${editReturnTarget.returnNumber} updated.`);
+                    await fetchReturns({ isRefresh: true });
+                  } catch (err) {
+                    setEditReturnError(extractApiError(err, "Failed to update sales return."));
+                  } finally {
+                    setSavingReturnEdit(false);
+                  }
+                }}
+              >
+                <div className="modal-body small">
+                  {editReturnError && <div className="alert alert-danger py-2">{editReturnError}</div>}
+
+                  <div className="row g-2 border rounded p-3 bg-light mb-3">
+                    <div className="col-md-4"><strong>Return Ref:</strong><div>{editReturnTarget.returnNumber}</div></div>
+                    <div className="col-md-4"><strong>Original Invoice:</strong><div>{editReturnTarget.invoiceNumber || "—"}</div></div>
+                    <div className="col-md-4"><strong>Customer:</strong><div>{editReturnTarget.customer}</div></div>
+                    <div className="col-md-4"><strong>Return Date:</strong><div>{editReturnTarget.date}</div></div>
+                    <div className="col-md-4"><strong>Status / Method:</strong><div>{editReturnTarget.status} / {editReturnTarget.refundMethod}</div></div>
+                    <div className="col-md-4"><strong>Refund Total:</strong><div className="fw-bold">{editReturnTarget.total}</div></div>
+                  </div>
+
+                  {editReturnTarget.rawStatus === "COMPLETED" && (
+                    <div className="alert alert-warning py-2 mb-3">
+                      This sales return is already <strong>Completed</strong>. Returned quantities and refund totals are protected to preserve inventory condition (sellable/damaged) and cash register balances. Update return remarks below, or use <strong>Delete / Reverse</strong> and create a replacement return to change quantities/refunds.
+                    </div>
+                  )}
+
+                  <div className="mb-3">
+                    <label className="form-label fw-semibold">Return Reason / Notes</label>
+                    <textarea
+                      rows={2}
+                      className="form-control form-control-sm"
+                      value={editReturnForm.reason}
+                      onChange={(e) => setEditReturnForm((p) => ({ ...p, reason: e.target.value }))}
+                    />
+                  </div>
+
+                  <div className="mb-0">
+                    <label className="form-label fw-semibold">
+                      Correction Reason <span className="text-danger">*</span>
+                    </label>
+                    <textarea
+                      rows={2}
+                      className="form-control form-control-sm"
+                      required
+                      minLength={3}
+                      placeholder="Enter mandatory audit reason..."
+                      value={editReturnForm.correctionReason}
+                      onChange={(e) => setEditReturnForm((p) => ({ ...p, correctionReason: e.target.value }))}
+                    />
+                  </div>
+                </div>
+                <div className="modal-footer border-top">
+                  <button type="button" className="btn btn-secondary btn-sm" disabled={savingReturnEdit} onClick={() => setEditReturnTarget(null)}>Cancel</button>
+                  <button type="submit" className="btn btn-primary btn-sm" disabled={savingReturnEdit}>
+                    {savingReturnEdit ? "Saving..." : "Save Changes"}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Super Admin Exclusive Delete / Reverse Sales Return Confirmation Modal */}
+      {isSuperAdmin && deleteReturnTarget && (
+        <div
+          className="modal fade show d-block"
+          tabIndex={-1}
+          role="dialog"
+          aria-modal="true"
+          style={{ backgroundColor: "rgba(9, 13, 26, 0.55)", zIndex: 1065 }}
+        >
+          <div className="modal-dialog modal-dialog-centered">
+            <div className="modal-content">
+              <div className="modal-header border-bottom">
+                <div>
+                  <h5 className="modal-title fw-bold text-danger mb-0">
+                    {deleteReturnTarget.rawStatus === "PENDING" || deleteReturnTarget.rawStatus === "DRAFT"
+                      ? "Delete Unposted Sales Return"
+                      : "Reverse Completed Sales Return"}
+                  </h5>
+                  <small className="text-muted">Super Admin controlled return management</small>
+                </div>
+                <button type="button" className="btn-close" disabled={deletingReturn} onClick={() => setDeleteReturnTarget(null)} />
+              </div>
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (deletingReturn) return;
+                  if (deleteReturnReason.trim().length < 3) {
+                    setDeleteReturnError("A mandatory reason (at least 3 characters) is required.");
+                    return;
+                  }
+                  setDeletingReturn(true);
+                  setDeleteReturnError("");
+                  try {
+                    const res = await apiClient.delete(`/sales/returns/${deleteReturnTarget.id}`, {
+                      data: { reason: deleteReturnReason.trim() },
+                    });
+                    setDeleteReturnTarget(null);
+                    setDeleteReturnReason("");
+                    showNotice("success", res.data?.message || `Sales return ${deleteReturnTarget.returnNumber} processed safely.`);
+                    await fetchReturns({ isRefresh: true });
+                  } catch (err) {
+                    setDeleteReturnError(extractApiError(err, "Failed to delete/reverse sales return."));
+                  } finally {
+                    setDeletingReturn(false);
+                  }
+                }}
+              >
+                <div className="modal-body small">
+                  {deleteReturnError && <div className="alert alert-danger py-2">{deleteReturnError}</div>}
+                  <div className="bg-light border rounded p-2 mb-3">
+                    <div><span className="text-muted">Return Reference:</span> <strong>{deleteReturnTarget.returnNumber}</strong></div>
+                    <div><span className="text-muted">Original Invoice:</span> <strong>{deleteReturnTarget.invoiceNumber || "—"}</strong></div>
+                    <div><span className="text-muted">Customer:</span> <strong>{deleteReturnTarget.customer}</strong></div>
+                    <div><span className="text-muted">Products / Qty:</span> <strong>{deleteReturnTarget.productname}</strong> ({deleteReturnTarget.totalReturnedQty || 1})</div>
+                    <div><span className="text-muted">Refund Amount:</span> <strong>{deleteReturnTarget.total}</strong></div>
+                    <div><span className="text-muted">Current Status:</span> <strong>{deleteReturnTarget.status}</strong></div>
+                  </div>
+                  <div className="alert alert-warning py-2 mb-3">
+                    <strong>Impact:</strong>{" "}
+                    {deleteReturnTarget.rawStatus === "PENDING" || deleteReturnTarget.rawStatus === "DRAFT"
+                      ? "This unposted return will be safely deleted with an audit log entry."
+                      : "Completed sales returns are never permanently erased. Confirming will safely reverse inventory restoration and refund accounting while preserving the original invoice and audit history."}
+                  </div>
+                  <label className="form-label fw-semibold">
+                    Mandatory Reason <span className="text-danger">*</span>
+                  </label>
+                  <textarea
+                    rows={2}
+                    className="form-control form-control-sm"
+                    required
+                    minLength={3}
+                    placeholder="Enter reason for deleting or reversing this return..."
+                    value={deleteReturnReason}
+                    onChange={(e) => setDeleteReturnReason(e.target.value)}
+                  />
+                </div>
+                <div className="modal-footer border-top">
+                  <button type="button" className="btn btn-secondary btn-sm" disabled={deletingReturn} onClick={() => setDeleteReturnTarget(null)}>Cancel</button>
+                  <button type="submit" className="btn btn-danger btn-sm" disabled={deletingReturn}>
+                    {deletingReturn ? "Processing..." : "Confirm"}
                   </button>
                 </div>
               </form>

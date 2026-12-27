@@ -11,6 +11,8 @@ vi.mock("../../core/apiClient", () => ({
   apiClient: {
     get: (...args) => mockGet(...args),
     post: vi.fn(),
+    put: vi.fn(),
+    delete: vi.fn(),
   },
 }));
 
@@ -221,5 +223,222 @@ describe("SalesOrdersView — Accountant Access, Store Filter & Add Sales Button
     expect(container.querySelector('button[title="Sale Details"]')).not.toBeNull();
     expect(container.querySelector('button[title="Print Thermal Receipt"]')).not.toBeNull();
     expect(container.querySelector('button[title="Void / Cancel Sale"]')).not.toBeNull();
+    expect(container.querySelector('button[aria-label="Edit Sale"]')).not.toBeNull();
+    expect(container.querySelector('button[aria-label="Delete Sale"]')).not.toBeNull();
+  });
+
+  it("5. Normal Admin and Cashier CANNOT see Edit or Delete icons or Archived filter; Super Admin can open Edit and Archive modals for an already Voided sale", async () => {
+    const voidedSale = {
+      id: "sale-void-84",
+      invoiceNumber: "ONL-20261228-3709-84",
+      status: "VOIDED",
+      paymentStatus: "PAID",
+      totalAmount: 5700000,
+      paidAmount: 5700000,
+      dueAmount: 0,
+      saleDate: "2026-12-28T05:00:00.000Z",
+      createdAt: "2026-12-28T05:00:00.000Z",
+      store: { id: "st-1", name: "Main Store" },
+      customer: null,
+      cashier: { name: "Saqib Mughal" },
+      items: [],
+      payments: [],
+      returns: [],
+      registerSession: null,
+    };
+
+    mockGet.mockImplementation(async (url) => {
+      if (url === "/sales") return { data: { success: true, data: [voidedSale] } };
+      return { data: { success: true, data: [] } };
+    });
+
+    // Normal Admin and Cashier must NOT see Edit or Delete icons or Archived option
+    for (const role of ["ADMIN", "CASHIER", "STORE_MANAGER", "ACCOUNTANT"]) {
+      localStorage.setItem(
+        "user",
+        JSON.stringify({ id: `u-${role}`, role, email: `${role.toLowerCase()}@pos.local`, storeId: "st-1" })
+      );
+      await act(async () => {
+        root.render(
+          <MemoryRouter>
+            <SalesOrdersView channel="ALL" title="Sales List" subtitle="Manage All Branch Sales" />
+          </MemoryRouter>
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(container.querySelector('button[aria-label="Edit Sale"]')).toBeNull();
+      expect(container.querySelector('button[aria-label="Delete Sale"]')).toBeNull();
+      expect(container.textContent).not.toContain("Archived (Super Admin)");
+    }
+
+    // Genuine Super Admin sees Edit & Delete icons + Archived filter + modals for Voided sale
+    localStorage.setItem(
+      "user",
+      JSON.stringify({ id: "u-sa", role: "SUPER_ADMIN", email: "hmsaqibmughal@gmail.com", storeId: null })
+    );
+    await act(async () => {
+      root.render(
+        <MemoryRouter>
+          <SalesOrdersView channel="ALL" title="Sales List" subtitle="Manage All Branch Sales" />
+        </MemoryRouter>
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(container.textContent).toContain("Archived (Super Admin)");
+    const editBtn = container.querySelector('button[aria-label="Edit Sale"]');
+    const deleteBtn = container.querySelector('button[aria-label="Delete Sale"]');
+    expect(editBtn).not.toBeNull();
+    expect(deleteBtn).not.toBeNull();
+
+    // Open Edit modal on Voided sale
+    await act(async () => {
+      editBtn.click();
+    });
+    expect(container.textContent).toContain("Edit Sale — ONL-20261228-3709-84");
+    expect(container.textContent).toContain("Create Replacement Sale");
+
+    // Open Delete/Archive modal on Voided sale
+    await act(async () => {
+      deleteBtn.click();
+    });
+    expect(container.textContent).toContain("Archive Voided Sale");
+    expect(container.textContent).toContain("Zero duplicate stock restoration or payment reversals");
+  });
+
+  it("6. Create Online Sale modal isolates Warehouse & Pricing Category for Canal Point Cashier, Azam Market Cashier, and Super Admin via /sales/create-context", async () => {
+    const openModalWithContext = async (role, storeId, ctxData, pricingAccess) => {
+      localStorage.setItem(
+        "user",
+        JSON.stringify({ id: `u-${role}`, role, email: `${role}@pos.local`, storeId })
+      );
+      mockGet.mockImplementation(async (url) => {
+        if (url === "/sales") return { data: { success: true, data: [] } };
+        if (url === "/sales/create-context") return { data: { success: true, data: ctxData } };
+        if (url === "/settings/branch-pricing-access/effective") return { data: { success: true, data: pricingAccess } };
+        if (url === "/products") return { data: { success: true, data: { items: [] } } };
+        return { data: { success: true, data: [] } };
+      });
+      await act(async () => {
+        root.render(
+          <MemoryRouter>
+            <SalesOrdersView channel="ALL" title="Sales List" subtitle="Manage All Branch Sales" />
+          </MemoryRouter>
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      const addBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+        b.textContent.includes("Add Sales")
+      );
+      expect(addBtn).toBeTruthy();
+      await act(async () => {
+        addBtn.click();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+    };
+
+    // 1. Canal Point Cashier: ONLY Canal Point Store Inventory (locked), Super Wholesale (default) & Wholesale
+    await openModalWithContext(
+      "CASHIER",
+      "st-canal",
+      {
+        isUnrestricted: false,
+        stores: [{ id: "st-canal", name: "Canal Point" }],
+        warehouses: [{ id: "wh-canal", name: "Canal Point Store Inventory", storeId: "st-canal" }],
+        configError: null,
+      },
+      {
+        featureEnabled: true,
+        restricted: true,
+        allowedCategories: ["SUPER_WHOLESALE", "WHOLESALE"],
+        defaultCategory: "SUPER_WHOLESALE",
+        availableCategories: [
+          { code: "SUPER_WHOLESALE", label: "Super Wholesale" },
+          { code: "WHOLESALE", label: "Wholesale" },
+        ],
+      }
+    );
+    let whSelect = container.querySelector("#online-sale-warehouse");
+    let pcSelect = container.querySelector("#online-sale-pricing-category");
+    expect(whSelect.disabled).toBe(true);
+    expect(Array.from(whSelect.options).map((o) => o.textContent)).toEqual(["Canal Point Store Inventory"]);
+    expect(pcSelect.value).toBe("SUPER_WHOLESALE");
+    expect(Array.from(pcSelect.options).map((o) => o.value)).toEqual(["SUPER_WHOLESALE", "WHOLESALE"]);
+
+    // 2. Azam Market Cashier: ONLY Azam Market Store Inventory (locked), Wholesale & Retail / Walk-in (default)
+    await openModalWithContext(
+      "CASHIER",
+      "st-azam",
+      {
+        isUnrestricted: false,
+        stores: [{ id: "st-azam", name: "Azam Market" }],
+        warehouses: [{ id: "wh-azam", name: "Azam Market Store Inventory", storeId: "st-azam" }],
+        configError: null,
+      },
+      {
+        featureEnabled: true,
+        restricted: true,
+        allowedCategories: ["WHOLESALE", "WALK_IN"],
+        defaultCategory: "WALK_IN",
+        availableCategories: [
+          { code: "WHOLESALE", label: "Wholesale" },
+          { code: "WALK_IN", label: "Retail / Walk-in" },
+        ],
+      }
+    );
+    whSelect = container.querySelector("#online-sale-warehouse");
+    pcSelect = container.querySelector("#online-sale-pricing-category");
+    expect(whSelect.disabled).toBe(true);
+    expect(Array.from(whSelect.options).map((o) => o.textContent)).toEqual(["Azam Market Store Inventory"]);
+    expect(pcSelect.value).toBe("WALK_IN");
+    expect(Array.from(pcSelect.options).map((o) => o.value)).toEqual(["WHOLESALE", "WALK_IN"]);
+
+    // 3. Genuine Super Admin: ALL active warehouses unlocked & all 3 pricing categories
+    await openModalWithContext(
+      "SUPER_ADMIN",
+      null,
+      {
+        isUnrestricted: true,
+        stores: [
+          { id: "st-canal", name: "Canal Point" },
+          { id: "st-azam", name: "Azam Market" },
+        ],
+        warehouses: [
+          { id: "wh-azam", name: "Azam Market Store Inventory", storeId: "st-azam" },
+          { id: "wh-canal", name: "Canal Point Store Inventory", storeId: "st-canal" },
+          { id: "wh-main", name: "Main Warehouse", storeId: null },
+        ],
+        configError: null,
+      },
+      {
+        featureEnabled: true,
+        restricted: false,
+        allowedCategories: ["SUPER_WHOLESALE", "WHOLESALE", "WALK_IN"],
+        defaultCategory: "WALK_IN",
+        availableCategories: [
+          { code: "SUPER_WHOLESALE", label: "Super Wholesale" },
+          { code: "WHOLESALE", label: "Wholesale" },
+          { code: "WALK_IN", label: "Retail / Walk-in" },
+        ],
+      }
+    );
+    whSelect = container.querySelector("#online-sale-warehouse");
+    pcSelect = container.querySelector("#online-sale-pricing-category");
+    expect(whSelect.disabled).toBe(false);
+    expect(Array.from(whSelect.options).map((o) => o.textContent)).toEqual([
+      "Azam Market Store Inventory",
+      "Canal Point Store Inventory",
+      "Main Warehouse",
+    ]);
+    expect(Array.from(pcSelect.options).map((o) => o.value)).toEqual([
+      "SUPER_WHOLESALE",
+      "WHOLESALE",
+      "WALK_IN",
+    ]);
   });
 });

@@ -7,6 +7,7 @@ import RefreshIcon from "../../core/common/tooltip-content/refresh";
 import CollapesIcon from "../../core/common/tooltip-content/collapes";
 import AddPurchaseReturn from "../../core/modals/purchases/addpurchasereturn";
 import { apiClient } from "../../core/apiClient";
+import { getCurrentUser, isSuperAdminUser } from "../../core/utils/rbac";
 import {
   exportPurchaseReturnsToPdf,
   exportPurchaseReturnsToExcel,
@@ -212,6 +213,45 @@ const PurchaseReturns = () => {
     }
   };
 
+  const isSuperAdmin = isSuperAdminUser(getCurrentUser());
+  const [editTarget, setEditTarget] = useState(null);
+  const [editForm, setEditForm] = useState({ reason: "", correctionReason: "" });
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [editError, setEditError] = useState("");
+
+  const openEditReturn = (record) => {
+    setEditError("");
+    setEditTarget(record);
+    setEditForm({
+      reason: record.reason || "",
+      correctionReason: "",
+    });
+  };
+
+  const handleSaveEditReturn = async (e) => {
+    e.preventDefault();
+    if (!editTarget || savingEdit) return;
+    if (editForm.correctionReason.trim().length < 3) {
+      setEditError("Please enter a mandatory correction reason (at least 3 characters).");
+      return;
+    }
+    setSavingEdit(true);
+    setEditError("");
+    try {
+      const res = await apiClient.put(`/purchases/returns/${editTarget.id}`, {
+        reason: editForm.reason,
+        correctionReason: editForm.correctionReason.trim(),
+      });
+      setEditTarget(null);
+      await fetchReturns({ isRefresh: true });
+      setNotice({ type: "success", text: res.data?.message || `Purchase return ${editTarget.reference} updated.` });
+    } catch (err) {
+      setEditError(err?.response?.data?.message || err?.message || "Failed to update purchase return.");
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
   const confirmCancelReturn = async () => {
     if (!cancelTarget || cancelling) return;
     setCancelling(true);
@@ -330,18 +370,33 @@ const PurchaseReturns = () => {
             >
               <i className="ti ti-eye" />
             </Link>
-            {record.status !== "CANCELLED" && (
+            {isSuperAdmin && (
+              <Link
+                className="me-2 p-2 text-primary"
+                to="#"
+                title="Edit Purchase Return (Super Admin)"
+                aria-label="Edit Purchase Return"
+                onClick={(e) => {
+                  e.preventDefault();
+                  openEditReturn(record);
+                }}
+              >
+                <i className="ti ti-edit" aria-hidden="true" />
+              </Link>
+            )}
+            {isSuperAdmin && record.status !== "CANCELLED" && (
               <Link
                 className="p-2 text-danger"
                 to="#"
-                title="Cancel Return"
+                title="Cancel Return (Super Admin)"
+                aria-label="Delete Purchase Return"
                 onClick={(e) => {
                   e.preventDefault();
                   setCancelTarget(record);
                   setCancelReason("");
                 }}
               >
-                <i className="ti ti-trash" />
+                <i className="ti ti-trash" aria-hidden="true" />
               </Link>
             )}
           </div>
@@ -602,6 +657,78 @@ const PurchaseReturns = () => {
                   {cancelling ? "Processing…" : "Confirm Cancel"}
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Super Admin Exclusive Edit Purchase Return Modal */}
+      {isSuperAdmin && editTarget && (
+        <div
+          className="modal fade show d-block"
+          style={{ backgroundColor: "rgba(9, 13, 26, 0.55)", zIndex: 1065 }}
+          tabIndex={-1}
+          role="dialog"
+        >
+          <div className="modal-dialog modal-lg modal-dialog-centered modal-dialog-scrollable">
+            <div className="modal-content">
+              <div className="modal-header">
+                <div>
+                  <h5 className="modal-title fw-bold mb-0">Edit Purchase Return — {editTarget.reference}</h5>
+                  <small className="text-muted">Super Admin audited purchase return correction</small>
+                </div>
+                <button type="button" className="btn-close" disabled={savingEdit} onClick={() => setEditTarget(null)} />
+              </div>
+              <form onSubmit={handleSaveEditReturn}>
+                <div className="modal-body small">
+                  {editError && <div className="alert alert-danger py-2">{editError}</div>}
+                  <div className="row g-2 border rounded p-3 bg-light mb-3">
+                    <div className="col-md-4"><strong>Reference:</strong><div>{editTarget.reference}</div></div>
+                    <div className="col-md-4"><strong>Supplier:</strong><div>{editTarget.supplier}</div></div>
+                    <div className="col-md-4"><strong>Date:</strong><div>{editTarget.date}</div></div>
+                    <div className="col-md-4"><strong>Status:</strong><div>{editTarget.status}</div></div>
+                    <div className="col-md-4"><strong>Payment Status:</strong><div>{editTarget.paymentStatus}</div></div>
+                    <div className="col-md-4"><strong>Total / Credited / Due:</strong><div>{editTarget.grandTotal} / {editTarget.paid} / {editTarget.due}</div></div>
+                  </div>
+
+                  {editTarget.status === "COMPLETED" && (
+                    <div className="alert alert-warning py-2 mb-3">
+                      This purchase return is already <strong>COMPLETED</strong> and credited. Returned quantities and supplier credit amounts are protected so physically returned stock is never restored without a valid transaction. Update audited return remarks below, or cancel and create a replacement return.
+                    </div>
+                  )}
+
+                  <div className="mb-3">
+                    <label className="form-label fw-semibold">Return Reason / Notes</label>
+                    <textarea
+                      rows={2}
+                      className="form-control form-control-sm"
+                      value={editForm.reason}
+                      onChange={(e) => setEditForm((p) => ({ ...p, reason: e.target.value }))}
+                    />
+                  </div>
+
+                  <div className="mb-0">
+                    <label className="form-label fw-semibold">
+                      Correction Reason <span className="text-danger">*</span>
+                    </label>
+                    <textarea
+                      rows={2}
+                      className="form-control form-control-sm"
+                      required
+                      minLength={3}
+                      placeholder="Enter mandatory audit reason..."
+                      value={editForm.correctionReason}
+                      onChange={(e) => setEditForm((p) => ({ ...p, correctionReason: e.target.value }))}
+                    />
+                  </div>
+                </div>
+                <div className="modal-footer">
+                  <button type="button" className="btn btn-secondary btn-sm" disabled={savingEdit} onClick={() => setEditTarget(null)}>Cancel</button>
+                  <button type="submit" className="btn btn-primary btn-sm" disabled={savingEdit}>
+                    {savingEdit ? "Saving..." : "Save Changes"}
+                  </button>
+                </div>
+              </form>
             </div>
           </div>
         </div>

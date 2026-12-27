@@ -1,6 +1,6 @@
 import { Router, Request, Response, NextFunction } from "express";
 import { prisma } from "@dreamspos/database";
-import { requireRoles } from "../../middleware/auth";
+import { requireRoles, requireGenuineSuperAdmin } from "../../middleware/auth";
 import { UserRole } from "@dreamspos/shared";
 import { parseKarachiDateRange } from "./finance.service";
 import { isCentralAccountantUser } from "../../utils/branchScope";
@@ -437,6 +437,251 @@ financeExtendedRouter.post("/money-transfers", requireRoles(financeRoles), async
       });
     });
     res.status(201).json({ success: true, data: result });
+  } catch (err) { next(err); }
+});
+
+// Safe reversal for posted Money Transfers (prevents duplicate reversals, updates both balances atomically)
+financeExtendedRouter.post("/money-transfers/:id/reverse", requireGenuineSuperAdmin, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const companyId = req.user!.companyId;
+    const reason = String(req.body?.reason || "").trim();
+    if (reason.length < 3) {
+      res.status(400).json({ success: false, message: "A mandatory reversal reason (at least 3 characters) is required." });
+      return;
+    }
+    const id = String(req.params.id);
+    const original = await prisma.moneyTransfer.findFirst({ where: { id, companyId } });
+    if (!original) {
+      res.status(404).json({ success: false, message: "Money transfer record not found." });
+      return;
+    }
+    if (String(original.referenceNumber || "").startsWith("REV-TRF-")) {
+      res.status(409).json({ success: false, message: "A reversal transfer cannot be reversed again." });
+      return;
+    }
+    const alreadyReversed = await prisma.auditLog.findFirst({
+      where: { entityType: "MONEY_TRANSFER", entityId: original.id, action: "MONEY_TRANSFER_REVERSED" },
+      select: { id: true },
+    });
+    if (alreadyReversed) {
+      res.status(409).json({ success: false, message: "This money transfer has already been reversed." });
+      return;
+    }
+    const amt = Number(original.amount);
+    const reversal = await prisma.$transaction(async (tx) => {
+      await tx.account.update({ where: { id: original.toAccountId }, data: { balance: { decrement: amt } } });
+      await tx.account.update({ where: { id: original.fromAccountId }, data: { balance: { increment: amt } } });
+      const rev = await tx.moneyTransfer.create({
+        data: {
+          companyId,
+          fromAccountId: original.toAccountId,
+          toAccountId: original.fromAccountId,
+          referenceNumber: `REV-${original.referenceNumber}`,
+          amount: amt,
+          date: new Date(),
+          notes: `Reversal of ${original.referenceNumber}: ${reason}`,
+        },
+      });
+      await tx.auditLog.create({
+        data: {
+          userId: req.user!.id,
+          action: "MONEY_TRANSFER_REVERSED",
+          entityType: "MONEY_TRANSFER",
+          entityId: original.id,
+          oldValues: JSON.stringify({ referenceNumber: original.referenceNumber, amount: amt }),
+          newValues: JSON.stringify({ reversalId: rev.id, reversalRef: rev.referenceNumber, reason }),
+        },
+      });
+      return rev;
+    });
+    res.status(200).json({ success: true, message: `Money transfer ${original.referenceNumber} reversed safely.`, data: reversal });
+  } catch (err) { next(err); }
+});
+
+// Core system Chart of Accounts numbers protected from deletion
+const PROTECTED_SYSTEM_ACCOUNT_NUMBERS = new Set([
+  "1000", "1001", "1010", "1100", "1200",
+  "2000", "2100", "2200", "3000",
+  "4000", "4100", "4200", "5000", "5100", "5200",
+]);
+
+// Bank / Chart of Accounts management (Create, Edit, Safe Delete)
+financeExtendedRouter.post("/accounts", requireGenuineSuperAdmin, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const companyId = req.user!.companyId;
+    const { name, code, accountNumber, type } = req.body;
+    if (!name || !String(name).trim() || !type) {
+      res.status(400).json({ success: false, message: "Account name and type are required." });
+      return;
+    }
+    const cleanAccNo = String(accountNumber || code || `ACC-${Date.now().toString().slice(-5)}`).trim().toUpperCase();
+    const existing = await prisma.account.findFirst({ where: { companyId, accountNumber: cleanAccNo } });
+    if (existing) {
+      res.status(409).json({ success: false, message: `An account with number "${cleanAccNo}" already exists.` });
+      return;
+    }
+    const created = await prisma.account.create({
+      data: {
+        companyId,
+        name: String(name).trim(),
+        type: String(type).trim().toUpperCase(),
+        accountNumber: cleanAccNo,
+      },
+    });
+    await prisma.auditLog.create({
+      data: {
+        userId: req.user!.id,
+        action: "ACCOUNT_CREATED",
+        entityType: "ACCOUNT",
+        entityId: created.id,
+        newValues: JSON.stringify({ accountNumber: created.accountNumber, name: created.name, type: created.type }),
+      },
+    }).catch(() => {});
+    res.status(201).json({ success: true, data: created });
+  } catch (err) { next(err); }
+});
+
+financeExtendedRouter.put("/accounts/:id", requireGenuineSuperAdmin, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const companyId = req.user!.companyId;
+    const existing = await prisma.account.findFirst({ where: { id: String(req.params.id), companyId } });
+    if (!existing) { res.status(404).json({ success: false, message: "Account not found." }); return; }
+    const { name, accountNumber } = req.body;
+    const nextAccNo = accountNumber !== undefined && String(accountNumber).trim() ? String(accountNumber).trim() : undefined;
+    const updated = await prisma.account.update({
+      where: { id: existing.id },
+      data: {
+        ...(name !== undefined && String(name).trim() ? { name: String(name).trim() } : {}),
+        ...(nextAccNo ? { accountNumber: nextAccNo } : {}),
+      },
+    });
+    await prisma.auditLog.create({
+      data: {
+        userId: req.user!.id,
+        action: "ACCOUNT_UPDATED",
+        entityType: "ACCOUNT",
+        entityId: updated.id,
+        oldValues: JSON.stringify({ name: existing.name, accountNumber: existing.accountNumber }),
+        newValues: JSON.stringify({ name: updated.name, accountNumber: updated.accountNumber }),
+      },
+    }).catch(() => {});
+    res.json({ success: true, data: updated });
+  } catch (err) { next(err); }
+});
+
+financeExtendedRouter.delete("/accounts/:id", requireGenuineSuperAdmin, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const companyId = req.user!.companyId;
+    const existing = await prisma.account.findFirst({
+      where: { id: String(req.params.id), companyId },
+      include: { _count: { select: { journalLines: true } } },
+    });
+    if (!existing) { res.status(404).json({ success: false, message: "Account not found." }); return; }
+    if (PROTECTED_SYSTEM_ACCOUNT_NUMBERS.has(String(existing.accountNumber || "").trim())) {
+      res.status(409).json({ success: false, message: "Core system Chart of Accounts entries are protected and cannot be deleted." });
+      return;
+    }
+    const balance = Number(existing.balance || 0);
+    const journalCount = existing._count?.journalLines || 0;
+    if (Math.abs(balance) > 0.005 || journalCount > 0) {
+      res.status(409).json({
+        success: false,
+        message: `Cannot delete account "${existing.name}" because it has ${journalCount} posted journal line(s) or a non-zero balance (Rs ${balance.toFixed(2)}).`,
+      });
+      return;
+    }
+    await prisma.account.delete({ where: { id: existing.id } });
+    await prisma.auditLog.create({
+      data: {
+        userId: req.user!.id,
+        action: "ACCOUNT_DELETED",
+        entityType: "ACCOUNT",
+        entityId: existing.id,
+        oldValues: JSON.stringify({ accountNumber: existing.accountNumber, name: existing.name }),
+      },
+    }).catch(() => {});
+    res.json({ success: true, message: "Account permanently deleted." });
+  } catch (err) { next(err); }
+});
+
+// Super Admin exclusive: Safe balanced reversal of a posted Journal Entry
+financeExtendedRouter.post("/journal-entries/:id/reverse", requireGenuineSuperAdmin, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const companyId = req.user!.companyId;
+    const reason = String(req.body?.reason || "").trim();
+    if (reason.length < 3) {
+      res.status(400).json({ success: false, message: "A mandatory reversal reason (at least 3 characters) is required." });
+      return;
+    }
+    const existing = await prisma.journalEntry.findFirst({
+      where: { id: String(req.params.id), companyId },
+      include: { lines: { include: { account: true } } },
+    });
+    if (!existing) {
+      res.status(404).json({ success: false, message: "Journal entry not found." });
+      return;
+    }
+    if (String(existing.entryNumber || "").startsWith("REV-")) {
+      res.status(409).json({ success: false, message: "A reversal journal entry cannot be reversed again." });
+      return;
+    }
+    const alreadyReversed = await prisma.auditLog.findFirst({
+      where: { entityType: "JOURNAL_ENTRY", entityId: existing.id, action: "JOURNAL_ENTRY_REVERSED" },
+      select: { id: true },
+    });
+    if (alreadyReversed) {
+      res.status(409).json({ success: false, message: "This journal entry has already been reversed." });
+      return;
+    }
+
+    const reversal = await prisma.$transaction(async (tx) => {
+      const reversedLines = existing.lines.map((l) => ({
+        accountId: l.accountId,
+        type: String(l.type).toUpperCase() === "DEBIT" ? "CREDIT" : "DEBIT",
+        amount: Number(l.amount),
+        description: `Reversal of ${existing.entryNumber}: ${reason}`,
+      }));
+
+      for (const rl of reversedLines) {
+        const lineAcc = existing.lines.find((x) => x.accountId === rl.accountId)?.account;
+        const isDebitNormal = ["ASSET", "EXPENSE"].includes(String(lineAcc?.type || "").toUpperCase());
+        const delta =
+          (isDebitNormal && rl.type === "DEBIT") || (!isDebitNormal && rl.type === "CREDIT")
+            ? rl.amount
+            : -rl.amount;
+        await tx.account.update({
+          where: { id: rl.accountId },
+          data: { balance: { increment: delta } },
+        });
+      }
+
+      const rev = await tx.journalEntry.create({
+        data: {
+          companyId,
+          entryNumber: `REV-${existing.entryNumber}-${Date.now().toString().slice(-4)}`,
+          referenceType: "JOURNAL_REVERSAL",
+          referenceId: existing.id,
+          date: new Date(),
+          description: `Reversal of ${existing.entryNumber}: ${reason}`,
+          lines: { create: reversedLines },
+        },
+        include: { lines: true },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          userId: req.user!.id,
+          action: "JOURNAL_ENTRY_REVERSED",
+          entityType: "JOURNAL_ENTRY",
+          entityId: existing.id,
+          oldValues: JSON.stringify({ entryNumber: existing.entryNumber }),
+          newValues: JSON.stringify({ reversalId: rev.id, reversalNumber: rev.entryNumber, reason }),
+        },
+      });
+      return rev;
+    });
+
+    res.status(200).json({ success: true, message: `Journal entry ${existing.entryNumber} reversed safely.`, data: reversal });
   } catch (err) { next(err); }
 });
 

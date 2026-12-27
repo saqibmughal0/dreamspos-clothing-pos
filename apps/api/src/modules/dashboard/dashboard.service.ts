@@ -27,17 +27,17 @@ export class DashboardService {
         where: {
           companyId,
           status: "COMPLETED",
-          ...(dateFilter ? { createdAt: dateFilter } : {})
+          ...(dateFilter ? { saleDate: dateFilter } : {})
         },
         _sum: { totalAmount: true }
       }),
       prisma.sale.aggregate({
-        where: { companyId, status: "COMPLETED", createdAt: { gte: startOfToday } },
+        where: { companyId, status: "COMPLETED", saleDate: { gte: startOfToday } },
         _sum: { totalAmount: true },
         _count: { id: true }
       }),
       prisma.sale.aggregate({
-        where: { companyId, status: "COMPLETED", createdAt: { gte: startOfMonth } },
+        where: { companyId, status: "COMPLETED", saleDate: { gte: startOfMonth } },
         _sum: { totalAmount: true }
       }),
       prisma.purchase.aggregate({
@@ -114,7 +114,7 @@ export class DashboardService {
         where: {
           companyId,
           status: "COMPLETED",
-          ...(dateFilter ? { createdAt: dateFilter } : {})
+          ...(dateFilter ? { saleDate: dateFilter } : {})
         },
         select: {
           id: true,
@@ -386,15 +386,15 @@ export class DashboardService {
       recentExpensesList
     ] = await Promise.all([
       prisma.sale.findMany({
-        where: { companyId, status: "COMPLETED", createdAt: { gte: rangeStart, lte: rangeEnd } },
+        where: { companyId, status: "COMPLETED", saleDate: { gte: rangeStart, lte: rangeEnd } },
         include: {
           customer: true,
           items: { include: { product: { include: { category: true } } } }
         },
-        orderBy: { createdAt: "desc" }
+        orderBy: [{ saleDate: "desc" }, { createdAt: "desc" }]
       }),
       prisma.sale.aggregate({
-        where: { companyId, status: "COMPLETED", createdAt: { gte: prevStart, lte: prevEnd } },
+        where: { companyId, status: "COMPLETED", saleDate: { gte: prevStart, lte: prevEnd } },
         _sum: { totalAmount: true, dueAmount: true }
       }),
       prisma.salesReturn.aggregate({

@@ -366,6 +366,7 @@ export const PRESERVED_SYSTEM_TABLES: Array<{ model: string; table: string; note
   { model: "refreshToken", table: "refresh_tokens", notes: "Active auth refresh tokens" },
   { model: "cashRegister", table: "cash_registers", notes: "Cash register master records for fresh shifts" },
   { model: "storeInvoiceSetting", table: "store_invoice_settings", notes: "Store-specific invoice settings (cleared when stores are removed in fresh-setup/production handover)" },
+  { model: "branchPricingAccessRule", table: "branch_pricing_access_rules", notes: "Store-specific pricing category access rules (cleared when stores are removed in fresh-setup/production handover)" },
   { model: "setting", table: "settings", notes: "Company settings, M. Bilal Collection branding, receipt templates" },
   { model: "softwareRelease", table: "software_releases", notes: "Software version release history & release notes (preserved across Factory Resets)" },
   { model: "systemBackup", table: "system_backups", notes: "Verified backup history & metadata (preserved across Factory Resets)" },
@@ -387,7 +388,7 @@ export const AMBIGUOUS_REVIEW_TABLES: Array<{ model: string; table: string; note
 ];
 
 const PROTECTED_AUDIT_ACTIONS_REGEX =
-  /^(AUTH_|LOGIN|LOGOUT|REGISTER|PASSWORD|EMAIL_|USER_|ROLE_|PERMISSION_|SECURITY_|HANDOVER_CLEANUP|VERSION_|RELEASE_|BACKUP_|EXTERNAL_BACKUP_|DATABASE_RESTORE_|FACTORY_RESET|SETTINGS_RESET|CUSTOMER_PRICING_)/i;
+  /^(AUTH_|LOGIN|LOGOUT|REGISTER|PASSWORD|EMAIL_|USER_|ROLE_|PERMISSION_|SECURITY_|HANDOVER_CLEANUP|VERSION_|RELEASE_|BACKUP_|EXTERNAL_BACKUP_|DATABASE_RESTORE_|FACTORY_RESET|SETTINGS_RESET|CUSTOMER_PRICING_|BRANCH_PRICING_ACCESS_)/i;
 
 const PROTECTED_AUDIT_ENTITIES = new Set([
   "USER",
@@ -1563,7 +1564,7 @@ export async function buildCleanupManifest(
         expectedPostCleanupCount: 0,
         notes: "Handover: clear all existing refresh tokens so client starts with clean sessions",
       });
-    } else if ((freshSetupMode || singleSuperAdminHandoverMode) && item.model === "storeInvoiceSetting") {
+    } else if ((freshSetupMode || singleSuperAdminHandoverMode) && (item.model === "storeInvoiceSetting" || item.model === "branchPricingAccessRule")) {
       tableClassification.push({
         model: item.model,
         table: item.table,
@@ -1574,7 +1575,7 @@ export async function buildCleanupManifest(
         proposedPreserveCount: 0,
         proposedResetCount: 0,
         expectedPostCleanupCount: 0,
-        notes: "Fresh-Setup / Production Handover: remove testing store-specific invoice settings before removing stores",
+        notes: "Fresh-Setup / Production Handover: remove store-specific configuration before removing stores",
       });
     } else if (removeInactiveUsers && item.model === "user") {
       const delCount = approvedInactiveUserIds.filter((id) => allUsers.some((u) => u.id === id)).length;
@@ -2431,8 +2432,11 @@ export async function runHandoverCleanup(
           deletedCounts["settings"] = prevDel + setDel.count;
         }
 
-        // Remove store-specific invoice settings before deleting stores & users
+        // Remove store-specific invoice settings & branch pricing access rules before deleting stores & users
         deletedCounts["store_invoice_settings"] = (await tx.storeInvoiceSetting.deleteMany({})).count;
+        if (tx.branchPricingAccessRule?.deleteMany) {
+          deletedCounts["branch_pricing_access_rules"] = (await tx.branchPricingAccessRule.deleteMany({})).count;
+        }
 
         if (productionHandoverEnabled && prodPlan) {
           // Re-link explicitly protected Super Admin to SUPER_ADMIN role & clear storeId / branchScope

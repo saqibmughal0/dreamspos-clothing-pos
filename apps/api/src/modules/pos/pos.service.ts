@@ -33,6 +33,7 @@ import {
   tryNormalizePricingCategory,
 } from "../../utils/customerPricing";
 import { settingsService } from "../settings/settings.service";
+import { branchPricingAccessService } from "../settings/branchPricingAccess.service";
 
 export interface PosSummaryScope {
   companyId: string;
@@ -389,7 +390,22 @@ export class PosService {
           throw new BadRequestError("Invalid customer pricing category.");
         }
         customerPricingCategory = submittedCategory;
+      } else {
+        const effectiveBranchAccess = await branchPricingAccessService.getEffectiveAccessForUser(
+          companyId,
+          { id: cashierId, role: userRole || UserRole.CASHIER, storeId: resolvedStoreId },
+          resolvedStoreId
+        );
+        customerPricingCategory = effectiveBranchAccess.defaultCategory || "WALK_IN";
       }
+
+      // Enforce Dynamic Branch-Based Pricing Category Access Control (server-side HTTP 403)
+      await branchPricingAccessService.assertPricingCategoryAllowed(
+        companyId,
+        { id: cashierId, role: userRole || UserRole.CASHIER, storeId: resolvedStoreId },
+        resolvedStoreId,
+        customerPricingCategory
+      );
 
       // 1. Validate all items, authoritative DB prices, whole-number qty/discounts & cashier cost-price floor BEFORE deducting stock
       let subtotal = 0;

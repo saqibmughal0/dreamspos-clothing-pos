@@ -129,10 +129,10 @@ reportsExtendedRouter.get("/customers", requireRoles(reportNonInventoryRoles), a
         companyId,
         status: "COMPLETED",
         ...(storeId ? { storeId } : {}),
-        ...(dateFilter ? { createdAt: dateFilter } : {})
+        ...(dateFilter ? { saleDate: dateFilter } : {})
       },
       include: { customer: true },
-      orderBy: { createdAt: "desc" }
+      orderBy: [{ saleDate: "desc" }, { createdAt: "desc" }]
     });
 
     const custMap = new Map<string, any>();
@@ -180,10 +180,10 @@ reportsExtendedRouter.get("/customer-due", requireRoles(reportNonInventoryRoles)
         companyId,
         dueAmount: { gt: 0 },
         ...(storeId ? { storeId } : {}),
-        ...(dateFilter ? { createdAt: dateFilter } : {})
+        ...(dateFilter ? { saleDate: dateFilter } : {})
       },
       include: { customer: true },
-      orderBy: { createdAt: "desc" }
+      orderBy: [{ saleDate: "desc" }, { createdAt: "desc" }]
     });
 
     const items = sales.map(s => ({
@@ -280,9 +280,9 @@ reportsExtendedRouter.get("/tax", requireRoles(reportAdminRoles), async (req: Re
 
     const [sales, purchases] = await Promise.all([
       prisma.sale.findMany({
-        where: { companyId, status: "COMPLETED", ...(storeId ? { storeId } : {}), ...(dateFilter ? { createdAt: dateFilter } : {}) },
+        where: { companyId, status: "COMPLETED", ...(storeId ? { storeId } : {}), ...(dateFilter ? { saleDate: dateFilter } : {}) },
         include: { customer: true },
-        orderBy: { createdAt: "desc" }
+        orderBy: [{ saleDate: "desc" }, { createdAt: "desc" }]
       }),
       prisma.purchase.findMany({
         where: { companyId, ...(dateFilter ? { createdAt: dateFilter } : {}) },
@@ -360,16 +360,17 @@ reportsExtendedRouter.get("/invoices", requireRoles(reportNonInventoryRoles), as
     const dateFilter = getDateFilter(req);
 
     const sales = await prisma.sale.findMany({
-      where: { companyId, ...(storeId ? { storeId } : {}), ...(dateFilter ? { createdAt: dateFilter } : {}) },
+      where: { companyId, ...(storeId ? { storeId } : {}), ...(dateFilter ? { saleDate: dateFilter } : {}) },
       include: { customer: true },
-      orderBy: { createdAt: "desc" }
+      orderBy: [{ saleDate: "desc" }, { createdAt: "desc" }]
     });
 
     const items = sales.map(s => ({
       id: s.id,
       invoiceNo: s.invoiceNumber,
       customer: s.customer?.name || "Walk-in Customer",
-      dueDate: s.createdAt.toISOString(),
+      saleDate: (s.saleDate || s.createdAt).toISOString(),
+      dueDate: (s.dueDate || s.saleDate || s.createdAt).toISOString(),
       amount: Number(s.totalAmount || 0),
       paid: Number(s.paidAmount || 0),
       amountDue: Number(s.dueAmount || 0),

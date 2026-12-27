@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from "express";
 import { prisma } from "@dreamspos/database";
 import { UserRole } from "@dreamspos/shared";
+import { branchPricingAccessService } from "../settings/branchPricingAccess.service";
 import { formatPricingCategoryLabel, normalizePricingCategory } from "../../utils/customerPricing";
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -231,7 +232,7 @@ export class CustomerController {
               returns: true,
               payments: true,
             },
-            orderBy: { createdAt: "desc" },
+            orderBy: [{ saleDate: "desc" }, { createdAt: "desc" }],
             take: 20,
           },
         },
@@ -327,7 +328,14 @@ export class CustomerController {
       }
 
       const actorRole = String(req.user?.role || "").toUpperCase();
+      const branchAccess = await branchPricingAccessService.assertPricingCategoryAllowed(
+        companyId,
+        { id: req.user!.id, role: actorRole, storeId: req.user?.storeId || null },
+        req.user?.storeId || null,
+        resolvedCustomerType
+      );
       if (
+        !branchAccess.featureEnabled &&
         resolvedCustomerType !== "WALK_IN" &&
         !PRICING_CATEGORY_MANAGE_ROLES.has(actorRole)
       ) {

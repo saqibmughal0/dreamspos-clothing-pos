@@ -1,7 +1,13 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useMemo } from "react";
 import { apiClient } from "../../core/apiClient";
 import CommonFooter from "../../core/common/footer/commonFooter";
 import { ThermalReceiptModal } from "../../core/modals/pos-modal/ThermalReceiptModal";
+import {
+  CUSTOMER_PRICING_OPTIONS,
+  formatPricingCategoryLabel,
+  normalizePricingCategory,
+} from "../../core/utils/customerPricing";
+import { resolveCreateSaleProductRate } from "./createSale";
 
 const fmtRs = (v) =>
   `Rs ${Number(v || 0).toLocaleString("en-PK", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -20,6 +26,16 @@ const SalesOrders = () => {
   const [orders, setOrders] = useState([]);
   const [stores, setStores] = useState([]);
   const [warehouses, setWarehouses] = useState([]);
+  const [isUnrestrictedScope, setIsUnrestrictedScope] = useState(false);
+  const [scopeConfigError, setScopeConfigError] = useState("");
+  const [pricingAccess, setPricingAccess] = useState({
+    featureEnabled: false,
+    restricted: false,
+    allowedCategories: CUSTOMER_PRICING_OPTIONS.map((o) => o.value),
+    defaultCategory: "WALK_IN",
+    availableCategories: CUSTOMER_PRICING_OPTIONS.map((o) => ({ code: o.value, label: o.label })),
+  });
+  const [pricingCategory, setPricingCategory] = useState("WALK_IN");
   const [customers, setCustomers] = useState([]);
   const [products, setProducts] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -75,18 +91,18 @@ const SalesOrders = () => {
       if (search.trim()) params.search = search.trim();
       if (fromDate) params.fromDate = fromDate;
       if (toDate) params.toDate = toDate;
-      const [oRes, stRes, whRes, cuRes, prRes] = await Promise.all([
+      const [oRes, ctxRes, cuRes] = await Promise.all([
         apiClient.get("/sales/orders", { params }),
-        apiClient.get("/catalog/stores"),
-        apiClient.get("/catalog/warehouses"),
+        apiClient.get("/sales/create-context").catch(() => ({ data: { data: { stores: [], warehouses: [], isUnrestricted: false, configError: "" } } })),
         apiClient.get("/customers", { params: { limit: 300 } }),
-        apiClient.get("/products", { params: { limit: 200 } }),
       ]);
+      const ctx = ctxRes.data?.data || {};
       setOrders(oRes.data?.data?.items || []);
-      setStores(stRes.data?.data?.items || []);
-      setWarehouses(whRes.data?.data?.items || []);
+      setStores(Array.isArray(ctx.stores) ? ctx.stores : []);
+      setWarehouses(Array.isArray(ctx.warehouses) ? ctx.warehouses : []);
+      setIsUnrestrictedScope(Boolean(ctx.isUnrestricted));
+      setScopeConfigError(ctx.configError || "");
       setCustomers(Array.isArray(cuRes.data?.data) ? cuRes.data.data : cuRes.data?.data?.items || []);
-      setProducts(prRes.data?.data?.items || []);
     } catch (err) {
       setError(err?.response?.data?.message || "Failed to load sales orders.");
     } finally {
@@ -104,15 +120,145 @@ const SalesOrders = () => {
     loadData();
   }, [loadData]);
 
+  const eligibleWarehouses = useMemo(() => {
+    if (!createForm.storeId) return [];
+    return warehouses.filter(
+      (w) => w.storeId === createForm.storeId || (isUnrestrictedScope && !w.storeId)
+    );
+  }, [warehouses, createForm.storeId, isUnrestrictedScope]);
+
+  const isBranchLocked = !isUnrestrictedScope && stores.length <= 1;
+  const isWarehouseLocked = !isUnrestrictedScope && eligibleWarehouses.length <= 1;
+
+  const selectedOrderCustomer = useMemo(
+    () => customers.find((c) => c.id === createForm.customerId) || null,
+    [customers, createForm.customerId]
+  );
+
+  const effectiveOrderPricingCategory = useMemo(() => {
+    if (selectedOrderCustomer) return normalizePricingCategory(selectedOrderCustomer.customerType);
+    return pricingCategory || pricingAccess.defaultCategory || "WALK_IN";
+  }, [selectedOrderCustomer, pricingCategory, pricingAccess.defaultCategory]);
+
+  const orderCustomerCategoryBlocked = useMemo(() => {
+    if (!selectedOrderCustomer || !pricingAccess.featureEnabled) return false;
+    return !pricingAccess.allowedCategories.includes(effectiveOrderPricingCategory);
+  }, [selectedOrderCustomer, pricingAccess, effectiveOrderPricingCategory]);
+
+  // Refresh effective pricing category access when modal branch changes
+  useEffect(() => {
+    if (!showCreate || !createForm.storeId) return;
+    let cancelled = false;
+    apiClient
+      .get("/settings/branch-pricing-access/effective", { params: { storeId: createForm.storeId } })
+      .then((res) => {
+        if (cancelled) return;
+        const data = res.data?.data;
+        if (!data) return;
+        const allowed = Array.isArray(data.allowedCategories) ? data.allowedCategories : [];
+        const available = Array.isArray(data.availableCategories)
+          ? data.availableCategories
+          : CUSTOMER_PRICING_OPTIONS.filter((o) => allowed.includes(o.value)).map((o) => ({
+              code: o.value,
+              label: o.label,
+            }));
+        const nextDefault =
+          data.defaultCategory && allowed.includes(data.defaultCategory)
+            ? data.defaultCategory
+            : allowed[0] || "WALK_IN";
+        setPricingAccess({
+          featureEnabled: Boolean(data.featureEnabled),
+          restricted: Boolean(data.restricted),
+          allowedCategories: allowed,
+          defaultCategory: nextDefault,
+          availableCategories: available,
+        });
+        setPricingCategory(nextDefault);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [showCreate, createForm.storeId]);
+
+  // Reload products strictly scoped to selected authorized branch, warehouse & pricing category
+  useEffect(() => {
+    if (!showCreate || !createForm.storeId || !createForm.warehouseId || orderCustomerCategoryBlocked) return;
+    let cancelled = false;
+    apiClient
+      .get("/products", {
+        params: {
+          storeId: createForm.storeId,
+          warehouseId: createForm.warehouseId,
+          customerCategory: effectiveOrderPricingCategory,
+          limit: 200,
+        },
+      })
+      .then((res) => {
+        if (cancelled) return;
+        const items = res.data?.data?.items || [];
+        setProducts(items);
+        setCreateForm((prev) => ({
+          ...prev,
+          items: prev.items.map((it) => {
+            if (!it.productId) return it;
+            const match = items.find((p) => p.id === it.productId);
+            return match
+              ? { ...it, unitPrice: resolveCreateSaleProductRate(match, effectiveOrderPricingCategory) }
+              : it;
+          }),
+        }));
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [showCreate, createForm.storeId, createForm.warehouseId, effectiveOrderPricingCategory, orderCustomerCategoryBlocked]);
+
+  const handleOrderBranchChange = (nextStoreId) => {
+    if (isBranchLocked || nextStoreId === createForm.storeId) return;
+    const hasSelectedArticles = createForm.items.some((i) => i.productId);
+    if (hasSelectedArticles) {
+      const ok = window.confirm(
+        "Changing the branch will clear selected articles so stock and pricing stay accurate for the new branch. Continue?"
+      );
+      if (!ok) return;
+    }
+    const nextEligible = warehouses.filter(
+      (w) => w.storeId === nextStoreId || (isUnrestrictedScope && !w.storeId)
+    );
+    const nextDefaultWh = nextEligible.find((w) => w.storeId === nextStoreId) || nextEligible[0];
+    setCreateForm((prev) => ({
+      ...prev,
+      storeId: nextStoreId,
+      warehouseId: nextDefaultWh?.id || "",
+      items: hasSelectedArticles
+        ? [{ productId: "", orderedQty: 1, unitPrice: 0, perUnitDiscount: 0 }]
+        : prev.items,
+    }));
+  };
+
   const handleCreate = async (e) => {
     e.preventDefault();
     if (submitting) return;
+    if (scopeConfigError || !createForm.storeId || !createForm.warehouseId) {
+      setError(
+        scopeConfigError ||
+          "No authorized branch or fulfillment warehouse is configured for your account."
+      );
+      return;
+    }
+    if (orderCustomerCategoryBlocked) {
+      setError("This customer pricing category is not permitted for your branch.");
+      return;
+    }
     setSubmitting(true);
     setError("");
     try {
       await apiClient.post("/sales/orders", {
         ...createForm,
         customerId: createForm.customerId || null,
+        pricingCategory: effectiveOrderPricingCategory,
         expectedDeliveryDate: createForm.expectedDeliveryDate || null,
         orderDiscount: Number(createForm.orderDiscount || 0),
         orderTax: Number(createForm.orderTax || 0),
@@ -237,9 +383,15 @@ const SalesOrders = () => {
               type="button"
               className="btn btn-primary"
               onClick={() => {
+                const initialStoreId = stores[0]?.id || "";
+                const initEligible = warehouses.filter(
+                  (w) => w.storeId === initialStoreId || (isUnrestrictedScope && !w.storeId)
+                );
+                const initWh =
+                  initEligible.find((w) => w.storeId === initialStoreId) || initEligible[0];
                 setCreateForm({
-                  storeId: stores[0]?.id || "",
-                  warehouseId: warehouses[0]?.id || "",
+                  storeId: initialStoreId,
+                  warehouseId: initWh?.id || "",
                   customerId: "",
                   expectedDeliveryDate: "",
                   orderDiscount: 0,
@@ -414,27 +566,77 @@ const SalesOrders = () => {
               </div>
               <form onSubmit={handleCreate}>
                 <div className="modal-body">
+                  {scopeConfigError && <div className="alert alert-warning py-2 fs-13">{scopeConfigError}</div>}
                   <div className="row g-2 mb-3">
                     <div className="col-md-3">
-                      <label className="form-label fs-13">Branch *</label>
-                      <select className="form-select form-select-sm" value={createForm.storeId} onChange={(e) => setCreateForm({ ...createForm, storeId: e.target.value })} required>
-                        {stores.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+                      <label className="form-label fs-13" htmlFor="so-create-branch">Branch *</label>
+                      <select
+                        id="so-create-branch"
+                        aria-label="Branch"
+                        className="form-select form-select-sm"
+                        value={createForm.storeId}
+                        disabled={isBranchLocked || stores.length === 0}
+                        onChange={(e) => handleOrderBranchChange(e.target.value)}
+                        required
+                      >
+                        {stores.length === 0 ? (
+                          <option value="">No Authorized Branch</option>
+                        ) : (
+                          stores.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)
+                        )}
                       </select>
                     </div>
                     <div className="col-md-3">
-                      <label className="form-label fs-13">Fulfillment Warehouse *</label>
-                      <select className="form-select form-select-sm" value={createForm.warehouseId} onChange={(e) => setCreateForm({ ...createForm, warehouseId: e.target.value })} required>
-                        {warehouses.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
+                      <label className="form-label fs-13" htmlFor="so-create-warehouse">Fulfillment Warehouse *</label>
+                      <select
+                        id="so-create-warehouse"
+                        aria-label="Fulfillment Warehouse"
+                        className="form-select form-select-sm"
+                        value={createForm.warehouseId}
+                        disabled={isWarehouseLocked || eligibleWarehouses.length === 0}
+                        onChange={(e) => setCreateForm({ ...createForm, warehouseId: e.target.value })}
+                        required
+                      >
+                        {eligibleWarehouses.length === 0 ? (
+                          <option value="">No Authorized Warehouse</option>
+                        ) : (
+                          eligibleWarehouses.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)
+                        )}
                       </select>
                     </div>
-                    <div className="col-md-3">
+                    <div className="col-md-2">
                       <label className="form-label fs-13">Customer</label>
                       <select className="form-select form-select-sm" value={createForm.customerId} onChange={(e) => setCreateForm({ ...createForm, customerId: e.target.value })}>
                         <option value="">Walk-in Customer</option>
                         {customers.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
                       </select>
                     </div>
-                    <div className="col-md-3">
+                    <div className="col-md-2">
+                      <label className="form-label fs-13" htmlFor="so-create-pricing-category">Pricing Category *</label>
+                      <select
+                        id="so-create-pricing-category"
+                        aria-label="Sales Order Pricing Category"
+                        className="form-select form-select-sm"
+                        value={effectiveOrderPricingCategory}
+                        disabled={Boolean(selectedOrderCustomer) || pricingAccess.availableCategories.length === 0}
+                        onChange={(e) => setPricingCategory(e.target.value)}
+                        required
+                      >
+                        {selectedOrderCustomer ? (
+                          <option value={effectiveOrderPricingCategory}>
+                            {formatPricingCategoryLabel(effectiveOrderPricingCategory)}
+                          </option>
+                        ) : (
+                          pricingAccess.availableCategories.map((opt) => (
+                            <option key={opt.code} value={opt.code}>{opt.label}</option>
+                          ))
+                        )}
+                      </select>
+                      {orderCustomerCategoryBlocked && (
+                        <div className="text-danger small mt-1">Not permitted for your branch.</div>
+                      )}
+                    </div>
+                    <div className="col-md-2">
                       <label className="form-label fs-13">Expected Delivery</label>
                       <input type="date" className="form-control form-control-sm" value={createForm.expectedDeliveryDate} onChange={(e) => setCreateForm({ ...createForm, expectedDeliveryDate: e.target.value })} />
                     </div>
@@ -458,7 +660,11 @@ const SalesOrders = () => {
                           onChange={(e) => {
                             const prod = products.find((p) => p.id === e.target.value);
                             const next = [...createForm.items];
-                            next[idx] = { ...next[idx], productId: e.target.value, unitPrice: prod ? Number(prod.sellingPrice || 0) : 0 };
+                            next[idx] = {
+                              ...next[idx],
+                              productId: e.target.value,
+                              unitPrice: prod ? resolveCreateSaleProductRate(prod, effectiveOrderPricingCategory) : 0,
+                            };
                             setCreateForm({ ...createForm, items: next });
                           }}
                           required

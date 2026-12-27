@@ -1,6 +1,6 @@
 import { Router, Request, Response, NextFunction } from "express";
 import { prisma } from "@dreamspos/database";
-import { authenticate, requireRoles } from "../../middleware/auth";
+import { authenticate, requireRoles, requireGenuineSuperAdmin } from "../../middleware/auth";
 import { UserRole } from "@dreamspos/shared";
 
 export const hrmRouter = Router();
@@ -755,6 +755,56 @@ hrmRouter.post("/attendance", requireRoles(hrmCreateRoles), async (req: Request,
   } catch (err) { next(err); }
 });
 
+hrmRouter.put("/attendance/:id", requireGenuineSuperAdmin, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const companyId = req.user!.companyId;
+    const existing = await prisma.attendance.findFirst({ where: { id: String(req.params.id), companyId } });
+    if (!existing) { res.status(404).json({ success: false, message: "Attendance record not found" }); return; }
+    const { date, clockIn, clockOut, status, notes } = req.body;
+    const updated = await prisma.attendance.update({
+      where: { id: existing.id },
+      data: {
+        ...(date !== undefined ? { date: new Date(date) } : {}),
+        ...(clockIn !== undefined ? { clockIn: clockIn ? new Date(clockIn) : existing.clockIn } : {}),
+        ...(clockOut !== undefined ? { clockOut: clockOut ? new Date(clockOut) : null } : {}),
+        ...(status !== undefined ? { status: String(status).trim().toUpperCase() } : {}),
+        ...(notes !== undefined ? { notes: notes ? String(notes).trim() : null } : {}),
+      },
+      include: { employee: true },
+    });
+    await prisma.auditLog.create({
+      data: {
+        userId: req.user!.id,
+        action: "ATTENDANCE_UPDATED",
+        entityType: "ATTENDANCE",
+        entityId: updated.id,
+        oldValues: JSON.stringify({ status: existing.status, clockIn: existing.clockIn, clockOut: existing.clockOut }),
+        newValues: JSON.stringify({ status: updated.status, clockIn: updated.clockIn, clockOut: updated.clockOut }),
+      },
+    }).catch(() => {});
+    res.json({ success: true, data: updated });
+  } catch (err) { next(err); }
+});
+
+hrmRouter.delete("/attendance/:id", requireGenuineSuperAdmin, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const companyId = req.user!.companyId;
+    const existing = await prisma.attendance.findFirst({ where: { id: String(req.params.id), companyId } });
+    if (!existing) { res.status(404).json({ success: false, message: "Attendance record not found" }); return; }
+    await prisma.attendance.delete({ where: { id: existing.id } });
+    await prisma.auditLog.create({
+      data: {
+        userId: req.user!.id,
+        action: "ATTENDANCE_DELETED",
+        entityType: "ATTENDANCE",
+        entityId: existing.id,
+        oldValues: JSON.stringify({ employeeId: existing.employeeId, date: existing.date, status: existing.status }),
+      },
+    }).catch(() => {});
+    res.json({ success: true, message: "Attendance record deleted" });
+  } catch (err) { next(err); }
+});
+
 // --- LEAVE TYPES & LEAVES ---
 hrmRouter.get("/leave-types", async (req: Request, res: Response, next: NextFunction) => {
   try {
@@ -773,6 +823,34 @@ hrmRouter.post("/leave-types", requireRoles(hrmEditRoles), async (req: Request, 
       data: { companyId, name: String(name).trim(), daysAllowed: Number(daysAllowed || 12), isPaid: isPaid !== false }
     });
     res.status(201).json({ success: true, data: created });
+  } catch (err) { next(err); }
+});
+
+hrmRouter.put("/leave-types/:id", requireGenuineSuperAdmin, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const companyId = req.user!.companyId;
+    const existing = await prisma.leaveType.findFirst({ where: { id: String(req.params.id), companyId } });
+    if (!existing) { res.status(404).json({ success: false, message: "Leave type not found" }); return; }
+    const { name, daysAllowed, isPaid } = req.body;
+    const updated = await prisma.leaveType.update({
+      where: { id: existing.id },
+      data: {
+        ...(name !== undefined && String(name).trim() ? { name: String(name).trim() } : {}),
+        ...(daysAllowed !== undefined ? { daysAllowed: Math.max(0, Number(daysAllowed)) } : {}),
+        ...(isPaid !== undefined ? { isPaid: Boolean(isPaid) } : {}),
+      },
+    });
+    await prisma.auditLog.create({
+      data: {
+        userId: req.user!.id,
+        action: "LEAVE_TYPE_UPDATED",
+        entityType: "LEAVE_TYPE",
+        entityId: updated.id,
+        oldValues: JSON.stringify({ name: existing.name, daysAllowed: existing.daysAllowed, isPaid: existing.isPaid }),
+        newValues: JSON.stringify({ name: updated.name, daysAllowed: updated.daysAllowed, isPaid: updated.isPaid }),
+      },
+    }).catch(() => {});
+    res.json({ success: true, data: updated });
   } catch (err) { next(err); }
 });
 
@@ -834,6 +912,57 @@ hrmRouter.patch("/leaves/:id/status", requireRoles(hrmWriteRoles), async (req: R
   } catch (err) { next(err); }
 });
 
+hrmRouter.put("/leaves/:id", requireGenuineSuperAdmin, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const companyId = req.user!.companyId;
+    const existing = await prisma.leaveRequest.findFirst({ where: { id: String(req.params.id), companyId } });
+    if (!existing) { res.status(404).json({ success: false, message: "Leave request not found" }); return; }
+    const { leaveTypeId, startDate, endDate, days, reason, status } = req.body;
+    const updated = await prisma.leaveRequest.update({
+      where: { id: existing.id },
+      data: {
+        ...(leaveTypeId !== undefined ? { leaveTypeId } : {}),
+        ...(startDate !== undefined ? { startDate: new Date(startDate) } : {}),
+        ...(endDate !== undefined ? { endDate: new Date(endDate) } : {}),
+        ...(days !== undefined ? { days: Math.max(1, Number(days)) } : {}),
+        ...(reason !== undefined ? { reason: reason ? String(reason).trim() : null } : {}),
+        ...(status !== undefined ? { status: String(status).trim().toUpperCase() } : {}),
+      },
+      include: { employee: true, leaveType: true },
+    });
+    await prisma.auditLog.create({
+      data: {
+        userId: req.user!.id,
+        action: "LEAVE_REQUEST_UPDATED",
+        entityType: "LEAVE_REQUEST",
+        entityId: updated.id,
+        oldValues: JSON.stringify({ status: existing.status, startDate: existing.startDate, endDate: existing.endDate }),
+        newValues: JSON.stringify({ status: updated.status, startDate: updated.startDate, endDate: updated.endDate }),
+      },
+    }).catch(() => {});
+    res.json({ success: true, data: updated });
+  } catch (err) { next(err); }
+});
+
+hrmRouter.delete("/leaves/:id", requireGenuineSuperAdmin, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const companyId = req.user!.companyId;
+    const existing = await prisma.leaveRequest.findFirst({ where: { id: String(req.params.id), companyId } });
+    if (!existing) { res.status(404).json({ success: false, message: "Leave request not found" }); return; }
+    await prisma.leaveRequest.delete({ where: { id: existing.id } });
+    await prisma.auditLog.create({
+      data: {
+        userId: req.user!.id,
+        action: "LEAVE_REQUEST_DELETED",
+        entityType: "LEAVE_REQUEST",
+        entityId: existing.id,
+        oldValues: JSON.stringify({ employeeId: existing.employeeId, status: existing.status, days: existing.days }),
+      },
+    }).catch(() => {});
+    res.json({ success: true, message: "Leave request deleted" });
+  } catch (err) { next(err); }
+});
+
 // --- HOLIDAYS ---
 hrmRouter.get("/holidays", async (req: Request, res: Response, next: NextFunction) => {
   try {
@@ -855,6 +984,35 @@ hrmRouter.post("/holidays", requireRoles(hrmCreateRoles), async (req: Request, r
   } catch (err) { next(err); }
 });
 
+hrmRouter.put("/holidays/:id", requireGenuineSuperAdmin, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const companyId = req.user!.companyId;
+    const existing = await prisma.holiday.findFirst({ where: { id: String(req.params.id), companyId } });
+    if (!existing) { res.status(404).json({ success: false, message: "Holiday not found" }); return; }
+    const { name, fromDate, toDate, description } = req.body;
+    const updated = await prisma.holiday.update({
+      where: { id: existing.id },
+      data: {
+        ...(name !== undefined && String(name).trim() ? { name: String(name).trim() } : {}),
+        ...(fromDate !== undefined ? { fromDate: new Date(fromDate) } : {}),
+        ...(toDate !== undefined ? { toDate: new Date(toDate) } : {}),
+        ...(description !== undefined ? { description: description ? String(description).trim() : null } : {}),
+      },
+    });
+    await prisma.auditLog.create({
+      data: {
+        userId: req.user!.id,
+        action: "HOLIDAY_UPDATED",
+        entityType: "HOLIDAY",
+        entityId: updated.id,
+        oldValues: JSON.stringify({ name: existing.name, fromDate: existing.fromDate, toDate: existing.toDate }),
+        newValues: JSON.stringify({ name: updated.name, fromDate: updated.fromDate, toDate: updated.toDate }),
+      },
+    }).catch(() => {});
+    res.json({ success: true, data: updated });
+  } catch (err) { next(err); }
+});
+
 hrmRouter.delete("/holidays/:id", requireRoles(hrmWriteRoles), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const companyId = req.user!.companyId;
@@ -871,7 +1029,15 @@ hrmRouter.get("/payrolls", requireRoles(hrmEditRoles), async (req: Request, res:
     const companyId = req.user!.companyId;
     const items = await prisma.payroll.findMany({
       where: { companyId },
-      include: { employee: true },
+      include: {
+        employee: {
+          include: {
+            department: { select: { id: true, name: true } },
+            designation: { select: { id: true, name: true } },
+            shift: { select: { id: true, name: true } },
+          },
+        },
+      },
       orderBy: [{ year: "desc" }, { month: "desc" }]
     });
     res.json({
@@ -919,5 +1085,129 @@ hrmRouter.patch("/payrolls/:id/pay", requireRoles(hrmEditRoles), async (req: Req
       data: { status: "PAID", paidAt: new Date() }
     });
     res.json({ success: true, data: updated });
+  } catch (err) { next(err); }
+});
+
+hrmRouter.put("/payrolls/:id", requireGenuineSuperAdmin, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const companyId = req.user!.companyId;
+    const existing = await prisma.payroll.findFirst({ where: { id: String(req.params.id), companyId } });
+    if (!existing) { res.status(404).json({ success: false, message: "Payroll record not found" }); return; }
+    if (String(existing.status || "").toUpperCase() === "PAID") {
+      res.status(409).json({
+        success: false,
+        message: "Paid payroll records cannot be edited directly. Void the paid payroll with a reason and generate a corrected entry to preserve payroll audit history.",
+      });
+      return;
+    }
+    const basic = req.body.basicSalary !== undefined ? Number(req.body.basicSalary) : Number(existing.basicSalary);
+    const allow = req.body.allowances !== undefined ? Number(req.body.allowances) : Number(existing.allowances);
+    const ded = req.body.deductions !== undefined ? Number(req.body.deductions) : Number(existing.deductions);
+    if (!Number.isFinite(basic) || basic < 0 || !Number.isFinite(allow) || allow < 0 || !Number.isFinite(ded) || ded < 0) {
+      res.status(400).json({ success: false, message: "Basic salary, allowances, and deductions must be non-negative numbers." });
+      return;
+    }
+    const net = Math.max(0, basic + allow - ded);
+    const updated = await prisma.payroll.update({
+      where: { id: existing.id },
+      data: {
+        ...(req.body.month !== undefined ? { month: Number(req.body.month) } : {}),
+        ...(req.body.year !== undefined ? { year: Number(req.body.year) } : {}),
+        basicSalary: basic,
+        allowances: allow,
+        deductions: ded,
+        netSalary: net,
+      },
+      include: { employee: { include: { department: true, designation: true } } },
+    });
+    await prisma.auditLog.create({
+      data: {
+        userId: req.user!.id,
+        action: "PAYROLL_UPDATED",
+        entityType: "PAYROLL",
+        entityId: updated.id,
+        oldValues: JSON.stringify({
+          basicSalary: Number(existing.basicSalary),
+          allowances: Number(existing.allowances),
+          deductions: Number(existing.deductions),
+          netSalary: Number(existing.netSalary),
+        }),
+        newValues: JSON.stringify({ basicSalary: basic, allowances: allow, deductions: ded, netSalary: net }),
+      },
+    }).catch(() => {});
+    res.json({
+      success: true,
+      data: {
+        ...updated,
+        basicSalary: Number(updated.basicSalary),
+        allowances: Number(updated.allowances),
+        deductions: Number(updated.deductions),
+        netSalary: Number(updated.netSalary),
+      },
+    });
+  } catch (err) { next(err); }
+});
+
+hrmRouter.delete("/payrolls/:id", requireGenuineSuperAdmin, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const companyId = req.user!.companyId;
+    const existing = await prisma.payroll.findFirst({ where: { id: String(req.params.id), companyId } });
+    if (!existing) { res.status(404).json({ success: false, message: "Payroll record not found" }); return; }
+    if (String(existing.status || "").toUpperCase() === "PAID") {
+      res.status(409).json({
+        success: false,
+        message: "Paid payroll records cannot be permanently deleted. Use Void Payroll with a mandatory reason to preserve financial audit history.",
+      });
+      return;
+    }
+    await prisma.payroll.delete({ where: { id: existing.id } });
+    await prisma.auditLog.create({
+      data: {
+        userId: req.user!.id,
+        action: "PAYROLL_DELETED",
+        entityType: "PAYROLL",
+        entityId: existing.id,
+        oldValues: JSON.stringify({
+          employeeId: existing.employeeId,
+          month: existing.month,
+          year: existing.year,
+          netSalary: Number(existing.netSalary),
+          status: existing.status,
+        }),
+      },
+    }).catch(() => {});
+    res.json({ success: true, message: "Pending payroll record deleted." });
+  } catch (err) { next(err); }
+});
+
+hrmRouter.post("/payrolls/:id/void", requireGenuineSuperAdmin, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const companyId = req.user!.companyId;
+    const reason = String(req.body?.reason || "").trim();
+    if (reason.length < 3) {
+      res.status(400).json({ success: false, message: "A mandatory void reason (at least 3 characters) is required." });
+      return;
+    }
+    const existing = await prisma.payroll.findFirst({ where: { id: String(req.params.id), companyId } });
+    if (!existing) { res.status(404).json({ success: false, message: "Payroll record not found" }); return; }
+    if (String(existing.status || "").toUpperCase() === "VOIDED") {
+      res.status(409).json({ success: false, message: "This payroll record has already been voided." });
+      return;
+    }
+    const updated = await prisma.payroll.update({
+      where: { id: existing.id },
+      data: { status: "VOIDED" },
+    });
+    await prisma.auditLog.create({
+      data: {
+        userId: req.user!.id,
+        action: "PAYROLL_VOIDED",
+        entityType: "PAYROLL",
+        entityId: existing.id,
+        oldValues: JSON.stringify({ status: existing.status, netSalary: Number(existing.netSalary) }),
+        newValues: JSON.stringify({ status: "VOIDED", reason }),
+      },
+    }).catch(() => {});
+    res.json({ success: true, message: "Payroll record voided safely.", data: updated });
   } catch (err) { next(err); }
 });

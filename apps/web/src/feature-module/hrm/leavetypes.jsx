@@ -6,12 +6,16 @@ import TooltipIcons from "../../core/common/tooltip-content/tooltipIcons";
 import RefreshIcon from "../../core/common/tooltip-content/refresh";
 import CollapesIcon from "../../core/common/tooltip-content/collapes";
 import { apiClient } from "../../core/apiClient";
+import { isSuperAdminUser } from "../../core/utils/rbac";
 
 const LeaveTypes = () => {
+  const isSuperAdmin = isSuperAdminUser();
   const [dataSource, setDataSource] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [form, setForm] = useState({ name: "", daysAllowed: "12" });
+  const [editTarget, setEditTarget] = useState(null);
+  const [editForm, setEditForm] = useState({ name: "", daysAllowed: "12" });
   const [submitting, setSubmitting] = useState(false);
 
   const fetchTypes = useCallback(() => {
@@ -56,9 +60,28 @@ const LeaveTypes = () => {
     }
   };
 
-  const handleDelete = async (id) => {
+  const handleUpdate = async (e) => {
+    e.preventDefault();
+    if (!editTarget || !editForm.name.trim()) return;
+    setSubmitting(true);
     try {
-      await apiClient.delete(`/hrm/leave-types/${id}`);
+      await apiClient.put(`/hrm/leave-types/${editTarget.id}`, {
+        name: editForm.name.trim(),
+        daysAllowed: Number(editForm.daysAllowed || 12),
+      });
+      setEditTarget(null);
+      fetchTypes();
+    } catch (err) {
+      setError(err?.response?.data?.message || err?.message || "Failed to update leave type");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleDelete = async (record) => {
+    if (!window.confirm(`Delete leave type "${record.name}"?`)) return;
+    try {
+      await apiClient.delete(`/hrm/leave-types/${record.id}`);
       fetchTypes();
     } catch (err) {
       setError(err?.response?.data?.message || err?.message || "Failed to delete leave type");
@@ -71,12 +94,32 @@ const LeaveTypes = () => {
     { title: "Created On", dataIndex: "createdon" },
     { title: "Status", dataIndex: "status", render: (text) => <span className="badge bg-success badge-xs">{text}</span> },
     {
-      title: "",
+      title: "Actions",
       key: "actions",
       render: (_, record) => (
-        <Link className="p-2 text-danger" to="#" onClick={() => handleDelete(record.id)}>
-          <i data-feather="trash-2" className="feather-trash-2" />
-        </Link>
+        <div className="d-inline-flex align-items-center gap-1">
+          {isSuperAdmin && (
+            <button
+              type="button"
+              className="btn btn-sm btn-outline-primary"
+              title="Edit Leave Type (Super Admin)"
+              onClick={() => {
+                setEditTarget(record);
+                setEditForm({ name: record.name, daysAllowed: String(record.leavequota || 12) });
+              }}
+            >
+              <i className="ti ti-edit" />
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn btn-sm btn-outline-danger"
+            title="Delete Leave Type"
+            onClick={() => handleDelete(record)}
+          >
+            <i className="ti ti-trash" />
+          </button>
+        </div>
       ),
     },
   ];
@@ -142,6 +185,35 @@ const LeaveTypes = () => {
           </div>
         </div>
       </div>
+
+      {editTarget && (
+        <div className="modal fade show d-block" style={{ backgroundColor: "rgba(9, 13, 26, 0.55)", zIndex: 1065 }}>
+          <div className="modal-dialog modal-dialog-centered">
+            <div className="modal-content">
+              <div className="modal-header">
+                <h5 className="modal-title fw-bold">Edit Leave Type — {editTarget.name}</h5>
+                <button type="button" className="btn-close" onClick={() => setEditTarget(null)} />
+              </div>
+              <form onSubmit={handleUpdate}>
+                <div className="modal-body">
+                  <div className="mb-3">
+                    <label className="form-label">Leave Type Name *</label>
+                    <input type="text" className="form-control" value={editForm.name} onChange={(e) => setEditForm({ ...editForm, name: e.target.value })} required />
+                  </div>
+                  <div className="mb-0">
+                    <label className="form-label">Days Allowed / Year *</label>
+                    <input type="number" min="1" className="form-control" value={editForm.daysAllowed} onChange={(e) => setEditForm({ ...editForm, daysAllowed: e.target.value })} required />
+                  </div>
+                </div>
+                <div className="modal-footer">
+                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => setEditTarget(null)} disabled={submitting}>Cancel</button>
+                  <button type="submit" className="btn btn-primary btn-sm" disabled={submitting}>{submitting ? "Saving..." : "Save Changes"}</button>
+                </div>
+              </form>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

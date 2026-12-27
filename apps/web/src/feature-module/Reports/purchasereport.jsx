@@ -9,6 +9,7 @@ import CollapesIcon from "../../core/common/tooltip-content/collapes";
 import TooltipIcons from "../../core/common/tooltip-content/tooltipIcons";
 import CommonFooter from "../../core/common/footer/commonFooter";
 import { apiClient } from "../../core/apiClient";
+import { isSuperAdminUser } from "../../core/utils/rbac";
 import {
   exportPurchaseReportToPdf,
   exportPurchaseReportToExcel,
@@ -384,6 +385,34 @@ const PurchaseReport = () => {
       dataIndex: "instockQty",
       sorter: (a, b) => (a.rawInstockQty ?? 0) - (b.rawInstockQty ?? 0),
     },
+    ...(isSuperAdminUser()
+      ? [
+          {
+            title: "Actions",
+            key: "actions",
+            render: (_, record) => (
+              <div className="d-inline-flex gap-1">
+                <Link
+                  to="/purchase-list"
+                  className="btn btn-sm btn-outline-primary"
+                  title="Manage Source Purchases"
+                >
+                  <i className="ti ti-edit" />
+                </Link>
+                {record.productId && (
+                  <Link
+                    to={`/edit-product/${record.productId}`}
+                    className="btn btn-sm btn-outline-secondary"
+                    title="Edit Product"
+                  >
+                    <i className="ti ti-package" />
+                  </Link>
+                )}
+              </div>
+            ),
+          },
+        ]
+      : []),
   ];
 
   return (

@@ -41,11 +41,42 @@ export interface CustomerInfo {
 
 export const WALK_IN_CUSTOMER_STATE: CustomerInfo = {
   id: null,
-  name: "Walk-in Customer",
+  name: "Retail / Walk-in",
   phone: "",
+  customerType: "WALK_IN",
+  pricingCategory: "WALK_IN",
   discountType: "PERCENTAGE",
   discountPercent: 0,
 };
+
+export function buildDefaultPricingCustomer(category?: string | null): CustomerInfo {
+  const code = String(category || "WALK_IN").trim().toUpperCase();
+  if (code === "SUPER_WHOLESALE" || code === "SUPER WHOLESALE") {
+    return {
+      id: null,
+      name: "Super Wholesale",
+      phone: "",
+      email: "",
+      customerType: "SUPER_WHOLESALE",
+      pricingCategory: "SUPER_WHOLESALE",
+      discountType: "PERCENTAGE",
+      discountPercent: 0,
+    };
+  }
+  if (code === "WHOLESALE") {
+    return {
+      id: null,
+      name: "Wholesale",
+      phone: "",
+      email: "",
+      customerType: "WHOLESALE",
+      pricingCategory: "WHOLESALE",
+      discountType: "PERCENTAGE",
+      discountPercent: 0,
+    };
+  }
+  return { ...WALK_IN_CUSTOMER_STATE };
+}
 
 export interface AppliedCoupon {
   id: string;
@@ -105,6 +136,7 @@ export function computeLineTax(
 interface PosState {
   cart: CartItem[];
   customer: CustomerInfo | null;
+  defaultPricingCategory: string;
   orderDiscount: number;
   orderTax: number;
   appliedCoupon: AppliedCoupon | null;
@@ -146,6 +178,7 @@ interface PosState {
   removeCoupon: () => void;
   setShippingFee: (fee: number) => void;
   setCustomer: (customer: CustomerInfo | null) => void;
+  setDefaultPricingCategory: (category: string) => void;
   setLastCompletedSale: (sale: any | null) => void;
   setActiveRegisterSession: (session: any | null) => void;
   resetPosContext: () => void;
@@ -173,6 +206,7 @@ interface PosState {
 export const usePosStore = create<PosState>((set, get) => ({
   cart: [],
   customer: { ...WALK_IN_CUSTOMER_STATE },
+  defaultPricingCategory: "WALK_IN",
   orderDiscount: 0,
   orderTax: 0,
   appliedCoupon: null,
@@ -464,7 +498,7 @@ export const usePosStore = create<PosState>((set, get) => ({
           discountType,
           discountPercent: cleanVal,
         }
-      : { ...WALK_IN_CUSTOMER_STATE };
+      : buildDefaultPricingCustomer(get().defaultPricingCategory);
     const { appliedCoupon } = get();
     set({
       customer: normalized,
@@ -472,13 +506,23 @@ export const usePosStore = create<PosState>((set, get) => ({
       ...(!appliedCoupon ? { orderDiscount: 0 } : {}),
     });
   },
+  setDefaultPricingCategory: (category) => {
+    const clean = String(category || "WALK_IN").trim().toUpperCase();
+    const normalized =
+      clean === "SUPER_WHOLESALE" || clean === "SUPER WHOLESALE"
+        ? "SUPER_WHOLESALE"
+        : clean === "WHOLESALE"
+          ? "WHOLESALE"
+          : "WALK_IN";
+    set({ defaultPricingCategory: normalized });
+  },
   setLastCompletedSale: (sale) => set({ lastCompletedSale: sale }),
   setActiveRegisterSession: (session) => set({ activeRegisterSession: session }),
   resetPosContext: () =>
     set({
       cart: [],
       heldOrders: [],
-      customer: { ...WALK_IN_CUSTOMER_STATE },
+      customer: buildDefaultPricingCustomer(get().defaultPricingCategory),
       orderDiscount: 0,
       orderTax: 0,
       appliedCoupon: null,
@@ -493,7 +537,7 @@ export const usePosStore = create<PosState>((set, get) => ({
       orderTax: 0,
       appliedCoupon: null,
       shippingFee: 0,
-      customer: { ...WALK_IN_CUSTOMER_STATE },
+      customer: buildDefaultPricingCustomer(get().defaultPricingCategory),
     }),
 
   holdCurrentOrder: (referenceName = "Held Order") => {
@@ -523,7 +567,7 @@ export const usePosStore = create<PosState>((set, get) => ({
       orderTax: 0,
       appliedCoupon: null,
       shippingFee: 0,
-      customer: { ...WALK_IN_CUSTOMER_STATE },
+      customer: buildDefaultPricingCustomer(get().defaultPricingCategory),
     });
   },
 
@@ -545,7 +589,7 @@ export const usePosStore = create<PosState>((set, get) => ({
 
     set({
       cart: restoredItems,
-      customer: order.customer || { ...WALK_IN_CUSTOMER_STATE },
+      customer: order.customer || buildDefaultPricingCustomer(get().defaultPricingCategory),
       orderDiscount: order.orderDiscount,
       orderTax: Math.max(0, round2(Number(order.orderTax || 0))),
       appliedCoupon: order.appliedCoupon || null,

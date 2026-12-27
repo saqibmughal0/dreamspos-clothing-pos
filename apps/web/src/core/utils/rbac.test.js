@@ -36,8 +36,11 @@ describe("Frontend Cashier Role RBAC — Sidebar, Route Guards & Action Visibili
       "HRM",
       "Reports",
       "Settings",
-      "Version Control",
     ]);
+    expect(sectionLabels).not.toContain("Version Control");
+    expect(links).not.toContain("/version-control");
+    expect(links).not.toContain("/version-control/releases");
+    expect(links).not.toContain("/version-control/whats-new");
     expect(links).not.toContain("/version-control/backups");
     expect(links).not.toContain("/version-control/factory-reset");
 
@@ -64,7 +67,8 @@ describe("Frontend Cashier Role RBAC — Sidebar, Route Guards & Action Visibili
     expect(links).toContain("/expense-list");
     expect(links).toContain("/expense-category");
     expect(links).toContain("/customers");
-    expect(links).toContain("/customer-credit");
+    expect(links).toContain("/customer-credit?tab=receivables");
+    expect(links).not.toContain("/customer-credit");
     expect(links).toContain("/employees-grid");
     expect(links).toContain("/department-grid");
     expect(links).toContain("/designation");
@@ -156,8 +160,8 @@ describe("Frontend Cashier Role RBAC — Sidebar, Route Guards & Action Visibili
       "People",
       "HRM",
       "Reports",
-      "Version Control",
     ]);
+    expect(sectionLabels).not.toContain("Version Control");
 
     // Restricted sections completely hidden
     expect(sectionLabels).not.toContain("Inventory");
@@ -213,10 +217,11 @@ describe("Frontend Cashier Role RBAC — Sidebar, Route Guards & Action Visibili
     expect(isRouteAllowedForRole("/pos", "ADMIN")).toBe(true);
     expect(isRouteAllowedForRole("/pos", "SUPER_ADMIN")).toBe(true);
 
-    // Customer Payments sidebar option is globally removed for ALL roles (including Super Admin)
+    // Customer Payments and duplicate People -> Customer Credit sidebar items are globally removed for ALL roles
     for (const role of ["SUPER_ADMIN", "ADMIN", "STORE_MANAGER", "CASHIER", "ACCOUNTANT"]) {
       const roleLinks = collectLinks(filterSidebarDataForRole(SidebarData, role));
       expect(roleLinks).not.toContain("/customer-credit?tab=payments");
+      expect(roleLinks).not.toContain("/customer-credit");
     }
     expect(links).toContain("/customer-credit?tab=receivables");
     expect(isRouteAllowedForRole("/product-list", "ACCOUNTANT")).toBe(false);
@@ -250,8 +255,8 @@ describe("Frontend Cashier Role RBAC — Sidebar, Route Guards & Action Visibili
       "Inventory",
       "Stock",
       "Reports",
-      "Version Control",
     ]);
+    expect(sectionLabels).not.toContain("Version Control");
 
     // Restricted sections completely hidden
     expect(sectionLabels).not.toContain("Sales");
@@ -316,7 +321,8 @@ describe("Frontend Cashier Role RBAC — Sidebar, Route Guards & Action Visibili
     const sectionLabels = filtered.map((s) => s.label);
     const links = collectLinks(filtered);
 
-    expect(sectionLabels).toEqual(["Main", "Reports", "Version Control"]);
+    expect(sectionLabels).toEqual(["Main", "Reports"]);
+    expect(sectionLabels).not.toContain("Version Control");
 
     // All 12 approved report sections & subpages present
     expect(links).toContain("/index");
@@ -335,6 +341,29 @@ describe("Frontend Cashier Role RBAC — Sidebar, Route Guards & Action Visibili
     expect(links).toContain("/tax-report");
     expect(links).toContain("/profit-loss-report");
     expect(links).toContain("/annual-report");
+
+    // Version Control is strictly SUPER_ADMIN only across ALL roles (including ADMIN & custom roles)
+    const vcRoutes = [
+      "/version-control",
+      "/version-control/releases",
+      "/version-control/whats-new",
+      "/version-control/manage",
+      "/version-control/backups",
+      "/version-control/settings-reset",
+      "/version-control/factory-reset",
+    ];
+    for (const nonSuperRole of ["ADMIN", "STORE_MANAGER", "CASHIER", "ACCOUNTANT", "INVENTORY", "SUPERVISOR", "CUSTOM_ROLE"]) {
+      const roleSections = filterSidebarDataForRole(SidebarData, nonSuperRole).map((s) => s.label);
+      expect(roleSections).not.toContain("Version Control");
+      for (const vcPath of vcRoutes) {
+        expect(isRouteAllowedForRole(vcPath, nonSuperRole)).toBe(false);
+      }
+    }
+    const superSections = filterSidebarDataForRole(SidebarData, "SUPER_ADMIN").map((s) => s.label);
+    expect(superSections).toContain("Version Control");
+    for (const vcPath of vcRoutes) {
+      expect(isRouteAllowedForRole(vcPath, "SUPER_ADMIN")).toBe(true);
+    }
 
     // All restricted operational routes blocked
     expect(isRouteAllowedForRole("/pos", "SUPERVISOR")).toBe(false);

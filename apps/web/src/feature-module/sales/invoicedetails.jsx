@@ -99,7 +99,8 @@ const Invoicedetails = () => {
   const businessTaxNumber = presentation.taxNumber;
   const logoSrc = presentation.logo ? resolveMediaUrl(presentation.logo) : "/assets/img/logo.png";
 
-  const createdDate = sale?.createdAt ? new Date(sale.createdAt) : null;
+  const businessSaleDate = sale?.saleDate || sale?.createdAt;
+  const createdDate = businessSaleDate ? new Date(businessSaleDate) : null;
   const formattedInvoiceDate = createdDate
     ? createdDate.toLocaleString("en-PK", {
         day: "2-digit",

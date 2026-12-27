@@ -22,6 +22,10 @@ const VersionOverview = () => {
   const frontendVersion = APP_VERSION_INFO.version;
 
   const loadOverview = useCallback(async () => {
+    if (!isSuperAdmin) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     setError("");
     try {
@@ -41,6 +45,22 @@ const VersionOverview = () => {
   const backendVersion = overview?.backendVersion || null;
   const hasVersionMismatch = Boolean(backendVersion && backendVersion !== frontendVersion);
   const latest = overview?.latestPublishedRelease || null;
+
+  if (!isSuperAdmin) {
+    return (
+      <div className="page-wrapper">
+        <div className="content">
+          <div className="card">
+            <div className="card-body text-center py-5">
+              <i className="ti ti-shield-lock fs-40 text-danger d-block mb-2" />
+              <h5 className="fw-bold text-danger">Access Denied</h5>
+              <p className="text-muted mb-0">Version Control is strictly restricted to the Super Admin.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="page-wrapper">

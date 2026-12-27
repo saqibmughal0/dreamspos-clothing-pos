@@ -23,6 +23,7 @@ import {
   resolveProductPricingForCustomer,
 } from "../../utils/customerPricing";
 import { settingsService } from "../settings/settings.service";
+import { branchPricingAccessService } from "../settings/branchPricingAccess.service";
 import { postLedgerEntryTx, isInvoiceOverdue } from "../customer-credit/customerCredit.service";
 import { storeInvoiceSettingsService } from "../settings/storeInvoiceSettings.service";
 
@@ -274,17 +275,26 @@ async function enforceQuotationMinSellingPrice(
   }>,
   overallDiscount: number,
   dbClient: any = prisma,
-  customerId?: string | null
+  customerId?: string | null,
+  actorContext?: { userId?: string; role: string; storeId?: string | null; pricingCategory?: string | null }
 ): Promise<void> {
   if (!dbClient?.product?.findMany || !items.length) return;
   const customerPricingEnabled = await settingsService.isCustomerPricingEnabled(companyId);
-  let customerCategory = normalizePricingCategory(null);
-  if (customerPricingEnabled && customerId && dbClient?.customer?.findFirst) {
+  let customerCategory = normalizePricingCategory(actorContext?.pricingCategory || null);
+  if (customerId && dbClient?.customer?.findFirst) {
     const cust = await dbClient.customer.findFirst({
       where: { id: customerId, companyId },
       select: { customerType: true },
     });
     if (cust) customerCategory = normalizePricingCategory(cust.customerType);
+  }
+  if (actorContext?.role) {
+    await branchPricingAccessService.assertPricingCategoryAllowed(
+      companyId,
+      { id: actorContext.userId, role: actorContext.role, storeId: actorContext.storeId || null },
+      actorContext.storeId || null,
+      customerCategory
+    );
   }
   const uniqueProductIds = Array.from(new Set(items.map((i) => i.productId)));
   const products = await dbClient.product.findMany({
@@ -536,7 +546,13 @@ quotationRouter.post(
         financials.lineItems,
         financials.discountAmount,
         prisma,
-        payload.customerId || null
+        payload.customerId || null,
+        {
+          userId: req.user!.id,
+          role: req.user!.role,
+          storeId,
+          pricingCategory: (req.body as any)?.pricingCategory || null,
+        }
       );
 
       let created: any = null;
@@ -651,7 +667,13 @@ quotationRouter.put(
         financials.lineItems,
         financials.discountAmount,
         prisma,
-        payload.customerId || null
+        payload.customerId || null,
+        {
+          userId: req.user!.id,
+          role: req.user!.role,
+          storeId: existing.storeId,
+          pricingCategory: (req.body as any)?.pricingCategory || null,
+        }
       );
 
       const updated = await prisma.$transaction(async (tx) => {
@@ -750,7 +772,12 @@ quotationRouter.post(
           })),
           Number(quotation.discountAmount || 0),
           tx,
-          quotation.customerId
+          quotation.customerId,
+          {
+            userId: req.user!.id,
+            role: req.user!.role,
+            storeId: quotation.storeId,
+          }
         );
 
         const finalTotal = round2(Number(quotation.totalAmount || 0));

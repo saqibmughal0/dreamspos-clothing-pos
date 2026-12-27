@@ -19,6 +19,10 @@ export function getEffectiveRole(user) {
   return String(u.role || "").trim().toUpperCase();
 }
 
+export function isSuperAdminUser(user) {
+  return getEffectiveRole(user) === "SUPER_ADMIN";
+}
+
 export function isCashierUser(user) {
   return getEffectiveRole(user) === "CASHIER";
 }
@@ -64,6 +68,21 @@ export function canEditSales(user) {
 export function canDeleteOrVoidSales(user) {
   const role = getEffectiveRole(user);
   return role === "SUPER_ADMIN" || role === "ADMIN";
+}
+
+export function canBackdateSales(user) {
+  const u = user !== undefined ? user : getCurrentUser();
+  const role = getEffectiveRole(u);
+  if (role === "SUPER_ADMIN" || role === "ADMIN" || role === "STORE_MANAGER") {
+    return true;
+  }
+  if (u?.canBackdateSales === true) {
+    return true;
+  }
+  if (Array.isArray(u?.permissions) && u.permissions.includes("sales.backdate")) {
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -130,10 +149,6 @@ export const CASHIER_ALLOWED_PATHS = new Set([
   "/expense-report",
   // Settings (Store-Wise Invoice Settings ONLY — NO other Settings modules)
   "/invoice-settings",
-  // Version Control (Read-Only)
-  "/version-control",
-  "/version-control/releases",
-  "/version-control/whats-new",
 ]);
 
 /**
@@ -214,10 +229,6 @@ export const ACCOUNTANT_ALLOWED_PATHS = new Set([
   "/payment-report",
   "/discount-report",
   "/stock-audit-report",
-  // Version Control (Read-Only)
-  "/version-control",
-  "/version-control/releases",
-  "/version-control/whats-new",
 ]);
 
 /**
@@ -255,10 +266,6 @@ export const INVENTORY_ALLOWED_PATHS = new Set([
   "/stock-history",
   "/sold-stock",
   "/stock-audit-report",
-  // Version Control (Read-Only)
-  "/version-control",
-  "/version-control/releases",
-  "/version-control/whats-new",
 ]);
 
 export const SUPERVISOR_ALLOWED_PATHS = new Set([
@@ -290,10 +297,6 @@ export const SUPERVISOR_ALLOWED_PATHS = new Set([
   "/stock-audit-report",
   // Own Profile
   "/profile",
-  // Version Control (Read-Only)
-  "/version-control",
-  "/version-control/releases",
-  "/version-control/whats-new",
 ]);
 
 export const SUPER_ADMIN_ONLY_PATHS = [
@@ -301,6 +304,9 @@ export const SUPER_ADMIN_ONLY_PATHS = [
   "/roles-permissions",
   "/permissions",
   "/delete-account",
+  "/version-control",
+  "/version-control/releases",
+  "/version-control/whats-new",
   "/version-control/manage",
   "/version-control/backups",
   "/version-control/settings-reset",
@@ -387,6 +393,11 @@ function filterMenuItemsForRole(items, role) {
   return result;
 }
 
+export function canManageCustomerCreditSettings(user = getCurrentUser()) {
+  const role = String(user?.role || "").trim().toUpperCase();
+  return role === "SUPER_ADMIN" || role === "ADMIN";
+}
+
 export function filterSidebarDataForRole(sidebarData, role) {
   const list = Array.isArray(sidebarData) ? sidebarData : [];
   const cleanRole = String(role || "").trim().toUpperCase();
@@ -400,6 +411,7 @@ export function filterSidebarDataForRole(sidebarData, role) {
     const sections = [];
     for (const section of list) {
       const lbl = String(section?.label || "").trim().toLowerCase();
+      if (lbl === "version control" || lbl === "user management") continue;
       if (lbl === "settings" && cleanRole !== "CASHIER") continue;
       const filteredItems = filterMenuItemsForRole(section?.submenuItems, cleanRole);
       if (filteredItems.length > 0) {
@@ -413,7 +425,7 @@ export function filterSidebarDataForRole(sidebarData, role) {
     const sections = [];
     for (const mainLabel of list) {
       const lbl = String(mainLabel?.label || "").trim().toLowerCase();
-      if (lbl === "user management") continue;
+      if (lbl === "user management" || lbl === "version control") continue;
       const filteredItems = filterMenuItemsForRole(mainLabel?.submenuItems, cleanRole);
       if (filteredItems.length > 0) {
         sections.push({ ...mainLabel, submenuItems: filteredItems });

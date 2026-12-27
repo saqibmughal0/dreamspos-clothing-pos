@@ -4,6 +4,7 @@ import { PosCheckoutSchema } from "@dreamspos/shared";
 import { saleService } from "./sale.service";
 import { posService } from "../pos/pos.service";
 import { parseKarachiDateRange } from "../finance/finance.service";
+import { resolveAndValidateSaleDate } from "../../utils/saleDate";
 import {
   isMultiBranchRole,
   resolveAuthorizedStoreScope,
@@ -55,18 +56,30 @@ export class SaleController {
         where.customerId = cid === "WALK_IN" ? null : cid;
       }
       if (status && String(status).trim() && String(status).trim().toUpperCase() !== "ALL") {
-        where.status = String(status).trim().toUpperCase();
+        const reqStatus = String(status).trim().toUpperCase();
+        if (reqStatus === "ARCHIVED") {
+          const isGenuineSa =
+            String(req.user!.role || "").toUpperCase() === "SUPER_ADMIN" &&
+            req.user!.isSystemRole === true;
+          where.status = isGenuineSa ? "ARCHIVED" : "__NONE__";
+        } else {
+          where.status = reqStatus;
+        }
+      } else {
+        // Hide archived sales from default active Sales List while preserving full history
+        where.status = { not: "ARCHIVED" };
       }
       if (paymentStatus && String(paymentStatus).trim() && String(paymentStatus).trim().toUpperCase() !== "ALL") {
-        where.paymentStatus = String(paymentStatus).trim().toUpperCase();
+        const rawPs = String(paymentStatus).trim().toUpperCase();
+        where.paymentStatus = rawPs === "UNPAID" ? "DUE" : rawPs;
       }
 
-      // Server-side Asia/Karachi date range filtering on actual sale transaction date (createdAt)
+      // Server-side Asia/Karachi date range filtering on business transaction date (saleDate)
       const effectiveFrom = (fromDate || startDate || date) as string | undefined;
       const effectiveTo = (toDate || endDate || date) as string | undefined;
       const dateRange = parseKarachiDateRange(effectiveFrom, effectiveTo);
       if (dateRange.gte || dateRange.lte) {
-        where.createdAt = {
+        where.saleDate = {
           ...(dateRange.gte ? { gte: dateRange.gte } : {}),
           ...(dateRange.lte ? { lte: dateRange.lte } : {}),
         };
@@ -97,7 +110,7 @@ export class SaleController {
           where,
           skip,
           take,
-          orderBy: { createdAt: sortDir },
+          orderBy: [{ saleDate: sortDir }, { createdAt: sortDir }],
           include: {
             store: { select: { id: true, name: true, code: true, address: true, phone: true, whatsapp: true } },
             customer: true,
@@ -133,38 +146,152 @@ export class SaleController {
     }
   }
 
+  async getCreateSaleContext(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const companyId = req.user!.companyId;
+      const userId = req.user!.id;
+      const roleUpper = String(req.user!.role || "").trim().toUpperCase();
+      const genuineSuperAdmin = roleUpper === "SUPER_ADMIN" && req.user!.isSystemRole === true;
+
+      if (genuineSuperAdmin) {
+        const [stores, warehouses] = await Promise.all([
+          prisma.store.findMany({
+            where: { companyId, isActive: true },
+            select: { id: true, name: true, code: true },
+            orderBy: { name: "asc" },
+          }),
+          prisma.warehouse.findMany({
+            where: { companyId, isActive: true },
+            select: { id: true, name: true, code: true, storeId: true },
+            orderBy: { name: "asc" },
+          }),
+        ]);
+        res.status(200).json({
+          success: true,
+          data: {
+            isUnrestricted: true,
+            stores,
+            warehouses,
+            configError: stores.length === 0 ? "No active store found for your company." : null,
+          },
+        });
+        return;
+      }
+
+      // Non-Super-Admin: resolve authoritative assigned storeId from DB (never trust frontend)
+      const dbUser =
+        typeof prisma.user?.findFirst === "function"
+          ? await prisma.user.findFirst({
+              where: { id: userId, companyId },
+              select: { storeId: true },
+            })
+          : null;
+      const assignedStoreId = String(dbUser?.storeId || req.user!.storeId || "").trim();
+
+      if (!assignedStoreId) {
+        res.status(200).json({
+          success: true,
+          data: {
+            isUnrestricted: false,
+            stores: [],
+            warehouses: [],
+            configError:
+              "Your account has not been assigned an authorized branch. Please contact your administrator.",
+          },
+        });
+        return;
+      }
+
+      const [stores, warehouses] = await Promise.all([
+        prisma.store.findMany({
+          where: { id: assignedStoreId, companyId, isActive: true },
+          select: { id: true, name: true, code: true },
+        }),
+        prisma.warehouse.findMany({
+          where: { companyId, isActive: true, storeId: assignedStoreId },
+          select: { id: true, name: true, code: true, storeId: true },
+          orderBy: { name: "asc" },
+        }),
+      ]);
+
+      let configError: string | null = null;
+      if (stores.length === 0) {
+        configError = "Your assigned branch is inactive or not found. Please contact your administrator.";
+      } else if (warehouses.length === 0) {
+        configError =
+          "No authorized inventory warehouse is configured for your assigned branch. Please contact your administrator.";
+      }
+
+      res.status(200).json({
+        success: true,
+        data: {
+          isUnrestricted: false,
+          stores,
+          warehouses,
+          configError,
+        },
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+
   async createSale(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const companyId = req.user!.companyId;
       const cashierId = req.user!.id;
       const requestedChannel =
         typeof req.body?.channel === "string" ? req.body.channel.trim().toUpperCase() : "ONLINE";
-      const multiBranch = isMultiBranchRole(req.user!.role);
+      const roleUpper = String(req.user!.role || "").trim().toUpperCase();
+      const genuineSuperAdmin = roleUpper === "SUPER_ADMIN" && req.user!.isSystemRole === true;
 
-      let storeId = multiBranch
-        ? req.body?.storeId || req.user!.storeId
-        : resolveAuthorizedStoreScope(
-            req.user!.role,
-            req.user!.storeId,
-            req.body?.storeId,
-            "Forbidden: You cannot create sales for another store/branch."
-          );
-      if (!storeId) {
-        const defaultStore = await prisma.store.findFirst({
-          where: { companyId, isActive: true },
-          select: { id: true }
-        });
-        if (!defaultStore) {
-          res.status(400).json({ success: false, message: "No active store found for your company." });
+      let storeId: string | undefined;
+      if (genuineSuperAdmin) {
+        storeId = req.body?.storeId || req.user!.storeId || undefined;
+        if (!storeId) {
+          const defaultStore = await prisma.store.findFirst({
+            where: { companyId, isActive: true },
+            select: { id: true },
+          });
+          if (!defaultStore) {
+            res.status(400).json({ success: false, message: "No active store found for your company." });
+            return;
+          }
+          storeId = defaultStore.id;
+        }
+      } else {
+        // Strict branch isolation for ALL non-Super-Admin roles (Cashier, Normal Admin, Store Manager, custom roles)
+        const assignedStoreId = String(req.user!.storeId || "").trim();
+        if (!assignedStoreId) {
+          res.status(403).json({
+            success: false,
+            message:
+              "Your account has not been assigned an authorized branch. Please contact your administrator.",
+          });
           return;
         }
-        storeId = defaultStore.id;
+        const reqStoreId = typeof req.body?.storeId === "string" ? req.body.storeId.trim() : "";
+        if (reqStoreId && reqStoreId !== assignedStoreId) {
+          res.status(403).json({
+            success: false,
+            message: "Forbidden: You cannot create sales for another store/branch.",
+          });
+          return;
+        }
+        storeId = assignedStoreId;
       }
 
       const parsed = PosCheckoutSchema.parse({
         ...req.body,
         storeId,
         channel: requestedChannel
+      });
+
+      const resolvedSaleDate = await resolveAndValidateSaleDate(parsed.saleDate, {
+        companyId,
+        role: req.user!.role,
+        userId: cashierId,
+        channel: requestedChannel,
       });
 
       if (requestedChannel === "POS") {
@@ -178,7 +305,16 @@ export class SaleController {
         typeof req.body?.warehouseId === "string" && req.body.warehouseId.trim()
           ? req.body.warehouseId.trim()
           : undefined;
-      const result = await saleService.createOnlineSale(companyId, storeId, cashierId, parsed, warehouseId);
+      const result = await saleService.createOnlineSale(
+        companyId,
+        storeId,
+        cashierId,
+        parsed,
+        warehouseId,
+        req.user!.role,
+        resolvedSaleDate,
+        genuineSuperAdmin
+      );
       res.status(201).json({ success: true, data: result });
     } catch (err) {
       next(err);
@@ -280,27 +416,41 @@ export class SaleController {
   async listReturns(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const companyId = req.user!.companyId;
-      const { customerId, status, paymentStatus, refundMethod, search, startDate, endDate, limit } =
-        req.query;
+      const {
+        customerId,
+        status,
+        paymentStatus,
+        refundMethod,
+        search,
+        fromDate,
+        toDate,
+        startDate,
+        endDate,
+        sortBy,
+        exportAll,
+        page,
+        limit,
+      } = req.query;
 
       const where: any = { companyId };
       const scopedReturnStore = resolveReadOnlyStoreScope(
         req.user!.role,
         req.user!.storeId,
         typeof req.query.storeId === "string" ? req.query.storeId : undefined,
-        "Forbidden: You cannot access returns from another store/branch."
+        "Forbidden: You cannot access returns from another store/branch.",
+        req.user!.branchScope
       );
       if (scopedReturnStore) {
         where.storeId = scopedReturnStore;
       }
 
-      if (status && String(status).trim()) {
+      if (status && String(status).trim() && String(status).trim().toUpperCase() !== "ALL") {
         where.status = String(status).trim().toUpperCase();
       }
-      if (refundMethod && String(refundMethod).trim()) {
+      if (refundMethod && String(refundMethod).trim() && String(refundMethod).trim().toUpperCase() !== "ALL") {
         where.refundMethod = String(refundMethod).trim().toUpperCase();
       }
-      if (paymentStatus && String(paymentStatus).trim()) {
+      if (paymentStatus && String(paymentStatus).trim() && String(paymentStatus).trim().toUpperCase() !== "ALL") {
         const ps = String(paymentStatus).trim().toUpperCase();
         if (ps === "PAID") {
           where.status = "COMPLETED";
@@ -310,19 +460,22 @@ export class SaleController {
           where.status = ps;
         }
       }
-      if (customerId && String(customerId).trim()) {
+      if (customerId && String(customerId).trim() && String(customerId).trim().toUpperCase() !== "ALL") {
         const cid = String(customerId).trim();
         where.sale = cid === "WALK_IN" ? { customerId: null } : { customerId: cid };
       }
-      if ((startDate && String(startDate).trim()) || (endDate && String(endDate).trim())) {
-        where.createdAt = {};
-        if (startDate && String(startDate).trim()) {
-          where.createdAt.gte = new Date(String(startDate).trim());
-        }
-        if (endDate && String(endDate).trim()) {
-          where.createdAt.lte = new Date(String(endDate).trim());
-        }
+
+      // Server-side Asia/Karachi date range filtering on actual sales return transaction date (createdAt)
+      const effectiveFrom = (fromDate || startDate) as string | undefined;
+      const effectiveTo = (toDate || endDate) as string | undefined;
+      const dateRange = parseKarachiDateRange(effectiveFrom, effectiveTo);
+      if (dateRange.gte || dateRange.lte) {
+        where.createdAt = {
+          ...(dateRange.gte ? { gte: dateRange.gte } : {}),
+          ...(dateRange.lte ? { lte: dateRange.lte } : {}),
+        };
       }
+
       if (search && String(search).trim()) {
         const q = String(search).trim();
         where.OR = [
@@ -336,29 +489,52 @@ export class SaleController {
         ];
       }
 
-      const take = Math.min(200, Math.max(1, parseInt(String(limit || "100"), 10) || 100));
+      const isExportAll = String(exportAll || "").toLowerCase() === "true";
+      const pageNum = isExportAll ? 1 : Math.max(1, parseInt(String(page || "1"), 10) || 1);
+      const take = isExportAll
+        ? 5000
+        : Math.min(500, Math.max(1, parseInt(String(limit || "200"), 10) || 200));
+      const skip = (pageNum - 1) * take;
 
-      const returns = await prisma.salesReturn.findMany({
-        where,
-        take,
-        orderBy: { createdAt: "desc" },
-        include: {
-          store: { select: { id: true, name: true } },
-          sale: {
-            include: {
-              customer: true,
-              cashier: { select: { id: true, name: true, email: true, avatar: true } },
-              registerSession: { select: { id: true, status: true } }
-            }
-          },
-          items: {
-            include: {
-              product: true,
-              saleItem: { include: { variant: true } }
+      const sortKey = String(sortBy || "NEWEST").trim().toUpperCase();
+      const orderBy: any =
+        sortKey === "OLDEST"
+          ? { createdAt: "asc" }
+          : sortKey === "AMOUNT_ASC" || sortKey === "ASCENDING"
+            ? { refundAmount: "asc" }
+            : sortKey === "AMOUNT_DESC" || sortKey === "DESCENDING"
+              ? { refundAmount: "desc" }
+              : { createdAt: "desc" };
+
+      const [returns, total, agg] = await Promise.all([
+        prisma.salesReturn.findMany({
+          where,
+          skip,
+          take,
+          orderBy,
+          include: {
+            store: { select: { id: true, name: true } },
+            sale: {
+              include: {
+                customer: true,
+                cashier: { select: { id: true, name: true, email: true, avatar: true } },
+                registerSession: { select: { id: true, status: true } }
+              }
+            },
+            items: {
+              include: {
+                product: true,
+                saleItem: { include: { variant: true } }
+              }
             }
           }
-        }
-      });
+        }),
+        prisma.salesReturn.count({ where }),
+        prisma.salesReturn.aggregate({
+          where,
+          _sum: { refundAmount: true },
+        }),
+      ]);
 
       const returnIds = returns.map((r) => r.id);
       const auditMap = new Map<string, { createdBy?: any; reversedBy?: any; logs: any[] }>();
@@ -400,7 +576,20 @@ export class SaleController {
         };
       });
 
-      res.status(200).json({ success: true, data: enriched });
+      res.status(200).json({
+        success: true,
+        data: enriched,
+        meta: {
+          total,
+          page: pageNum,
+          limit: take,
+          totalPages: Math.ceil(total / take),
+          totalRefundAmount: Number(agg._sum?.refundAmount || 0),
+          fromDate: dateRange.fromDate || null,
+          toDate: dateRange.toDate || null,
+          timezone: "Asia/Karachi",
+        },
+      });
     } catch (err) {
       next(err);
     }
@@ -476,15 +665,32 @@ export class SaleController {
   async processReturn(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const companyId = req.user!.companyId;
-      const storeId = isMultiBranchRole(req.user!.role)
-        ? req.user!.storeId || req.body?.storeId || ""
-        : resolveAuthorizedStoreScope(
-            req.user!.role,
-            req.user!.storeId,
-            req.body?.storeId,
-            "Forbidden: You cannot process returns for another store/branch.",
-            req.user!.branchScope
-          ) || "";
+      const roleUpper = String(req.user!.role || "").trim().toUpperCase();
+      const genuineSuperAdmin = roleUpper === "SUPER_ADMIN" && req.user!.isSystemRole === true;
+
+      let storeId = "";
+      if (genuineSuperAdmin) {
+        storeId = req.body?.storeId || req.user!.storeId || "";
+      } else {
+        const assignedStoreId = String(req.user!.storeId || "").trim();
+        if (!assignedStoreId) {
+          res.status(403).json({
+            success: false,
+            message:
+              "Forbidden: Your account has not been assigned an authorized branch. Please contact your administrator.",
+          });
+          return;
+        }
+        const reqStoreId = typeof req.body?.storeId === "string" ? req.body.storeId.trim() : "";
+        if (reqStoreId && reqStoreId !== assignedStoreId) {
+          res.status(403).json({
+            success: false,
+            message: "Forbidden: You cannot process returns for another store/branch.",
+          });
+          return;
+        }
+        storeId = assignedStoreId;
+      }
       const cashierId = req.user!.id;
 
       const result = await saleService.processReturn(
@@ -492,7 +698,8 @@ export class SaleController {
         storeId,
         req.body,
         cashierId,
-        req.user!.role
+        req.user!.role,
+        genuineSuperAdmin
       );
       res.status(201).json({ success: true, data: result });
     } catch (err) {

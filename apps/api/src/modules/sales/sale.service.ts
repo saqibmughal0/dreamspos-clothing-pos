@@ -12,6 +12,8 @@ import {
   resolveProductPricingForCustomer,
 } from "../../utils/customerPricing";
 import { settingsService } from "../settings/settings.service";
+import { branchPricingAccessService } from "../settings/branchPricingAccess.service";
+import { formatIsoDateAsDDMMYYYY, getKarachiTodayIsoDate, ResolvedSaleDate } from "../../utils/saleDate";
 import {
   deductAvailableSellableStockTx,
   formatRegisterDisplay,
@@ -94,7 +96,10 @@ export class SaleService {
     storeId: string,
     cashierId: string,
     input: PosCheckoutInput,
-    warehouseId?: string
+    warehouseId?: string,
+    actorRole?: string,
+    resolvedSaleDate?: ResolvedSaleDate,
+    isSystemSuperAdmin?: boolean
   ) {
     return await prisma.$transaction(async (tx) => {
       if (tx.store && typeof tx.store.findFirst === "function") {
@@ -110,8 +115,15 @@ export class SaleService {
       }
 
       const customerPricingEnabled = await settingsService.isCustomerPricingEnabled(companyId);
+      const effectiveActorRole = actorRole || UserRole.CASHIER;
+      const effectiveBranchAccess = await branchPricingAccessService.getEffectiveAccessForUser(
+        companyId,
+        { id: cashierId, role: effectiveActorRole, storeId },
+        storeId
+      );
+
       let customerRecord: any = null;
-      let customerPricingCategory: PricingCategoryCode = "WALK_IN";
+      let customerPricingCategory: PricingCategoryCode = effectiveBranchAccess.defaultCategory || "WALK_IN";
       let savedCustomerDiscountType: "PERCENTAGE" | "FIXED" = "PERCENTAGE";
       let savedCustomerDiscountValue = 0;
       if (input.customerId) {
@@ -137,9 +149,32 @@ export class SaleService {
         }
         customerRecord = customer;
         customerPricingCategory = normalizePricingCategory((customer as any).customerType);
+        if ((input as any).pricingCategory) {
+          const submittedCategory = normalizePricingCategory((input as any).pricingCategory);
+          if (submittedCategory !== customerPricingCategory) {
+            throw new ForbiddenError(
+              "Cannot override a registered customer's assigned pricing category."
+            );
+          }
+        }
         savedCustomerDiscountType = customer.discountType === "FIXED" ? "FIXED" : "PERCENTAGE";
         savedCustomerDiscountValue = roundMoney(Number(customer.discountPercent || 0));
+      } else if ((input as any).pricingCategory) {
+        customerPricingCategory = normalizePricingCategory((input as any).pricingCategory);
       }
+
+      // Enforce Dynamic Branch-Based Pricing Category Access Control (server-side HTTP 403)
+      await branchPricingAccessService.assertPricingCategoryAllowed(
+        companyId,
+        { id: cashierId, role: effectiveActorRole, storeId },
+        storeId,
+        customerPricingCategory
+      );
+
+      const genuineSuperAdmin =
+        isSystemSuperAdmin === true ||
+        (isSystemSuperAdmin === undefined &&
+          String(effectiveActorRole || "").toUpperCase() === UserRole.SUPER_ADMIN);
 
       const warehouse = warehouseId
         ? await tx.warehouse.findFirst({ where: { id: warehouseId, companyId } })
@@ -147,6 +182,30 @@ export class SaleService {
 
       if (warehouseId && !warehouse) {
         throw new AppError(404, "Selected warehouse was not found for your company.");
+      }
+
+      if (warehouse && (warehouse as any).isActive === false) {
+        throw new ForbiddenError("Selected warehouse is currently inactive.");
+      }
+
+      if (warehouse) {
+        const whStoreId = (warehouse as any).storeId ?? null;
+        if (!genuineSuperAdmin) {
+          if (whStoreId !== storeId) {
+            throw new ForbiddenError(
+              "Forbidden: Selected warehouse is not authorized for your assigned branch."
+            );
+          }
+        } else if (whStoreId !== null && whStoreId !== storeId) {
+          // Even for Super Admin, enforce valid branch-warehouse relationship (linked store warehouse OR company central warehouse)
+          throw new ForbiddenError(
+            "Forbidden: Selected store inventory warehouse does not belong to the chosen branch."
+          );
+        }
+      } else if (!genuineSuperAdmin) {
+        throw new ForbiddenError(
+          "No authorized inventory warehouse is configured for your assigned branch."
+        );
       }
 
       let subtotal = 0;
@@ -399,9 +458,23 @@ export class SaleService {
         }
       }
 
-      const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, "");
+      const effectiveSaleDate = resolvedSaleDate?.saleDate || new Date();
+      const effectiveSaleDateStr = resolvedSaleDate?.saleDateStr || getKarachiTodayIsoDate(effectiveSaleDate);
+      const isBackdated = Boolean(resolvedSaleDate?.isBackdated);
+
+      const dateStr = effectiveSaleDateStr.replace(/-/g, "");
       const channelPrefix = String((input as any).channel || "ONLINE").toUpperCase() === "MANUAL" ? "INV" : "ONL";
       const invoiceNumber = `${channelPrefix}-${dateStr}-${Date.now().toString().slice(-4)}-${Math.floor(Math.random() * 90 + 10)}`;
+
+      let computedDueDate: Date | null = null;
+      if (input.dueDate) {
+        const parsedDue = new Date(input.dueDate);
+        if (!Number.isNaN(parsedDue.getTime())) computedDueDate = parsedDue;
+      } else if (dueAmount > 0 && customerRecord && Number(customerRecord.defaultDueDays || 0) > 0) {
+        computedDueDate = new Date(
+          effectiveSaleDate.getTime() + Number(customerRecord.defaultDueDays) * 24 * 60 * 60 * 1000
+        );
+      }
 
       const onlineInvoiceSnapshot = await storeInvoiceSettingsService.resolveSaleInvoiceSnapshot(
         tx,
@@ -433,6 +506,8 @@ export class SaleService {
           dueAmount,
           status: "COMPLETED",
           paymentStatus,
+          saleDate: effectiveSaleDate,
+          dueDate: computedDueDate,
           notes: input.notes || null,
           items: { create: lineItems },
           payments: {
@@ -454,7 +529,7 @@ export class SaleService {
 
       // Post to Customer Lifetime Ledger & update cached Customer balance/advance
       if (customerRecord && tx.customer?.update && tx.customerLedgerEntry) {
-        const nowTime = new Date();
+        const ledgerTime = effectiveSaleDate;
         if (advanceUsed > 0) {
           await tx.customer.update({
             where: { id: customerRecord.id },
@@ -479,7 +554,7 @@ export class SaleService {
           description: `Manual/Online Sale Invoice ${invoiceNumber}`,
           debit: totalAmount,
           credit: 0,
-          effectiveDate: nowTime,
+          effectiveDate: ledgerTime,
         });
         if (appliedCashPaid > 0) {
           await postLedgerEntryTx(tx, {
@@ -494,7 +569,7 @@ export class SaleService {
             description: `Payment received on ${invoiceNumber}`,
             debit: 0,
             credit: appliedCashPaid,
-            effectiveDate: new Date(nowTime.getTime() + 1000),
+            effectiveDate: new Date(ledgerTime.getTime() + 1000),
           });
         }
         if (advanceUsed > 0) {
@@ -510,12 +585,15 @@ export class SaleService {
             description: `Customer advance applied to ${invoiceNumber}`,
             debit: 0,
             credit: advanceUsed,
-            effectiveDate: new Date(nowTime.getTime() + 2000),
+            effectiveDate: new Date(ledgerTime.getTime() + 2000),
           });
         }
       }
 
       if (warehouse) {
+        const movementNoteSuffix = isBackdated
+          ? ` (Sale Date: ${formatIsoDateAsDDMMYYYY(effectiveSaleDateStr)})`
+          : "";
         for (const item of lineItems) {
           await tx.stockMovement.create({
             data: {
@@ -525,7 +603,8 @@ export class SaleService {
               quantity: -item.quantity,
               referenceType: "SALE",
               referenceId: sale.id,
-              notes: `Online Sale ${invoiceNumber}`
+              movementDate: effectiveSaleDate,
+              notes: `${saleChannel === "MANUAL" ? "Manual" : "Online"} Sale ${invoiceNumber}${movementNoteSuffix}`
             }
           });
         }
@@ -535,10 +614,17 @@ export class SaleService {
         await tx.auditLog.create({
           data: {
             userId: cashierId,
-            action: "ONLINE_SALE_CREATED",
+            action: isBackdated ? "BACKDATED_SALE_CREATED" : "ONLINE_SALE_CREATED",
             entityType: "SALE",
             entityId: sale.id,
-            newValues: JSON.stringify({ invoiceNumber, totalAmount, paymentStatus })
+            newValues: JSON.stringify({
+              invoiceNumber,
+              totalAmount,
+              paymentStatus,
+              saleDate: effectiveSaleDate.toISOString(),
+              saleDateStr: effectiveSaleDateStr,
+              isBackdated,
+            })
           }
         });
       }
@@ -779,7 +865,8 @@ export class SaleService {
     storeId: string,
     input: SalesReturnInput,
     cashierId?: string,
-    userRole?: UserRole
+    userRole?: UserRole,
+    isSystemSuperAdmin?: boolean
   ) {
     const refundMethod = String(input?.refundMethod || "").trim().toUpperCase();
     if (!ALLOWED_REFUND_METHODS.has(refundMethod)) {
@@ -862,8 +949,13 @@ export class SaleService {
         );
       }
 
-      // Enforce strict branch/store isolation for non-multi-branch roles (e.g. CASHIER)
-      if (userRole && !isMultiBranchRole(userRole)) {
+      const genuineSuperAdmin =
+        isSystemSuperAdmin === true ||
+        (isSystemSuperAdmin === undefined &&
+          String(userRole || "").toUpperCase() === UserRole.SUPER_ADMIN);
+
+      // Enforce strict branch/store isolation for ALL non-Super-Admin roles (Cashier, Normal Admin, Store Manager, custom roles)
+      if (userRole && !genuineSuperAdmin) {
         if (!storeId) {
           throw new ForbiddenError(
             "Forbidden: Your account is not assigned to an authorized store."
@@ -895,13 +987,33 @@ export class SaleService {
         throw new AppError(400, "No active store found for your company.");
       }
 
+      const requiresRestock = (input.items || []).some((it) => it.isRestocked !== false);
       const warehouse = input.warehouseId
         ? await tx.warehouse.findFirst({ where: { id: input.warehouseId, companyId } })
-        : (await resolveWarehouseForStore(tx, companyId, resolvedStoreId)) ||
-          (await tx.warehouse.findFirst({ where: { companyId }, orderBy: { createdAt: "asc" } }));
+        : genuineSuperAdmin
+          ? (await resolveWarehouseForStore(tx, companyId, resolvedStoreId)) ||
+            (await tx.warehouse.findFirst({ where: { companyId, isActive: true }, orderBy: { createdAt: "asc" } }))
+          : await tx.warehouse.findFirst({ where: { companyId, isActive: true, storeId: resolvedStoreId } });
 
       if (input.warehouseId && !warehouse) {
         throw new AppError(404, "Selected warehouse was not found for your company.");
+      }
+
+      if (warehouse && (warehouse as any).isActive === false) {
+        throw new ForbiddenError("Selected restock warehouse is currently inactive.");
+      }
+
+      if (warehouse && !genuineSuperAdmin) {
+        const whStoreId = (warehouse as any).storeId ?? null;
+        if (whStoreId !== resolvedStoreId) {
+          throw new ForbiddenError(
+            "Forbidden: Selected restock warehouse is not authorized for your assigned branch."
+          );
+        }
+      } else if (!warehouse && requiresRestock && !genuineSuperAdmin) {
+        throw new ForbiddenError(
+          "No authorized restock warehouse is configured for your assigned branch. Uncheck Restock for non-restock returns or contact your administrator."
+        );
       }
 
       const saleSubtotal = Number(sale.subtotal || 0);

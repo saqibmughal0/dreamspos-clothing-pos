@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from "react";
 import { apiClient } from "../apiClient";
-import { generateBrandedReportPdf } from "../utils/reportPdfTemplate";
+import CustomerPaymentReceiptModal, { downloadPaymentReceiptPdf } from "./CustomerPaymentReceiptModal";
 
 const PAYMENT_METHODS = [
   { value: "CASH", label: "Cash" },
@@ -15,37 +15,9 @@ const PAYMENT_METHODS = [
 const fmtRs = (v) =>
   `Rs ${Number(v || 0).toLocaleString("en-PK", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
-export const exportPaymentReceiptPdf = async (payment) => {
+export const exportPaymentReceiptPdf = async (payment, businessSettings = null, fallbackCustomer = null) => {
   if (!payment) return;
-  const allocRows = (payment.allocations || []).map((a) => [
-    a.sale?.invoiceNumber || a.invoiceNumber || "-",
-    fmtRs(a.amount),
-    a.status || "ACTIVE",
-  ]);
-  if (allocRows.length === 0) {
-    allocRows.push(["General Account / Advance", fmtRs(payment.amount), payment.status || "POSTED"]);
-  }
-
-  await generateBrandedReportPdf({
-    reportTitle: `Customer Payment Receipt — ${payment.receiptNumber}`,
-    filename: `Payment_Receipt_${payment.receiptNumber}.pdf`,
-    metadataParts: [
-      `Customer: ${payment.customer?.name || payment.customerName || "-"}`,
-      `Phone: ${payment.customer?.phone || payment.customerPhone || "-"}`,
-      `Method: ${payment.paymentMethod || "-"}`,
-      `Ref: ${payment.referenceNumber || payment.chequeNumber || "-"}`,
-      `Received By: ${payment.receivedBy?.name || payment.receivedByName || "-"}`,
-      `Date: ${new Date(payment.paymentDate || payment.createdAt).toLocaleString("en-PK")}`,
-    ],
-    summaryMetrics: [
-      { label: "Previous Balance", value: fmtRs(payment.previousBalance) },
-      { label: "Amount Received", value: fmtRs(payment.amount) },
-      { label: "Allocated to Invoices", value: fmtRs(payment.allocatedAmount) },
-      { label: "New Outstanding", value: fmtRs(payment.newBalance) },
-    ],
-    head: [["Allocated Invoice", "Amount Applied", "Status"]],
-    body: allocRows,
-  });
+  await downloadPaymentReceiptPdf(payment, businessSettings, fallbackCustomer);
 };
 
 export const CustomerPaymentModal = ({ isOpen, onClose, preselectedCustomer = null, customers = [], onSuccess }) => {
@@ -165,6 +137,16 @@ export const CustomerPaymentModal = ({ isOpen, onClose, preselectedCustomer = nu
     }
   };
 
+  if (postedReceipt) {
+    return (
+      <CustomerPaymentReceiptModal
+        payment={postedReceipt}
+        fallbackCustomer={customerSummary?.customer || preselectedCustomer}
+        onClose={onClose}
+      />
+    );
+  }
+
   return (
     <div className="modal fade show d-block" style={{ backgroundColor: "rgba(0,0,0,0.55)", zIndex: 1060 }} tabIndex={-1}>
       <div className="modal-dialog modal-dialog-centered modal-lg" style={{ maxHeight: "90dvh" }}>
@@ -172,80 +154,12 @@ export const CustomerPaymentModal = ({ isOpen, onClose, preselectedCustomer = nu
           <div className="modal-header border-bottom py-3 flex-shrink-0">
             <h5 className="modal-title fw-bold">
               <i className="ti ti-cash me-2 text-primary" />
-              {postedReceipt ? `Payment Receipt — ${postedReceipt.receiptNumber}` : "Receive Customer Payment"}
+              Receive Customer Payment
             </h5>
             <button type="button" className="btn-close" onClick={onClose} />
           </div>
 
           <div className="modal-body overflow-y-auto p-4">
-            {postedReceipt ? (
-              <div>
-                <div className="alert alert-success d-flex align-items-center justify-content-between">
-                  <div>
-                    <strong>Payment Recorded Successfully!</strong> Receipt #{postedReceipt.receiptNumber}
-                  </div>
-                  <span className="badge bg-success">{postedReceipt.status}</span>
-                </div>
-
-                <div className="card border mb-3">
-                  <div className="card-body">
-                    <div className="row g-3 fs-13">
-                      <div className="col-md-6">
-                        <div className="text-muted">Customer</div>
-                        <div className="fw-bold">{postedReceipt.customer?.name || customerSummary?.customer?.name}</div>
-                      </div>
-                      <div className="col-md-6">
-                        <div className="text-muted">Payment Method / Ref</div>
-                        <div className="fw-bold">
-                          {postedReceipt.paymentMethod} {postedReceipt.referenceNumber ? `(${postedReceipt.referenceNumber})` : ""}
-                        </div>
-                      </div>
-                      <div className="col-md-3">
-                        <div className="text-muted">Previous Balance</div>
-                        <div className="fw-bold">{fmtRs(postedReceipt.previousBalance)}</div>
-                      </div>
-                      <div className="col-md-3">
-                        <div className="text-muted">Amount Received</div>
-                        <div className="fw-bold text-success">{fmtRs(postedReceipt.amount)}</div>
-                      </div>
-                      <div className="col-md-3">
-                        <div className="text-muted">Advance Credited</div>
-                        <div className="fw-bold text-primary">{fmtRs(postedReceipt.advanceAmount)}</div>
-                      </div>
-                      <div className="col-md-3">
-                        <div className="text-muted">New Balance</div>
-                        <div className="fw-bold text-danger">{fmtRs(postedReceipt.newBalance)}</div>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                {(postedReceipt.allocations || []).length > 0 && (
-                  <div className="table-responsive">
-                    <table className="table table-sm table-bordered">
-                      <thead className="table-light">
-                        <tr>
-                          <th>Invoice Number</th>
-                          <th className="text-end">Allocated Amount</th>
-                          <th>Invoice Status</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {postedReceipt.allocations.map((a) => (
-                          <tr key={a.id}>
-                            <td>{a.sale?.invoiceNumber || "-"}</td>
-                            <td className="text-end fw-semibold">{fmtRs(a.amount)}</td>
-                            <td>
-                              <span className="badge bg-info">{a.sale?.paymentStatus || "UPDATED"}</span>
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </div>
-            ) : (
               <form id="receive-payment-form" onSubmit={handleSubmit}>
                 {error && <div className="alert alert-danger py-2 fs-13">{error}</div>}
 
@@ -444,27 +358,9 @@ export const CustomerPaymentModal = ({ isOpen, onClose, preselectedCustomer = nu
                   </div>
                 </div>
               </form>
-            )}
           </div>
 
           <div className="modal-footer border-top py-2 flex-shrink-0">
-            {postedReceipt ? (
-              <>
-                <button
-                  type="button"
-                  className="btn btn-outline-primary btn-sm"
-                  onClick={() => exportPaymentReceiptPdf(postedReceipt)}
-                >
-                  <i className="ti ti-file-type-pdf me-1" /> Download PDF Receipt
-                </button>
-                <button type="button" className="btn btn-outline-dark btn-sm" onClick={() => window.print()}>
-                  <i className="ti ti-printer me-1" /> Print Receipt
-                </button>
-                <button type="button" className="btn btn-primary btn-sm" onClick={onClose}>
-                  Done
-                </button>
-              </>
-            ) : (
               <>
                 <button type="button" className="btn btn-secondary btn-sm" onClick={onClose} disabled={submitting}>
                   Cancel
@@ -478,7 +374,6 @@ export const CustomerPaymentModal = ({ isOpen, onClose, preselectedCustomer = nu
                   {submitting ? "Posting Payment..." : "Save Payment & Generate Receipt"}
                 </button>
               </>
-            )}
           </div>
         </div>
       </div>

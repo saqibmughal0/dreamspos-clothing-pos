@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { apiClient } from "../../core/apiClient";
+import { isSuperAdminUser } from "../../core/utils/rbac";
 import CommonFooter from "../../core/common/footer/commonFooter";
 import {
   getAvailableSellableStockAtWarehouse,
@@ -62,6 +63,7 @@ export function resolveStockCountLocationSelection(locationValue, warehouses = [
 
 const StockCount = () => {
   const currentUser = getCurrentUserFromStorage();
+  const isSuperAdmin = isSuperAdminUser(currentUser);
   const [counts, setCounts] = useState([]);
   const [warehouses, setWarehouses] = useState([]);
   const [stores, setStores] = useState([]);
@@ -73,6 +75,16 @@ const StockCount = () => {
   const [modalError, setModalError] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [detailAudit, setDetailAudit] = useState(null);
+  const [editingAudit, setEditingAudit] = useState(null);
+  const [editForm, setEditForm] = useState({
+    countType: "SELECTED",
+    notes: "",
+    correctionReason: "",
+    confirmReconciliation: false,
+    items: [],
+  });
+  const [editError, setEditError] = useState("");
+  const [savingEdit, setSavingEdit] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [fromDate, setFromDate] = useState("");
@@ -284,6 +296,101 @@ const StockCount = () => {
     }
   };
 
+  const isFinalizedAuditStatus = (status) =>
+    ["COMPLETED", "ADJUSTMENT_POSTED", "APPROVED"].includes(String(status || "").toUpperCase());
+
+  const openEditAudit = (audit) => {
+    setEditError("");
+    setEditingAudit(audit);
+    const mappedItems = (audit.items || []).map((it) => ({
+      productId: it.productId,
+      articleCode: it.articleCode || it.sku || "",
+      productName: it.productName || "",
+      unitName: it.unitName || "Pcs",
+      systemQty: Number(it.systemQty || 0),
+      originalPhysicalQty: Number(it.physicalQty || 0),
+      physicalQty: Number(it.physicalQty || 0),
+      remarks: it.remarks || "",
+    }));
+    setEditForm({
+      countType: audit.countType || "SELECTED",
+      notes: audit.notes || "",
+      correctionReason: "",
+      confirmReconciliation: false,
+      items:
+        mappedItems.length > 0
+          ? mappedItems
+          : [{ productId: "", articleCode: "", productName: "", unitName: "Pcs", systemQty: 0, originalPhysicalQty: 0, physicalQty: 0, remarks: "" }],
+    });
+  };
+
+  const getProductSystemQtyForWarehouseId = (prod, whId) => {
+    if (!prod || !whId) return 0;
+    const whList = Array.isArray(prod.warehouses) ? prod.warehouses : [];
+    const exact = whList.find((w) => w.warehouseId === whId);
+    if (exact) return Number(exact.quantity || 0);
+    return getAvailableSellableStockAtWarehouse(prod, whId);
+  };
+
+  const handleSaveEditAudit = async (e) => {
+    e.preventDefault();
+    if (!editingAudit || savingEdit) return;
+    setEditError("");
+
+    const finalized = isFinalizedAuditStatus(editingAudit.status);
+    const validItems = editForm.items.filter((i) => i.productId);
+    if (validItems.length === 0) {
+      setEditError("At least one article is required.");
+      return;
+    }
+    const seen = new Set();
+    for (const it of validItems) {
+      if (seen.has(it.productId)) {
+        setEditError("Duplicate articles are not allowed in the same stock count.");
+        return;
+      }
+      seen.add(it.productId);
+      if (it.physicalQty === "" || Number(it.physicalQty) < 0 || !Number.isFinite(Number(it.physicalQty))) {
+        setEditError("Physical counted quantity must be 0 or greater.");
+        return;
+      }
+    }
+
+    if (finalized) {
+      if (editForm.correctionReason.trim().length < 3) {
+        setEditError("Please enter a mandatory correction reason (at least 3 characters).");
+        return;
+      }
+      if (!editForm.confirmReconciliation) {
+        setEditError("Please confirm the inventory reconciliation before saving.");
+        return;
+      }
+    }
+
+    setSavingEdit(true);
+    setError("");
+    setNotice("");
+    try {
+      const res = await apiClient.put(`/inventory/counts/${editingAudit.id}`, {
+        countType: editForm.countType,
+        notes: editForm.notes.trim(),
+        ...(finalized ? { correctionReason: editForm.correctionReason.trim() } : {}),
+        items: validItems.map((i) => ({
+          productId: i.productId,
+          physicalQty: Number(i.physicalQty),
+          remarks: i.remarks || "",
+        })),
+      });
+      setEditingAudit(null);
+      setNotice(res.data?.message || `Stock count ${editingAudit.auditNumber} updated.`);
+      await loadData();
+    } catch (err) {
+      setEditError(err?.response?.data?.message || "Failed to update stock count.");
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
   return (
     <div className="page-wrapper">
       <div className="content">
@@ -456,6 +563,21 @@ const StockCount = () => {
                             >
                               <i className="ti ti-eye" />
                             </button>
+                            {isSuperAdmin && (
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-outline-primary"
+                                title={
+                                  isFinalizedAuditStatus(c.status)
+                                    ? "Correct Completed Stock Count (Super Admin)"
+                                    : "Edit Stock Count (Super Admin)"
+                                }
+                                aria-label="Edit Stock Count"
+                                onClick={() => openEditAudit(c)}
+                              >
+                                <i className="ti ti-edit" aria-hidden="true" />
+                              </button>
+                            )}
                             {c.status === "DRAFT" && (
                               <button type="button" className="btn btn-sm btn-outline-primary" onClick={() => handleAction(c.id, "submit")}>
                                 Submit
@@ -470,6 +592,24 @@ const StockCount = () => {
                                   Reject
                                 </button>
                               </>
+                            )}
+                            {isSuperAdmin && ["DRAFT", "REJECTED"].includes(c.status) && (
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-outline-danger"
+                                title="Delete Audit (Super Admin)"
+                                onClick={async () => {
+                                  if (!window.confirm(`Permanently delete ${c.status} stock audit ${c.auditNumber}?`)) return;
+                                  try {
+                                    await apiClient.delete(`/inventory/counts/${c.id}`);
+                                    await loadData();
+                                  } catch (err) {
+                                    setError(err?.response?.data?.message || "Failed to delete stock audit.");
+                                  }
+                                }}
+                              >
+                                <i className="ti ti-trash" />
+                              </button>
                             )}
                           </div>
                         </td>
@@ -742,6 +882,295 @@ const StockCount = () => {
               <div className="modal-footer">
                 <button type="button" className="btn btn-secondary" onClick={() => setDetailAudit(null)}>Close</button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Super Admin Edit / Correct Stock Count Modal */}
+      {isSuperAdmin && editingAudit && (
+        <div className="modal fade show d-block" style={{ backgroundColor: "rgba(0,0,0,0.55)", zIndex: 1065 }}>
+          <div className="modal-dialog modal-xl modal-dialog-centered modal-dialog-scrollable">
+            <div className="modal-content">
+              <div className="modal-header">
+                <div>
+                  <h5 className="modal-title fw-bold mb-0">
+                    {isFinalizedAuditStatus(editingAudit.status)
+                      ? `Correct Completed Stock Count — ${editingAudit.auditNumber}`
+                      : `Edit Stock Count — ${editingAudit.auditNumber}`}
+                  </h5>
+                  <small className="text-muted">
+                    {isFinalizedAuditStatus(editingAudit.status)
+                      ? "Super Admin controlled post-approval correction with automatic inventory reconciliation"
+                      : "Super Admin draft/pending stock count editing (no inventory modified until approved)"}
+                  </small>
+                </div>
+                <button type="button" className="btn-close" onClick={() => !savingEdit && setEditingAudit(null)} />
+              </div>
+              <form onSubmit={handleSaveEditAudit}>
+                <div className="modal-body">
+                  {editError && <div className="alert alert-danger py-2 small">{editError}</div>}
+
+                  <div className="row g-2 mb-3 small border rounded p-3 bg-light">
+                    <div className="col-md-3">
+                      <strong>Audit Reference:</strong>
+                      <div className="fw-semibold text-dark">{editingAudit.auditNumber}</div>
+                    </div>
+                    <div className="col-md-3">
+                      <strong>Audit Date:</strong>
+                      <div>{editingAudit.createdAt ? new Date(editingAudit.createdAt).toLocaleDateString() : "—"}</div>
+                    </div>
+                    <div className="col-md-3">
+                      <strong>Warehouse / Store:</strong>
+                      <div>{editingAudit.locationLabel || `${editingAudit.warehouseName || "—"} (Warehouse)`}</div>
+                    </div>
+                    <div className="col-md-3">
+                      <strong>Status:</strong>
+                      <div>
+                        <span className={`badge ${isFinalizedAuditStatus(editingAudit.status) ? "bg-success" : "bg-secondary"}`}>
+                          {String(editingAudit.status).replace(/_/g, " ")}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {isFinalizedAuditStatus(editingAudit.status) && (
+                    <div className="alert alert-warning py-2 small mb-3">
+                      <i className="ti ti-alert-triangle me-1" />
+                      <strong>Completed Stock Count Correction:</strong> Updating physical counted quantities will post an audited reconciling stock adjustment for the exact difference (<code>Corrected Physical − Original Physical</code>) without overwriting historical stock movements.
+                    </div>
+                  )}
+
+                  {!isFinalizedAuditStatus(editingAudit.status) && (
+                    <div className="row g-3 mb-3">
+                      <div className="col-md-6">
+                        <label className="form-label fw-medium small">Count Type</label>
+                        <select
+                          className="form-select form-select-sm"
+                          value={editForm.countType}
+                          onChange={(e) => setEditForm((prev) => ({ ...prev, countType: e.target.value }))}
+                        >
+                          <option value="SELECTED">Selected Articles</option>
+                          <option value="FULL">Full Location Stock Count</option>
+                          <option value="BRANCH">Branch Stock Count</option>
+                          <option value="CYCLE">Cycle Count</option>
+                        </select>
+                      </div>
+                      <div className="col-md-6 d-flex align-items-end justify-content-end">
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-outline-primary"
+                          onClick={() =>
+                            setEditForm((prev) => ({
+                              ...prev,
+                              items: [
+                                ...prev.items,
+                                {
+                                  productId: "",
+                                  articleCode: "",
+                                  productName: "",
+                                  unitName: "Pcs",
+                                  systemQty: 0,
+                                  originalPhysicalQty: 0,
+                                  physicalQty: 0,
+                                  remarks: "",
+                                },
+                              ],
+                            }))
+                          }
+                        >
+                          + Add Row
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="table-responsive mb-3">
+                    <table className="table table-sm table-bordered align-middle mb-0 fs-13">
+                      <thead className="table-light">
+                        <tr>
+                          <th style={{ minWidth: 220 }}>Article / Product</th>
+                          <th className="text-end">System Qty</th>
+                          {isFinalizedAuditStatus(editingAudit.status) && <th className="text-end">Original Physical</th>}
+                          <th style={{ width: 120 }}>Physical Qty *</th>
+                          <th className="text-end">Shortage</th>
+                          <th className="text-end">Excess</th>
+                          <th className="text-end">Variance</th>
+                          {isFinalizedAuditStatus(editingAudit.status) && <th className="text-end">Reconcile Delta</th>}
+                          <th>Remarks</th>
+                          {!isFinalizedAuditStatus(editingAudit.status) && <th style={{ width: 42 }} />}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {editForm.items.map((it, idx) => {
+                          const finalized = isFinalizedAuditStatus(editingAudit.status);
+                          const phys = Number(it.physicalQty || 0);
+                          const sys = Number(it.systemQty || 0);
+                          const variance = phys - sys;
+                          const shortage = variance < 0 ? Math.abs(variance) : 0;
+                          const excess = variance > 0 ? variance : 0;
+                          const delta = finalized ? phys - Number(it.originalPhysicalQty || 0) : 0;
+                          return (
+                            <tr key={`${it.productId || "new"}-${idx}`}>
+                              <td>
+                                {finalized ? (
+                                  <div>
+                                    <div className="fw-semibold">{it.articleCode || "—"}</div>
+                                    <div className="small text-muted">{it.productName}</div>
+                                  </div>
+                                ) : (
+                                  <select
+                                    className="form-select form-select-sm"
+                                    value={it.productId}
+                                    onChange={(e) => {
+                                      const prod = products.find((p) => p.id === e.target.value);
+                                      const sysQty = getProductSystemQtyForWarehouseId(prod, editingAudit.warehouseId);
+                                      const next = [...editForm.items];
+                                      next[idx] = {
+                                        ...next[idx],
+                                        productId: e.target.value,
+                                        articleCode: prod?.articleCode || prod?.sku || "",
+                                        productName: prod?.name || "",
+                                        systemQty: sysQty,
+                                        physicalQty: sysQty,
+                                      };
+                                      setEditForm((prev) => ({ ...prev, items: next }));
+                                    }}
+                                    required
+                                  >
+                                    <option value="">Select Article</option>
+                                    {products.map((p) => {
+                                      const locQty = getProductSystemQtyForWarehouseId(p, editingAudit.warehouseId);
+                                      return (
+                                        <option key={p.id} value={p.id}>
+                                          {p.articleCode ? `${p.articleCode} — ` : ""}{p.name} (Sys: {locQty})
+                                        </option>
+                                      );
+                                    })}
+                                  </select>
+                                )}
+                              </td>
+                              <td className="text-end fw-semibold text-muted">{sys}</td>
+                              {finalized && <td className="text-end text-muted">{it.originalPhysicalQty}</td>}
+                              <td>
+                                <input
+                                  type="number"
+                                  min="0"
+                                  className="form-control form-control-sm text-end"
+                                  aria-label={`Physical Qty Row ${idx + 1}`}
+                                  value={it.physicalQty}
+                                  onChange={(e) => {
+                                    const next = [...editForm.items];
+                                    next[idx] = { ...next[idx], physicalQty: e.target.value };
+                                    setEditForm((prev) => ({ ...prev, items: next }));
+                                  }}
+                                  required
+                                />
+                              </td>
+                              <td className="text-end text-danger fw-semibold">{shortage > 0 ? shortage : "—"}</td>
+                              <td className="text-end text-success fw-semibold">{excess > 0 ? excess : "—"}</td>
+                              <td className={`text-end fw-bold ${variance < 0 ? "text-danger" : variance > 0 ? "text-success" : "text-muted"}`}>
+                                {variance > 0 ? `+${variance}` : variance}
+                              </td>
+                              {finalized && (
+                                <td className={`text-end fw-bold ${delta < 0 ? "text-danger" : delta > 0 ? "text-success" : "text-muted"}`}>
+                                  {delta > 0 ? `+${delta}` : delta}
+                                </td>
+                              )}
+                              <td>
+                                <input
+                                  type="text"
+                                  className="form-control form-control-sm"
+                                  placeholder="Remarks"
+                                  value={it.remarks}
+                                  onChange={(e) => {
+                                    const next = [...editForm.items];
+                                    next[idx] = { ...next[idx], remarks: e.target.value };
+                                    setEditForm((prev) => ({ ...prev, items: next }));
+                                  }}
+                                />
+                              </td>
+                              {!finalized && (
+                                <td className="text-center">
+                                  {editForm.items.length > 1 && (
+                                    <button
+                                      type="button"
+                                      className="btn btn-sm btn-outline-danger"
+                                      title="Remove Row"
+                                      onClick={() =>
+                                        setEditForm((prev) => ({
+                                          ...prev,
+                                          items: prev.items.filter((_, i) => i !== idx),
+                                        }))
+                                      }
+                                    >
+                                      ×
+                                    </button>
+                                  )}
+                                </td>
+                              )}
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  <div className="mb-3">
+                    <label className="form-label fw-medium small">Audit Notes / Remarks</label>
+                    <textarea
+                      rows={2}
+                      className="form-control form-control-sm"
+                      placeholder="Notes or remarks..."
+                      value={editForm.notes}
+                      onChange={(e) => setEditForm((prev) => ({ ...prev, notes: e.target.value }))}
+                    />
+                  </div>
+
+                  {isFinalizedAuditStatus(editingAudit.status) && (
+                    <>
+                      <div className="mb-2">
+                        <label className="form-label fw-semibold small">
+                          Correction Reason <span className="text-danger">*</span>
+                        </label>
+                        <textarea
+                          rows={2}
+                          className="form-control form-control-sm"
+                          required
+                          minLength={3}
+                          placeholder="Enter mandatory audit reason for correcting this completed stock count..."
+                          value={editForm.correctionReason}
+                          onChange={(e) => setEditForm((prev) => ({ ...prev, correctionReason: e.target.value }))}
+                        />
+                      </div>
+                      <div className="form-check small">
+                        <input
+                          id="sc-confirm-reconcile"
+                          type="checkbox"
+                          className="form-check-input"
+                          checked={editForm.confirmReconciliation}
+                          onChange={(e) => setEditForm((prev) => ({ ...prev, confirmReconciliation: e.target.checked }))}
+                        />
+                        <label htmlFor="sc-confirm-reconcile" className="form-check-label fw-medium">
+                          I confirm this audited stock count correction and automatic inventory reconciliation.
+                        </label>
+                      </div>
+                    </>
+                  )}
+                </div>
+                <div className="modal-footer">
+                  <button type="button" className="btn btn-secondary btn-sm" disabled={savingEdit} onClick={() => setEditingAudit(null)}>
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    className="btn btn-primary btn-sm"
+                    disabled={savingEdit || (isFinalizedAuditStatus(editingAudit.status) && !editForm.confirmReconciliation)}
+                  >
+                    {savingEdit ? "Saving..." : "Save Changes"}
+                  </button>
+                </div>
+              </form>
             </div>
           </div>
         </div>

@@ -97,7 +97,7 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
   const showCustomer = presentation.showCustomerName;
 
   const displayInvoice = safeTrim(data.invoiceNumber);
-  const formattedDate = formatReceiptDate(data.createdAt, data.date, data.time);
+  const formattedDate = formatReceiptDate(data.saleDate || data.createdAt, data.date, data.time);
 
   // Header branding: store-specific invoice presentation (snapshot -> store settings -> safe defaults)
   const displayTitle = presentation.heading;

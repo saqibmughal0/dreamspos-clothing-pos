@@ -1,7 +1,10 @@
 import { Request, Response, NextFunction } from "express";
+import { prisma } from "@dreamspos/database";
 import { productService } from "./product.service";
 import { storageService } from "../storage/storage.service";
 import { isMultiBranchInventoryActor, resolveAuthorizedStoreScope } from "../../utils/branchScope";
+import { branchPricingAccessService } from "../settings/branchPricingAccess.service";
+import { tryNormalizePricingCategory } from "../../utils/customerPricing";
 
 export class ProductController {
   async list(req: Request, res: Response, next: NextFunction): Promise<void> {
@@ -22,6 +25,34 @@ export class ProductController {
 
       const onlyInStock =
         inStockOnly === "true" || inStockOnly === "1" || inStockOnly === "yes";
+
+      const requestedWarehouseId = typeof warehouseId === "string" && warehouseId.trim() ? warehouseId.trim() : undefined;
+      if (requestedWarehouseId && req.user?.role && !multiBranch) {
+        const wh = await prisma.warehouse.findFirst({
+          where: { id: requestedWarehouseId, companyId },
+          select: { id: true, storeId: true },
+        });
+        if (!wh || !effectiveStoreId || wh.storeId !== effectiveStoreId) {
+          res.status(403).json({
+            success: false,
+            message: "Forbidden: You cannot view inventory for an unauthorized warehouse.",
+          });
+          return;
+        }
+      }
+
+      const rawCustomerCategory = typeof customerCategory === "string" ? customerCategory.trim() : "";
+      if (rawCustomerCategory && req.user?.role) {
+        const parsedCat = tryNormalizePricingCategory(rawCustomerCategory);
+        if (parsedCat) {
+          await branchPricingAccessService.assertPricingCategoryAllowed(
+            companyId,
+            { id: req.user.id, role: req.user.role, storeId: req.user.storeId || null },
+            effectiveStoreId || req.user.storeId || null,
+            parsedCat
+          );
+        }
+      }
 
       const result = await productService.list(companyId, {
         page: page ? parseInt(page as string, 10) : 1,

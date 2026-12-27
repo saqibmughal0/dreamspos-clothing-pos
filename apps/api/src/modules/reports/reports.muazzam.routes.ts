@@ -203,7 +203,7 @@ reportsMuazzamRouter.get(
         companyId,
         status: { notIn: ["VOIDED", "CANCELLED"] },
         ...(storeId ? { storeId } : {}),
-        ...(start || end ? { createdAt: { ...(start ? { gte: start } : {}), ...(end ? { lte: end } : {}) } } : {}),
+        ...(start || end ? { saleDate: { ...(start ? { gte: start } : {}), ...(end ? { lte: end } : {}) } } : {}),
         ...(customerId ? { customerId: customerId === "WALK_IN" ? null : customerId } : {}),
         ...(cashierId ? { cashierId } : {}),
         ...(paymentStatus ? { paymentStatus } : {}),
@@ -215,7 +215,7 @@ reportsMuazzamRouter.get(
       const [sales, stores, customers, cashiers, products, registers, reportBranding] = await Promise.all([
         prisma.sale.findMany({
           where,
-          orderBy: { createdAt: "desc" },
+          orderBy: [{ saleDate: "desc" }, { createdAt: "desc" }],
           include: {
             store: { select: { id: true, name: true } },
             customer: { select: { id: true, name: true, phone: true } },
@@ -325,7 +325,7 @@ reportsMuazzamRouter.get(
         outstandingAmount = round2(outstandingAmount + saleOutstanding);
         cogs = round2(cogs + saleCogs);
 
-        const dateKey = toPakistanDateKey(s.createdAt);
+        const dateKey = toPakistanDateKey(s.saleDate || s.createdAt);
         const tEntry = trendMap.get(dateKey) || { date: dateKey, invoices: 0, netSales: 0, grossSales: 0, received: 0 };
         tEntry.invoices += 1;
         tEntry.netSales = round2(tEntry.netSales + saleNet);
@@ -360,7 +360,9 @@ reportsMuazzamRouter.get(
         return {
           id: s.id,
           invoiceNumber: s.invoiceNumber,
-          dateTime: s.createdAt.toISOString(),
+          saleDate: (s.saleDate || s.createdAt).toISOString(),
+          dateTime: (s.saleDate || s.createdAt).toISOString(),
+          createdAt: s.createdAt.toISOString(),
           storeId: stId,
           storeName: stName,
           customerName: s.customer?.name || "Walk-in Customer",
@@ -501,7 +503,7 @@ reportsMuazzamRouter.get(
               companyId,
               status: { notIn: ["VOIDED", "CANCELLED"] },
               ...(storeId ? { storeId } : {}),
-              ...(dateCondition ? { createdAt: dateCondition } : {}),
+              ...(dateCondition ? { saleDate: dateCondition } : {}),
               ...(customerId ? { customerId: customerId === "WALK_IN" ? null : customerId } : {}),
             },
             select: { id: true, totalAmount: true, paidAmount: true, dueAmount: true, paymentStatus: true },
@@ -715,12 +717,12 @@ reportsMuazzamRouter.get(
             companyId,
             status: { notIn: ["VOIDED", "CANCELLED"] },
             ...(storeId ? { storeId } : {}),
-            ...(start || end ? { createdAt: { ...(start ? { gte: start } : {}), ...(end ? { lte: end } : {}) } } : {}),
+            ...(start || end ? { saleDate: { ...(start ? { gte: start } : {}), ...(end ? { lte: end } : {}) } } : {}),
             ...(cashierId ? { cashierId } : {}),
             ...(customerId ? { customerId: customerId === "WALK_IN" ? null : customerId } : {}),
             ...(productId ? { items: { some: { productId } } } : {}),
           },
-          orderBy: { createdAt: "desc" },
+          orderBy: [{ saleDate: "desc" }, { createdAt: "desc" }],
           include: {
             store: { select: { id: true, name: true } },
             customer: { select: { id: true, name: true } },
@@ -920,7 +922,7 @@ reportsMuazzamRouter.get(
             companyId,
             status: { notIn: ["VOIDED", "CANCELLED"] },
             ...(storeId ? { storeId } : {}),
-            ...(start || end ? { createdAt: { ...(start ? { gte: start } : {}), ...(end ? { lte: end } : {}) } } : {}),
+            ...(start || end ? { saleDate: { ...(start ? { gte: start } : {}), ...(end ? { lte: end } : {}) } } : {}),
             ...(customerIdFilter ? { customerId: customerIdFilter === "WALK_IN" ? null : customerIdFilter } : {}),
           },
           include: {

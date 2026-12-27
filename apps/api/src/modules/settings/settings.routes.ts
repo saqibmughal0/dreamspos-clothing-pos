@@ -15,6 +15,38 @@ settingsRouter.get(
   settingsController.getCustomerPricingReadiness
 );
 
+// Dynamic Branch-Based Pricing Category Access Control
+const BRANCH_PRICING_ADMIN_ROLES = [UserRole.SUPER_ADMIN, UserRole.ADMIN];
+settingsRouter.get(
+  "/branch-pricing-access/effective",
+  settingsController.getEffectiveBranchPricingAccess
+);
+settingsRouter.get(
+  "/branch-pricing-access",
+  requireRoles(BRANCH_PRICING_ADMIN_ROLES),
+  settingsController.getBranchPricingAccessConfig
+);
+settingsRouter.put(
+  "/branch-pricing-access/toggle",
+  requireRoles(BRANCH_PRICING_ADMIN_ROLES),
+  settingsController.toggleBranchPricingAccess
+);
+settingsRouter.post(
+  "/branch-pricing-access/rules",
+  requireRoles(BRANCH_PRICING_ADMIN_ROLES),
+  settingsController.createBranchPricingAccessRule
+);
+settingsRouter.put(
+  "/branch-pricing-access/rules/:id",
+  requireRoles(BRANCH_PRICING_ADMIN_ROLES),
+  settingsController.updateBranchPricingAccessRule
+);
+settingsRouter.delete(
+  "/branch-pricing-access/rules/:id",
+  requireRoles(BRANCH_PRICING_ADMIN_ROLES),
+  settingsController.deleteBranchPricingAccessRule
+);
+
 // Dedicated Store-Wise Invoice Settings (Role & Branch Isolated; no DELETE route)
 const STORE_INVOICE_ROLES = [
   UserRole.SUPER_ADMIN,

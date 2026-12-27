@@ -30,6 +30,8 @@ const CONDITION_OPTIONS = [
 const AddSalesReturns = ({ isOpen = false, onClose, onSuccess }) => {
   const [salesList, setSalesList] = useState([]);
   const [warehouses, setWarehouses] = useState([]);
+  const [isUnrestrictedScope, setIsUnrestrictedScope] = useState(false);
+  const [warehouseScopeError, setWarehouseScopeError] = useState("");
   const [loadingInit, setLoadingInit] = useState(false);
   const [saleSearch, setSaleSearch] = useState("");
   const [selectedSaleId, setSelectedSaleId] = useState("");
@@ -64,9 +66,11 @@ const AddSalesReturns = ({ isOpen = false, onClose, onSuccess }) => {
 
     Promise.all([
       apiClient.get("/sales", { params: { limit: 200 } }),
-      apiClient.get("/catalog/warehouses").catch(() => ({ data: { data: [] } })),
+      apiClient.get("/sales/returns/context").catch(() => ({
+        data: { data: { warehouses: [], isUnrestricted: false, configError: "Unable to load authorized restock warehouses." } },
+      })),
     ])
-      .then(([salesRes, whRes]) => {
+      .then(([salesRes, ctxRes]) => {
         if (cancelled) return;
         const allSales = Array.isArray(salesRes.data?.data) ? salesRes.data.data : [];
         const returnableSales = allSales.filter(
@@ -77,10 +81,12 @@ const AddSalesReturns = ({ isOpen = false, onClose, onSuccess }) => {
         );
         setSalesList(returnableSales);
 
-        const rawWh = Array.isArray(whRes.data?.data)
-          ? whRes.data.data
-          : whRes.data?.data?.items || [];
+        const ctx = ctxRes.data?.data || {};
+        const rawWh = Array.isArray(ctx.warehouses) ? ctx.warehouses : [];
+        const unrestricted = Boolean(ctx.isUnrestricted);
         setWarehouses(rawWh);
+        setIsUnrestrictedScope(unrestricted);
+        setWarehouseScopeError(ctx.configError || "");
         if (rawWh.length > 0) {
           setWarehouseId(rawWh[0].id);
         } else {
@@ -632,22 +638,30 @@ const AddSalesReturns = ({ isOpen = false, onClose, onSuccess }) => {
                     </div>
 
                     <div className="col-md-3">
-                      <label className="form-label fw-semibold">Restock Warehouse</label>
+                      <label className="form-label fw-semibold" htmlFor="sr-restock-warehouse">
+                        Restock Warehouse
+                      </label>
                       <select
+                        id="sr-restock-warehouse"
+                        aria-label="Restock Warehouse"
                         className="form-select"
                         value={warehouseId}
                         onChange={(e) => setWarehouseId(e.target.value)}
-                        disabled={submitting}
+                        disabled={submitting || (!isUnrestrictedScope && warehouses.length <= 1)}
                       >
-                        {warehouses.length === 0 && (
-                          <option value="">Default Company Warehouse</option>
+                        {warehouses.length === 0 ? (
+                          <option value="">No Authorized Restock Warehouse</option>
+                        ) : (
+                          warehouses.map((w) => (
+                            <option key={w.id} value={w.id}>
+                              {w.name} {w.code ? `(${w.code})` : ""}
+                            </option>
+                          ))
                         )}
-                        {warehouses.map((w) => (
-                          <option key={w.id} value={w.id}>
-                            {w.name} {w.code ? `(${w.code})` : ""}
-                          </option>
-                        ))}
                       </select>
+                      {warehouseScopeError && (
+                        <div className="text-danger small mt-1">{warehouseScopeError}</div>
+                      )}
                     </div>
 
                     <div className="col-md-3">

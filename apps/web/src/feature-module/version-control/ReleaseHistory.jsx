@@ -41,6 +41,10 @@ const ReleaseHistory = () => {
   const dateRangeInvalid = Boolean(fromDate && toDate && fromDate > toDate);
 
   const loadReleases = useCallback(async () => {
+    if (!isSuperAdmin) {
+      setLoading(false);
+      return;
+    }
     if (dateRangeInvalid) return;
     const seq = ++reqSeqRef.current;
     setLoading(true);
@@ -131,6 +135,22 @@ const ReleaseHistory = () => {
   };
 
   const hasFilters = Boolean(search || releaseType !== "ALL" || status !== "ALL" || fromDate || toDate);
+
+  if (!isSuperAdmin) {
+    return (
+      <div className="page-wrapper">
+        <div className="content">
+          <div className="card">
+            <div className="card-body text-center py-5">
+              <i className="ti ti-shield-lock fs-40 text-danger d-block mb-2" />
+              <h5 className="fw-bold text-danger">Access Denied</h5>
+              <p className="text-muted mb-0">Version Control is strictly restricted to the Super Admin.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="page-wrapper">

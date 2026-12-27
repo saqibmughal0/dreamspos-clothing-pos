@@ -8,6 +8,7 @@ import RefreshIcon from "../../core/common/tooltip-content/refresh";
 import CollapesIcon from "../../core/common/tooltip-content/collapes";
 import TooltipIcons from "../../core/common/tooltip-content/tooltipIcons";
 import { apiClient } from "../../core/apiClient";
+import { isSuperAdminUser } from "../../core/utils/rbac";
 import {
   exportExpenseReportToPdf,
   exportExpenseReportToExcel,
@@ -412,6 +413,23 @@ const ExpenseReport = () => {
       ),
       sorter: (a, b) => (a.status || "").localeCompare(b.status || ""),
     },
+    ...(isSuperAdminUser()
+      ? [
+          {
+            title: "Actions",
+            key: "actions",
+            render: () => (
+              <Link
+                to="/expense-list"
+                className="btn btn-sm btn-outline-primary"
+                title="Manage / Edit / Cancel Expense"
+              >
+                <i className="ti ti-edit me-1" /> Manage
+              </Link>
+            ),
+          },
+        ]
+      : []),
   ];
 
   const portalProps = {

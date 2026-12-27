@@ -282,9 +282,9 @@ const Sidebar = () => {
                                       <Link
                                         to={item?.link}
                                         className={`${item?.submenuItems
-                                          ?.map((link) => link.link)
+                                          ?.map((link) => link.link?.split("?")[0])
                                           .includes(Location.pathname) ||
-                                          item?.link === Location.pathname
+                                          item?.link?.split("?")[0] === Location.pathname
                                           ? "active"
                                           : ""
                                           } ${subsidebar === item?.label

@@ -179,13 +179,15 @@ describe("StockMovementHistory — Professional Ledger UI, Summary Cards, Detail
     expect(prevBtn.textContent.trim()).toBe("");
     expect(nextBtn.textContent.trim()).toBe("");
 
-    // 4. Read-only safety: zero Edit/Delete buttons; side-by-side View Details & Print Details buttons
-    expect(container.querySelector('button[title*="Edit"]')).toBeNull();
-    expect(container.querySelector('button[title*="Delete"]')).toBeNull();
+    // 4. Genuine Super Admin sees all 4 action icons: View, Print, Edit, Delete
     const viewBtn = container.querySelector('button[aria-label="View Details"][title="View Details"]');
     const printBtn = container.querySelector('button[aria-label="Print Details"][title="Print Details"]');
+    const editBtn = container.querySelector('button[aria-label="Edit Movement"]');
+    const deleteBtn = container.querySelector('button[aria-label="Delete Movement"]');
     expect(viewBtn).toBeTruthy();
     expect(printBtn).toBeTruthy();
+    expect(editBtn).toBeTruthy();
+    expect(deleteBtn).toBeTruthy();
 
     // Open View Details modal -> verify "Not Recorded" for missing historical fields
     await act(async () => {
@@ -197,7 +199,33 @@ describe("StockMovementHistory — Professional Ledger UI, Summary Cards, Detail
     expect(modalText).toContain("View Stock Transfers");
   });
 
-  it("3. Builds a branded A4 Stock Movement Slip HTML with all required fields, Not Recorded fallbacks, and Blank Slate Technology footer", () => {
+  it("2b. Hides Edit and Delete actions completely for non-Super-Admin roles (ADMIN, CASHIER, INVENTORY)", async () => {
+    for (const role of ["ADMIN", "CASHIER", "INVENTORY"]) {
+      window.localStorage.setItem(
+        "user",
+        JSON.stringify({ id: `u-${role}`, role, email: `${role.toLowerCase()}@bilalofficial.com` })
+      );
+      await act(async () => {
+        root.render(
+          React.createElement(
+            MemoryRouter,
+            null,
+            React.createElement(StockMovementHistory)
+          )
+        );
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      expect(container.querySelector('button[aria-label="View Details"]')).toBeTruthy();
+      expect(container.querySelector('button[aria-label="Print Details"]')).toBeTruthy();
+      expect(container.querySelector('button[aria-label="Edit Movement"]')).toBeNull();
+      expect(container.querySelector('button[aria-label="Delete Movement"]')).toBeNull();
+    }
+  });
+
+  it("3. Builds a branded A4 Stock Movement Slip HTML with all required fields, Not Recorded fallbacks, and NO developer attribution footer", () => {
     const html = buildStockMovementSlipHtml(
       {
         id: "mv-100",
@@ -238,6 +266,7 @@ describe("StockMovementHistory — Professional Ledger UI, Summary Cards, Detail
     expect(html).toContain("ST-20261224-0001");
     expect(html).toContain("+50 Pcs");
     expect(html).toContain("Not Recorded");
-    expect(html).toContain("Developed &amp; Powered By Blank Slate Technology Pvt. Ltd.");
+    expect(html).not.toContain("Blank Slate Technology");
+    expect(html).not.toContain("slip-footer");
   });
 });

@@ -1244,8 +1244,59 @@ catalogRouter.delete("/stores/:id", requireRoles([UserRole.ADMIN, UserRole.SUPER
     const companyId = req.user!.companyId;
     const existing = await prisma.store.findFirst({ where: { id: String(req.params.id), companyId } });
     if (!existing) { res.status(404).json({ success: false, message: "Store not found" }); return; }
+
+    const [openShifts, salesCount, registersCount, usersCount, warehousesCount] = await Promise.all([
+      prisma.cashRegisterSession.count({ where: { status: "OPEN", register: { storeId: existing.id } } }),
+      prisma.sale.count({ where: { storeId: existing.id } }),
+      prisma.cashRegister.count({ where: { storeId: existing.id } }),
+      prisma.user.count({ where: { storeId: existing.id, isActive: true } }),
+      prisma.warehouse.count({ where: { storeId: existing.id } }),
+    ]);
+
+    if (openShifts > 0) {
+      res.status(409).json({
+        success: false,
+        message: `Cannot delete store "${existing.name}" while ${openShifts} cash register shift(s) are open. Close open shifts first.`,
+      });
+      return;
+    }
+
+    if (salesCount > 0 || registersCount > 0 || usersCount > 0 || warehousesCount > 0) {
+      const deactivated = await prisma.store.update({
+        where: { id: existing.id },
+        data: { isActive: false },
+      });
+      await prisma.auditLog.create({
+        data: {
+          userId: req.user!.id,
+          action: "STORE_DEACTIVATED",
+          entityType: "STORE",
+          entityId: existing.id,
+          newValues: JSON.stringify({
+            reason: "Referenced by existing records; safely archived instead of permanently deleted.",
+            dependencies: { salesCount, registersCount, usersCount, warehousesCount },
+          }),
+        },
+      }).catch(() => {});
+      res.json({
+        success: true,
+        message: `Store "${existing.name}" has linked records (${salesCount} sale(s), ${registersCount} register(s), ${usersCount} user(s), ${warehousesCount} warehouse(s)) and was safely deactivated instead of permanently deleted.`,
+        data: deactivated,
+      });
+      return;
+    }
+
     await prisma.store.delete({ where: { id: existing.id } });
-    res.json({ success: true, message: "Store deleted" });
+    await prisma.auditLog.create({
+      data: {
+        userId: req.user!.id,
+        action: "STORE_DELETED",
+        entityType: "STORE",
+        entityId: existing.id,
+        oldValues: JSON.stringify({ name: existing.name, code: existing.code }),
+      },
+    }).catch(() => {});
+    res.json({ success: true, message: "Store permanently deleted" });
   } catch (err) { next(err); }
 });
 
@@ -1363,8 +1414,58 @@ catalogRouter.delete("/warehouses/:id", requireRoles([UserRole.ADMIN, UserRole.S
     const companyId = req.user!.companyId;
     const existing = await prisma.warehouse.findFirst({ where: { id: String(req.params.id), companyId } });
     if (!existing) { res.status(404).json({ success: false, message: "Warehouse not found" }); return; }
+
+    const [stockCount, movementsCount, purchasesCount, transfersCount] = await Promise.all([
+      prisma.stockBalance.count({ where: { warehouseId: existing.id, quantity: { gt: 0 } } }),
+      prisma.stockMovement.count({ where: { warehouseId: existing.id } }),
+      prisma.purchase.count({ where: { warehouseId: existing.id } }),
+      prisma.stockTransfer.count({ where: { OR: [{ fromWarehouseId: existing.id }, { toWarehouseId: existing.id }] } }),
+    ]);
+
+    if (stockCount > 0) {
+      res.status(409).json({
+        success: false,
+        message: `Cannot delete warehouse "${existing.name}" while ${stockCount} product(s) still hold stock balance. Transfer or adjust stock to zero first.`,
+      });
+      return;
+    }
+
+    if (movementsCount > 0 || purchasesCount > 0 || transfersCount > 0) {
+      const deactivated = await prisma.warehouse.update({
+        where: { id: existing.id },
+        data: { isActive: false },
+      });
+      await prisma.auditLog.create({
+        data: {
+          userId: req.user!.id,
+          action: "WAREHOUSE_DEACTIVATED",
+          entityType: "WAREHOUSE",
+          entityId: existing.id,
+          newValues: JSON.stringify({
+            reason: "Referenced by historical stock/purchase/transfer records; safely deactivated.",
+            dependencies: { movementsCount, purchasesCount, transfersCount },
+          }),
+        },
+      }).catch(() => {});
+      res.json({
+        success: true,
+        message: `Warehouse "${existing.name}" has historical records and was safely deactivated instead of permanently deleted.`,
+        data: deactivated,
+      });
+      return;
+    }
+
     await prisma.warehouse.delete({ where: { id: existing.id } });
-    res.json({ success: true, message: "Warehouse deleted" });
+    await prisma.auditLog.create({
+      data: {
+        userId: req.user!.id,
+        action: "WAREHOUSE_DELETED",
+        entityType: "WAREHOUSE",
+        entityId: existing.id,
+        oldValues: JSON.stringify({ name: existing.name, code: existing.code }),
+      },
+    }).catch(() => {});
+    res.json({ success: true, message: "Warehouse permanently deleted" });
   } catch (err) { next(err); }
 });
 

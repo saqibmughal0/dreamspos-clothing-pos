@@ -164,15 +164,10 @@ function mapCustomerRow(c, idx) {
 
 const EMPTY_ADD_FORM = {
   name: "",
-  customerType: "",
+  customerType: "WALK_IN",
   email: "",
   phone: "",
   address: "",
-  taxNumber: "",
-  creditLimit: "",
-  openingBalance: "",
-  discountType: "PERCENTAGE",
-  discountPercent: "0",
 };
 
 const Customers = () => {
@@ -192,6 +187,31 @@ const Customers = () => {
   const [addForm, setAddForm] = useState(EMPTY_ADD_FORM);
   const [addError, setAddError] = useState("");
   const [adding, setAdding] = useState(false);
+  const [allowedCategoryOptions, setAllowedCategoryOptions] = useState(CUSTOMER_TYPE_OPTIONS);
+  const [defaultAddCategory, setDefaultAddCategory] = useState("WALK_IN");
+
+  useEffect(() => {
+    apiClient
+      .get("/settings/branch-pricing-access/effective")
+      .then((res) => {
+        const d = res.data?.data;
+        if (d?.featureEnabled && Array.isArray(d.allowedCategories) && d.allowedCategories.length > 0) {
+          const filtered = CUSTOMER_TYPE_OPTIONS.filter((opt) =>
+            d.allowedCategories.includes(opt.value)
+          );
+          if (filtered.length > 0) {
+            setAllowedCategoryOptions(filtered);
+            const def = filtered.some((f) => f.value === d.defaultCategory)
+              ? d.defaultCategory
+              : filtered[0].value;
+            setDefaultAddCategory(def);
+          }
+        }
+      })
+      .catch(() => {
+        // Fallback to all existing customer category options
+      });
+  }, []);
 
   // View modal state
   const [viewOpen, setViewOpen] = useState(false);
@@ -324,7 +344,7 @@ const Customers = () => {
 
   // ── add modal ──────────────────────────────────────────────────────────────
   const openAddModal = () => {
-    setAddForm(EMPTY_ADD_FORM);
+    setAddForm({ ...EMPTY_ADD_FORM, customerType: defaultAddCategory || "WALK_IN" });
     setAddError("");
     setAddOpen(true);
   };
@@ -361,50 +381,21 @@ const Customers = () => {
       setAddError("Please enter a valid phone number (e.g. 03001234567, +923001234567, or international format).");
       return;
     }
-    if (addForm.creditLimit !== "" && Number(addForm.creditLimit) < 0) {
-      setAddError("Credit limit cannot be negative.");
-      return;
-    }
-    const discountType = addForm.discountType === "FIXED" ? "FIXED" : "PERCENTAGE";
-    const parsedDiscount = validateDiscountValue(addForm.discountPercent, discountType);
-    if (parsedDiscount.error) {
-      setAddError(parsedDiscount.error);
-      return;
-    }
 
     setAdding(true);
     setAddError("");
     try {
-      const res = await apiClient.post("/customers", {
+      await apiClient.post("/customers", {
         name: trimmedName,
         customerType: addForm.customerType,
         email: trimmedEmail || undefined,
         phone: trimmedPhone,
         address: addForm.address.trim() || undefined,
-        taxNumber: addForm.taxNumber.trim() || undefined,
-        creditLimit: addForm.creditLimit !== "" ? Number(addForm.creditLimit) : 0,
-        openingBalance: addForm.openingBalance !== "" ? Number(addForm.openingBalance) : 0,
-        discountType,
-        discountValue: parsedDiscount.value,
-        discountPercent: parsedDiscount.value,
       });
-      const savedData = res.data?.data;
-      const discountPersisted =
-        parsedDiscount.value === 0 ||
-        (savedData &&
-          (savedData.discountValue !== undefined || savedData.discountPercent !== undefined) &&
-          Number(savedData.discountValue ?? savedData.discountPercent) === parsedDiscount.value);
       setAddOpen(false);
-      setAddForm(EMPTY_ADD_FORM);
+      setAddForm({ ...EMPTY_ADD_FORM, customerType: defaultAddCategory || "WALK_IN" });
       await fetchCustomers({ refresh: true, keepNotice: true });
-      setNotice(
-        discountPersisted
-          ? { type: "success", msg: `Customer "${trimmedName}" added successfully.` }
-          : {
-              type: "warning",
-              msg: `Customer "${trimmedName}" was created, but the running API server did not persist the discount. Please apply the pending Prisma migration and restart the backend API server.`,
-            }
-      );
+      setNotice({ type: "success", msg: `Customer "${trimmedName}" added successfully.` });
     } catch (err) {
       setAddError(extractApiError(err));
     } finally {
@@ -982,20 +973,12 @@ const Customers = () => {
                       </label>
                       <select
                         className="form-select"
-                        value={addForm.customerType || "WALK_IN"}
-                        disabled={(() => {
-                          try {
-                            const u = JSON.parse(localStorage.getItem("user") || "{}");
-                            return String(u?.role || "").toUpperCase() === "CASHIER";
-                          } catch {
-                            return false;
-                          }
-                        })()}
+                        value={addForm.customerType || defaultAddCategory || "WALK_IN"}
                         onChange={(e) => setAddForm({ ...addForm, customerType: e.target.value })}
                         required
                       >
                         <option value="">Select Customer Category</option>
-                        {CUSTOMER_TYPE_OPTIONS.map((opt) => (
+                        {allowedCategoryOptions.map((opt) => (
                           <option key={opt.value} value={opt.value}>
                             {opt.label}
                           </option>
@@ -1025,7 +1008,7 @@ const Customers = () => {
                         required
                       />
                     </div>
-                    <div className="col-12 mb-3">
+                    <div className="col-12 mb-0">
                       <label className="form-label">Address <span className="text-muted">(optional)</span></label>
                       <input
                         type="text"
@@ -1033,68 +1016,6 @@ const Customers = () => {
                         placeholder="Street, City"
                         value={addForm.address}
                         onChange={(e) => setAddForm({ ...addForm, address: e.target.value })}
-                      />
-                    </div>
-                    <div className="col-md-4 mb-3">
-                      <label className="form-label">Tax / NTN</label>
-                      <input
-                        type="text"
-                        className="form-control"
-                        value={addForm.taxNumber}
-                        onChange={(e) => setAddForm({ ...addForm, taxNumber: e.target.value })}
-                      />
-                    </div>
-                    <div className="col-md-4 mb-3">
-                      <label className="form-label">Credit Limit (Rs)</label>
-                      <input
-                        type="number"
-                        min="0"
-                        step="0.01"
-                        className="form-control"
-                        placeholder="0"
-                        value={addForm.creditLimit}
-                        onChange={(e) => setAddForm({ ...addForm, creditLimit: e.target.value })}
-                      />
-                    </div>
-                    <div className="col-md-4 mb-3">
-                      <label className="form-label">Opening Balance</label>
-                      <input
-                        type="number"
-                        step="0.01"
-                        className="form-control"
-                        placeholder="0"
-                        value={addForm.openingBalance}
-                        onChange={(e) => setAddForm({ ...addForm, openingBalance: e.target.value })}
-                      />
-                    </div>
-                    <div className="col-md-6 mb-3">
-                      <label className="form-label">Type</label>
-                      <select
-                        className="form-select"
-                        value={addForm.discountType}
-                        onChange={(e) => setAddForm({ ...addForm, discountType: e.target.value })}
-                      >
-                        {DISCOUNT_TYPE_OPTIONS.map((opt) => (
-                          <option key={opt.value} value={opt.value}>
-                            {opt.label}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div className="col-md-6 mb-3">
-                      <label className="form-label">
-                        Value <span className="text-danger">*</span>
-                      </label>
-                      <input
-                        type="number"
-                        min="0"
-                        max={addForm.discountType === "PERCENTAGE" ? "100" : undefined}
-                        step="0.01"
-                        className="form-control"
-                        placeholder="0"
-                        value={addForm.discountPercent}
-                        onChange={(e) => setAddForm({ ...addForm, discountPercent: e.target.value })}
-                        required
                       />
                     </div>
                   </div>

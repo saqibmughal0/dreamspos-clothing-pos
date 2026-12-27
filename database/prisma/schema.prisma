@@ -65,6 +65,7 @@ model Company {
   appNotifications          AppNotification[]
   salesOrders               SalesOrder[]
   storeInvoiceSettings      StoreInvoiceSetting[]
+  branchPricingAccessRules  BranchPricingAccessRule[]
 
   @@map("companies")
 }
@@ -91,6 +92,7 @@ model Store {
   salesOrders           SalesOrder[]
   invoiceSetting        StoreInvoiceSetting?
   expenses              Expense[]
+  branchPricingAccessRules BranchPricingAccessRule[]
 
   @@map("stores")
 }
@@ -191,6 +193,7 @@ model User {
   reversedCustomerPayments  CustomerPayment[]     @relation("CustomerPaymentReverser")
   customerLedgerEntries     CustomerLedgerEntry[]
   updatedStoreInvoiceSettings StoreInvoiceSetting[] @relation("StoreInvoiceSettingUpdatedBy")
+  updatedBranchPricingAccessRules BranchPricingAccessRule[] @relation("BranchPricingAccessUpdatedBy")
 
   @@map("users")
 }
@@ -204,6 +207,7 @@ model Role {
 
   users       User[]
   permissions RolePermission[]
+  branchPricingAccessRules BranchPricingAccessRule[]
 
   @@map("roles")
 }
@@ -398,6 +402,7 @@ model StockMovement {
   referenceType     String?  @map("reference_type")
   referenceId   String?  @map("reference_id")
   notes         String?  @db.Text
+  movementDate  DateTime @default(now()) @map("movement_date")
   createdAt     DateTime @default(now()) @map("created_at")
 
   product       Product   @relation(fields: [productId], references: [id])
@@ -870,6 +875,7 @@ model Sale {
   status            String    @default("COMPLETED")
   paymentStatus     String    @default("PAID") @map("payment_status")
   dueDate           DateTime? @map("due_date")
+  saleDate          DateTime  @default(now()) @map("sale_date")
   notes             String?   @db.Text
   createdAt         DateTime  @default(now()) @map("created_at")
 
@@ -883,6 +889,7 @@ model Sale {
   returns            SalesReturn[]
   paymentAllocations CustomerPaymentAllocation[]
 
+  @@index([companyId, saleDate])
   @@map("sales")
 }
 
@@ -1748,4 +1755,27 @@ model SystemMaintenanceOperation {
   @@index([operationType, createdAt])
   @@index([status])
   @@map("system_maintenance_operations")
+}
+
+model BranchPricingAccessRule {
+  id                String   @id @default(uuid())
+  companyId         String   @map("company_id")
+  storeId           String   @map("store_id")
+  roleId            String   @map("role_id")
+  allowedCategories String   @map("allowed_categories") @db.Text // JSON array of PricingCategoryCode
+  defaultCategory   String   @default("WALK_IN") @map("default_category")
+  isActive          Boolean  @default(true) @map("is_active")
+  updatedById       String?  @map("updated_by_id")
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+
+  company   Company @relation(fields: [companyId], references: [id])
+  store     Store   @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  role      Role    @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  updatedBy User?   @relation("BranchPricingAccessUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
+
+  @@unique([companyId, storeId, roleId])
+  @@index([companyId, storeId, isActive])
+  @@index([companyId, roleId, isActive])
+  @@map("branch_pricing_access_rules")
 }

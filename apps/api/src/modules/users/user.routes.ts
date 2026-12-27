@@ -2,7 +2,7 @@ import { Router } from "express";
 import multer from "multer";
 import { UserRole } from "@dreamspos/shared";
 import { userController } from "./user.controller";
-import { authenticate, requireRoles } from "../../middleware/auth";
+import { authenticate, requireGenuineSuperAdmin } from "../../middleware/auth";
 import { BadRequestError } from "../../utils/errors";
 
 export const userRouter = Router();
@@ -44,7 +44,7 @@ userRouter.post("/me/google/unlink", userController.unlinkGoogle.bind(userContro
 userRouter.post("/delete-requests", userController.createDeleteRequest.bind(userController));
 
 // ── SUPER_ADMIN ONLY: User Management, Roles & Permissions, Delete Account Request Review ──
-const superAdminOnly = requireRoles([UserRole.SUPER_ADMIN]);
+const superAdminOnly = requireGenuineSuperAdmin;
 
 userRouter.get("/roles/matrix", superAdminOnly, userController.getRolesMatrix.bind(userController));
 userRouter.get("/delete-requests", superAdminOnly, userController.listDeleteRequests.bind(userController));

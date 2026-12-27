@@ -3,7 +3,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import Select from "react-select";
 import { all_routes } from '../../Router/all_routes';
 import PosModals from '../../core/modals/pos-modal/posModals';
-import { usePosStore } from '../../core/posStore';
+import { buildDefaultPricingCustomer, usePosStore } from '../../core/posStore';
 import { useBarcodeScanner } from '../../core/hooks/useBarcodeScanner';
 import { apiClient } from '../../core/apiClient';
 import { CheckoutModal } from '../../core/modals/pos-modal/CheckoutModal';
@@ -60,6 +60,42 @@ const PRICING_CATEGORY_OPTIONS = [
 
 const DEFAULT_WALK_IN_OPTION = PRICING_CATEGORY_OPTIONS[2];
 
+export function resolveEffectivePosPricingAccess(data) {
+  const allCodes = ['SUPER_WHOLESALE', 'WHOLESALE', 'WALK_IN'];
+  if (!data || !data.featureEnabled) {
+    return {
+      featureEnabled: false,
+      restricted: false,
+      allowedCategories: allCodes,
+      defaultCategory: 'WALK_IN',
+      configError: '',
+    };
+  }
+  const rawAllowed = Array.isArray(data.allowedCategories)
+    ? data.allowedCategories.map((c) => normalizePricingCategory(c)).filter((c, i, arr) => arr.indexOf(c) === i)
+    : [];
+  if (rawAllowed.length === 0) {
+    return {
+      featureEnabled: true,
+      restricted: true,
+      allowedCategories: [],
+      defaultCategory: 'WALK_IN',
+      configError: 'No authorized pricing category is configured for your branch and role. Please contact your administrator.',
+    };
+  }
+  const requestedDefault = data.defaultCategory ? normalizePricingCategory(data.defaultCategory) : null;
+  const effectiveDefault = requestedDefault && rawAllowed.includes(requestedDefault)
+    ? requestedDefault
+    : rawAllowed[0];
+  return {
+    featureEnabled: true,
+    restricted: Boolean(data.restricted) || rawAllowed.length < allCodes.length,
+    allowedCategories: rawAllowed,
+    defaultCategory: effectiveDefault,
+    configError: '',
+  };
+}
+
 const Pos = () => {
   const [activeTab, setActiveTab] = useState('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -81,9 +117,32 @@ const Pos = () => {
   const [qtyDrafts, setQtyDrafts] = useState({});
   const [discountDrafts, setDiscountDrafts] = useState({});
   const [orderDiscountDraft, setOrderDiscountDraft] = useState(null);
+  const [branchPricingAccess, setBranchPricingAccess] = useState({
+    featureEnabled: false,
+    restricted: false,
+    allowedCategories: ['SUPER_WHOLESALE', 'WHOLESALE', 'WALK_IN'],
+    defaultCategory: 'WALK_IN',
+    configError: '',
+  });
+  const [branchPricingAccessLoaded, setBranchPricingAccessLoaded] = useState(false);
+  const [pricingRestrictionError, setPricingRestrictionError] = useState('');
+  const userManuallyPickedCategoryRef = useRef(false);
 
   const currentUser = useMemo(() => getCurrentUser(), []);
   const isCashier = isCashierUser(currentUser);
+
+  const allowedPricingCategories = useMemo(
+    () =>
+      branchPricingAccess?.featureEnabled && Array.isArray(branchPricingAccess?.allowedCategories) && branchPricingAccess.allowedCategories.length > 0
+        ? branchPricingAccess.allowedCategories
+        : ['SUPER_WHOLESALE', 'WHOLESALE', 'WALK_IN'],
+    [branchPricingAccess]
+  );
+
+  const allowedPricingCategoryOptions = useMemo(
+    () => PRICING_CATEGORY_OPTIONS.filter((opt) => allowedPricingCategories.includes(opt.pricingCategory)),
+    [allowedPricingCategories]
+  );
 
   useEffect(() => {
     const syncDate = () => setCurrentPktDate(formatPakistanPosDate(new Date()));
@@ -151,6 +210,7 @@ const Pos = () => {
     setOrderTax,
     clearCart,
     setCustomer,
+    setDefaultPricingCategory,
     setLastCompletedSale,
     setActiveRegisterSession,
     applyCoupon,
@@ -255,19 +315,88 @@ const Pos = () => {
   const activeCustomerCategory = normalizePricingCategory(
     customer?.pricingCategory || customer?.customerType
   );
+  const isActiveCategoryRestricted = Boolean(
+    branchPricingAccessLoaded &&
+      branchPricingAccess?.featureEnabled &&
+      (Boolean(branchPricingAccess?.configError) ||
+        !allowedPricingCategories.includes(activeCustomerCategory))
+  );
   const productsReqSeqRef = useRef(0);
   const pendingClearManualDiscountsRef = useRef(false);
+
+  // Fetch effective Dynamic Branch-Based Pricing Category Access for active branch & role
+  useEffect(() => {
+    let cancelled = false;
+    const scopedStoreId = activeRegisterSession?.storeId || currentUser?.storeId || undefined;
+    setBranchPricingAccessLoaded(false);
+    userManuallyPickedCategoryRef.current = false;
+    apiClient
+      .get('/settings/branch-pricing-access/effective', {
+        params: scopedStoreId ? { storeId: scopedStoreId } : {},
+      })
+      .then((res) => {
+        if (cancelled) return;
+        const resolved = resolveEffectivePosPricingAccess(res.data?.success ? res.data?.data : null);
+        setBranchPricingAccess(resolved);
+        setDefaultPricingCategory(resolved.defaultCategory);
+        if (resolved.configError) {
+          setPricingRestrictionError(resolved.configError);
+        } else {
+          setPricingRestrictionError('');
+        }
+
+        // Synchronize initial generic customer to the branch's configured default category
+        const stateNow = usePosStore.getState();
+        const currCust = stateNow.customer;
+        const currCat = normalizePricingCategory(currCust?.pricingCategory || currCust?.customerType);
+        const currCartLen = stateNow.cart.length;
+        if (!currCust?.id && currCartLen === 0) {
+          const needsDefaultSync =
+            !currCust?.pricingCategory ||
+            !resolved.allowedCategories.includes(currCat) ||
+            currCat !== resolved.defaultCategory;
+          if (needsDefaultSync && resolved.allowedCategories.length > 0) {
+            setCustomer(buildDefaultPricingCustomer(resolved.defaultCategory));
+          }
+        }
+        setBranchPricingAccessLoaded(true);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setBranchPricingAccessLoaded(true);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeRegisterSession?.storeId, currentUser?.storeId, setCustomer, setDefaultPricingCategory]);
+
+  // Safety guard: whenever cart is empty and a generic customer is on a restricted category (e.g. after reset/shift open), snap to authorized branch default
+  useEffect(() => {
+    if (!branchPricingAccessLoaded || !branchPricingAccess?.featureEnabled) return;
+    if (branchPricingAccess.allowedCategories.length === 0) return;
+    if (!customer?.id && cart.length === 0 && !branchPricingAccess.allowedCategories.includes(activeCustomerCategory)) {
+      setCustomer(buildDefaultPricingCustomer(branchPricingAccess.defaultCategory));
+      setPricingRestrictionError('');
+    }
+  }, [branchPricingAccessLoaded, branchPricingAccess, customer?.id, activeCustomerCategory, cart.length, setCustomer]);
 
   // Fetch live IN-STOCK products strictly scoped to the active register's store (never global combined stock)
   const loadProducts = useCallback((overrideStoreId, overrideCategory, syncOptions) => {
     const scopedStoreId = overrideStoreId || activeRegisterSession?.storeId || null;
-    if (!scopedStoreId) {
-      setProducts([]);
-      setProductsLoading(false);
-      setProductsError(null);
+    if (!scopedStoreId || !branchPricingAccessLoaded) {
+      if (!scopedStoreId) {
+        setProducts([]);
+        setProductsLoading(false);
+        setProductsError(null);
+      }
       return;
     }
-    const targetCategory = overrideCategory || activeCustomerCategory;
+    const rawTargetCategory = overrideCategory || activeCustomerCategory;
+    const targetCategory =
+      branchPricingAccess?.featureEnabled && !allowedPricingCategories.includes(rawTargetCategory)
+        ? branchPricingAccess.defaultCategory || 'WALK_IN'
+        : rawTargetCategory;
     const reqSeq = ++productsReqSeqRef.current;
     const shouldClearDiscounts =
       Boolean(syncOptions?.clearManualDiscounts) || pendingClearManualDiscountsRef.current;
@@ -313,7 +442,7 @@ const Pos = () => {
           setProductsLoading(false);
         }
       });
-  }, [activeRegisterSession?.storeId, activeCustomerCategory, customerPricingEnabled, syncCartWithCatalog]);
+  }, [activeRegisterSession?.storeId, activeCustomerCategory, branchPricingAccessLoaded, branchPricingAccess, allowedPricingCategories, customerPricingEnabled, syncCartWithCatalog]);
 
   const loadCustomers = useCallback(async () => {
     try {
@@ -340,7 +469,7 @@ const Pos = () => {
           };
         });
         setCustomerOptions([
-          { label: "Pricing Categories", options: PRICING_CATEGORY_OPTIONS },
+          { label: "Pricing Categories", options: allowedPricingCategoryOptions },
           ...(registeredOpts.length > 0
             ? [{ label: "Registered Customers", options: registeredOpts }]
             : []),
@@ -348,10 +477,21 @@ const Pos = () => {
         return registeredOpts;
       }
     } catch {
-      setCustomerOptions([{ label: "Pricing Categories", options: PRICING_CATEGORY_OPTIONS }]);
+      setCustomerOptions([{ label: "Pricing Categories", options: allowedPricingCategoryOptions }]);
     }
     return [];
-  }, []);
+  }, [allowedPricingCategoryOptions]);
+
+  // Keep Pricing Categories group synced immediately when branch access rules load
+  useEffect(() => {
+    setCustomerOptions((prev) => {
+      const registeredGroup = prev.find((g) => g.label === "Registered Customers");
+      return [
+        { label: "Pricing Categories", options: allowedPricingCategoryOptions },
+        ...(registeredGroup ? [registeredGroup] : []),
+      ];
+    });
+  }, [allowedPricingCategoryOptions]);
 
   const loadAvailableCoupons = useCallback(async () => {
     try {
@@ -618,6 +758,10 @@ const Pos = () => {
     }
     if (cart.length === 0) return;
     if (!cartValidation.valid) return;
+    if (isActiveCategoryRestricted) {
+      setPricingRestrictionError('This customer pricing category is not permitted for your branch.');
+      return;
+    }
     setShowCheckoutModal(true);
   };
 
@@ -701,12 +845,10 @@ const Pos = () => {
   const handleOpenAddCustomer = () => {
     setCustomerForm({
       name: '',
-      customerType: 'WALK_IN',
+      customerType: branchPricingAccess?.defaultCategory || 'WALK_IN',
       phone: '',
       email: '',
       address: '',
-      discountType: 'PERCENTAGE',
-      discountPercent: '0',
     });
     setCustomerFormError('');
     setShowAddCustomerModal(true);
@@ -728,30 +870,6 @@ const Pos = () => {
       return;
     }
 
-    const discountType = customerForm.discountType === 'FIXED' ? 'FIXED' : 'PERCENTAGE';
-    const rawDisc = String(customerForm.discountPercent ?? '').trim();
-    let parsedDiscount = 0;
-    if (rawDisc !== '') {
-      const numDisc = Number(rawDisc);
-      if (!Number.isFinite(numDisc) || numDisc < 0) {
-        setCustomerFormError(
-          discountType === 'FIXED'
-            ? 'Fixed discount value cannot be negative.'
-            : 'Percentage discount must be between 0% and 100%.'
-        );
-        return;
-      }
-      if (discountType === 'PERCENTAGE' && numDisc > 100) {
-        setCustomerFormError('Percentage discount must be between 0% and 100%.');
-        return;
-      }
-      if (!/^\d+(\.\d{1,2})?$/.test(rawDisc)) {
-        setCustomerFormError('Discount value can have at most two decimal places.');
-        return;
-      }
-      parsedDiscount = Math.round(numDisc * 100) / 100;
-    }
-
     setCustomerSaving(true);
     try {
       const res = await apiClient.post('/customers', {
@@ -760,31 +878,24 @@ const Pos = () => {
         phone: trimmedPhone,
         email: customerForm.email.trim() || undefined,
         address: customerForm.address.trim() || undefined,
-        discountType,
-        discountValue: parsedDiscount,
-        discountPercent: parsedDiscount,
       });
 
       if (res.data?.success && res.data.data) {
         const created = res.data.data;
-        const savedType = created.discountType === 'FIXED' ? 'FIXED' : discountType;
-        const savedVal = Number(created.discountValue ?? created.discountPercent ?? parsedDiscount ?? 0);
+        const createdCat = normalizePricingCategory(created.pricingCategory || created.customerType);
         await loadCustomers();
         setCustomer({
           id: created.id,
           name: created.name,
           phone: created.phone || '',
           email: created.email || '',
-          discountType: savedType,
-          discountPercent: savedVal,
+          customerType: created.customerType || createdCat,
+          pricingCategory: createdCat,
+          discountType: created.discountType === 'FIXED' ? 'FIXED' : 'PERCENTAGE',
+          discountPercent: Number(created.discountValue ?? created.discountPercent ?? 0),
         });
         setShowAddCustomerModal(false);
-        const discTag = savedType === 'FIXED' ? `Rs ${savedVal}` : `${savedVal}%`;
-        setRegisterNotice(
-          savedVal > 0
-            ? `Customer "${created.name}" created and selected (${discTag} discount auto-applied).`
-            : `Customer "${created.name}" created and selected.`
-        );
+        setRegisterNotice(`Customer "${created.name}" created and selected.`);
         setTimeout(() => setRegisterNotice(''), 4000);
       }
     } catch (err) {
@@ -1180,6 +1291,14 @@ const Pos = () => {
                               if (opt) {
                                 const prevCat = activeCustomerCategory;
                                 const nextCat = normalizePricingCategory(opt.pricingCategory || opt.customerType);
+                                if (branchPricingAccess?.featureEnabled && !allowedPricingCategories.includes(nextCat)) {
+                                  setPricingRestrictionError(
+                                    'This customer pricing category is not permitted for your branch.'
+                                  );
+                                  return;
+                                }
+                                setPricingRestrictionError('');
+                                userManuallyPickedCategoryRef.current = true;
                                 const resolvedId = opt.isPricingCategory ? null : (opt.customerId ?? opt.value ?? null);
                                 setCustomer({
                                   id: resolvedId,
@@ -1219,6 +1338,15 @@ const Pos = () => {
                           <i className="ti ti-user-plus" />
                         </button>
                       </div>
+                      {(pricingRestrictionError || isActiveCategoryRestricted) && (
+                        <div className="alert alert-danger py-2 px-2 mt-2 mb-0 fs-12 d-flex align-items-start gap-2" role="alert">
+                          <i className="ti ti-shield-lock fs-15 mt-1 flex-shrink-0" />
+                          <span>
+                            {pricingRestrictionError ||
+                              'This customer pricing category is not permitted for your branch. Select an allowed pricing category to recalculate cart prices before checkout.'}
+                          </span>
+                        </div>
+                      )}
                     </div>
 
                     {/* Order Details List */}
@@ -1680,7 +1808,7 @@ const Pos = () => {
                       type="button"
                       className="btn btn-primary w-100 py-3 mt-3 fw-bold fs-16 d-flex align-items-center justify-content-center shadow-sm"
                       onClick={handleOpenCheckout}
-                      disabled={cart.length === 0 || !cartValidation.valid}
+                      disabled={cart.length === 0 || !cartValidation.valid || isActiveCategoryRestricted}
                     >
                       <i className="ti ti-shopping-cart me-2 fs-18" />
                       Place Order ({formatCurrency(getGrandTotal(), businessSettings?.currency, { minimumFractionDigits: 0, maximumFractionDigits: 2 })})
@@ -1952,23 +2080,23 @@ const Pos = () => {
                   {customerFormError && (
                     <div className="alert alert-danger py-2 fs-13 mb-3">{customerFormError}</div>
                   )}
-                  <div className="mb-3">
-                    <label className="form-label fw-semibold fs-13">
-                      Customer Name <span className="text-danger">*</span>
-                    </label>
-                    <input
-                      type="text"
-                      className="form-control"
-                      placeholder="Full name"
-                      value={customerForm.name}
-                      onChange={(e) => setCustomerForm((f) => ({ ...f, name: e.target.value }))}
-                      required
-                    />
-                  </div>
                   <div className="row g-3">
                     <div className="col-md-6">
                       <label className="form-label fw-semibold fs-13">
-                        Customer Type <span className="text-danger">*</span>
+                        Customer Name <span className="text-danger">*</span>
+                      </label>
+                      <input
+                        type="text"
+                        className="form-control"
+                        placeholder="e.g. Bilal Ahmed"
+                        value={customerForm.name}
+                        onChange={(e) => setCustomerForm((f) => ({ ...f, name: e.target.value }))}
+                        required
+                      />
+                    </div>
+                    <div className="col-md-6">
+                      <label className="form-label fw-semibold fs-13">
+                        Customer Category <span className="text-danger">*</span>
                       </label>
                       <select
                         className="form-select"
@@ -1976,17 +2104,31 @@ const Pos = () => {
                         onChange={(e) => setCustomerForm((f) => ({ ...f, customerType: e.target.value }))}
                         required
                       >
-                        <option value="WALK_IN">Walk-in Customer</option>
-                        <option value="WHOLESALE">Wholesale</option>
-                        <option value="SUPER_WHOLESALE">Super Wholesale</option>
+                        {allowedPricingCategoryOptions.map((opt) => (
+                          <option key={opt.pricingCategory} value={opt.pricingCategory}>
+                            {opt.label}
+                          </option>
+                        ))}
                       </select>
                     </div>
                     <div className="col-md-6">
                       <label className="form-label fw-semibold fs-13">
-                        Phone <span className="text-danger">*</span>
+                        Email <span className="text-muted fw-normal">(optional)</span>
                       </label>
                       <input
-                        type="text"
+                        type="email"
+                        className="form-control"
+                        placeholder="customer@example.com"
+                        value={customerForm.email}
+                        onChange={(e) => setCustomerForm((f) => ({ ...f, email: e.target.value }))}
+                      />
+                    </div>
+                    <div className="col-md-6">
+                      <label className="form-label fw-semibold fs-13">
+                        Phone Number <span className="text-danger">*</span>
+                      </label>
+                      <input
+                        type="tel"
                         className="form-control"
                         placeholder="03001234567"
                         value={customerForm.phone}
@@ -1994,55 +2136,18 @@ const Pos = () => {
                         required
                       />
                     </div>
-                  </div>
-                  <div className="mb-3 mt-3">
-                    <label className="form-label fw-semibold fs-13">Email</label>
-                    <input
-                      type="email"
-                      className="form-control"
-                      placeholder="customer@example.com (optional)"
-                      value={customerForm.email}
-                      onChange={(e) => setCustomerForm((f) => ({ ...f, email: e.target.value }))}
-                    />
-                  </div>
-                  <div className="row g-3 mb-3">
-                    <div className="col-md-6">
-                      <label className="form-label fw-semibold fs-13">Type</label>
-                      <select
-                        className="form-select"
-                        value={customerForm.discountType}
-                        onChange={(e) => setCustomerForm((f) => ({ ...f, discountType: e.target.value }))}
-                      >
-                        <option value="PERCENTAGE">Percentage (%)</option>
-                        <option value="FIXED">Fixed (Rs)</option>
-                      </select>
-                    </div>
-                    <div className="col-md-6">
+                    <div className="col-12">
                       <label className="form-label fw-semibold fs-13">
-                        Value <span className="text-danger">*</span>
+                        Address <span className="text-muted fw-normal">(optional)</span>
                       </label>
                       <input
-                        type="number"
-                        min="0"
-                        max={customerForm.discountType === 'PERCENTAGE' ? '100' : undefined}
-                        step="0.01"
+                        type="text"
                         className="form-control"
-                        placeholder="0"
-                        value={customerForm.discountPercent}
-                        onChange={(e) => setCustomerForm((f) => ({ ...f, discountPercent: e.target.value }))}
-                        required
+                        placeholder="Street, City"
+                        value={customerForm.address}
+                        onChange={(e) => setCustomerForm((f) => ({ ...f, address: e.target.value }))}
                       />
                     </div>
-                  </div>
-                  <div className="mb-0">
-                    <label className="form-label fw-semibold fs-13">Address</label>
-                    <input
-                      type="text"
-                      className="form-control"
-                      placeholder="Street / City (optional)"
-                      value={customerForm.address}
-                      onChange={(e) => setCustomerForm((f) => ({ ...f, address: e.target.value }))}
-                    />
                   </div>
                 </div>
                 <div className="modal-footer border-top py-2">

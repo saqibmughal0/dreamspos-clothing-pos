@@ -57,9 +57,9 @@ export class ReportsService {
 
     const where: any = { companyId, status: "COMPLETED" };
     if (startBound || endBound) {
-      where.createdAt = {};
-      if (startBound) where.createdAt.gte = startBound;
-      if (endBound) where.createdAt.lte = endBound;
+      where.saleDate = {};
+      if (startBound) where.saleDate.gte = startBound;
+      if (endBound) where.saleDate.lte = endBound;
     }
     if (storeId) where.storeId = storeId;
     if (cashierId) where.cashierId = cashierId;
@@ -89,7 +89,7 @@ export class ReportsService {
             },
           },
         },
-        orderBy: { createdAt: "desc" },
+        orderBy: [{ saleDate: "desc" }, { createdAt: "desc" }],
       }),
       prisma.store.findMany({
         where: { companyId },
@@ -216,6 +216,7 @@ export class ReportsService {
         paidAmount: Number(s.paidAmount),
         dueAmount: Number(s.dueAmount),
         itemsCount: s.items.length,
+        saleDate: (s.saleDate || s.createdAt).toISOString(),
         createdAt: s.createdAt.toISOString(),
       })),
       meta: {
@@ -1164,9 +1165,9 @@ export class ReportsService {
           companyId,
           status: "COMPLETED",
           ...(storeId ? { storeId } : {}),
-          createdAt: { gte: yearStart, lte: yearEnd },
+          saleDate: { gte: yearStart, lte: yearEnd },
         },
-        select: { totalAmount: true, createdAt: true },
+        select: { totalAmount: true, saleDate: true, createdAt: true },
       }),
       prisma.salesReturn.findMany({
         where: {
@@ -1248,7 +1249,7 @@ export class ReportsService {
       new Date(dt.getTime() + 5 * 60 * 60 * 1000).getUTCMonth();
 
     for (const s of sales) {
-      const m = karachiMonthIdx(s.createdAt);
+      const m = karachiMonthIdx(s.saleDate || s.createdAt);
       buckets[m].grossSales = roundMoney(buckets[m].grossSales + Number(s.totalAmount || 0));
     }
     for (const sr of salesReturns) {

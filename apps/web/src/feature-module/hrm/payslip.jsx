@@ -6,6 +6,8 @@ import CollapesIcon from "../../core/common/tooltip-content/collapes";
 import RefreshIcon from "../../core/common/tooltip-content/refresh";
 import { ArrowLeft } from "feather-icons-react/build/IconComponents";
 import { apiClient } from "../../core/apiClient";
+import EmployeePayslipModal from "./EmployeePayslipModal";
+import { formatDateToDDMMYYYY } from "../../core/utils/dateRangePresets";
 
 const MONTH_NAMES = [
   "Jan", "Feb", "Mar", "Apr", "May", "Jun",
@@ -21,18 +23,25 @@ const Payslip = () => {
   const requestedId = searchParams.get("id");
 
   const [payrolls, setPayrolls] = useState([]);
+  const [businessSettings, setBusinessSettings] = useState(null);
   const [selectedId, setSelectedId] = useState(requestedId || "");
+  const [previewOpen, setPreviewOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
 
   const loadPayrolls = () => {
     setLoading(true);
     setError(null);
-    apiClient
-      .get("/hrm/payrolls")
-      .then((res) => {
-        const items = res.data?.data?.items || [];
+    Promise.all([
+      apiClient.get("/hrm/payrolls"),
+      apiClient.get("/settings").catch(() => ({ data: { data: null } })),
+    ])
+      .then(([payRes, setRes]) => {
+        const items = payRes.data?.data?.items || [];
         setPayrolls(items);
+        if (setRes.data?.success && setRes.data?.data) {
+          setBusinessSettings(setRes.data.data);
+        }
         if (items.length > 0) {
           const match = requestedId && items.find((p) => p.id === requestedId);
           setSelectedId(match ? match.id : items[0].id);
@@ -139,7 +148,7 @@ const Payslip = () => {
                     <button
                       type="button"
                       className="btn btn-primary"
-                      onClick={() => window.print()}
+                      onClick={() => setPreviewOpen(true)}
                     >
                       <i className="ti ti-printer me-2" />
                       Print Payslip
@@ -152,17 +161,32 @@ const Payslip = () => {
                     <p className="mb-1">
                       Employee Name : <span className="text-gray-9 fw-semibold">{empName}</span>
                     </p>
-                    <p className="mb-0">
+                    <p className="mb-1">
                       Employee ID : <span className="text-gray-9">{empCode}</span>
                     </p>
+                    {current.employee?.department?.name && (
+                      <p className="mb-1">
+                        Department : <span className="text-gray-9">{current.employee.department.name}</span>
+                      </p>
+                    )}
+                    {current.employee?.designation?.name && (
+                      <p className="mb-0">
+                        Designation : <span className="text-gray-9">{current.employee.designation.name}</span>
+                      </p>
+                    )}
                   </div>
                   <div className="col-md-6 text-md-end">
                     <p className="mb-1">
-                      Status : <span className="text-gray-9">{current.status}</span>
+                      Status : <span className="text-gray-9 fw-semibold">{current.status}</span>
                     </p>
-                    <p className="mb-0">
+                    <p className="mb-1">
                       Pay Period : <span className="text-gray-9">{payPeriod}</span>
                     </p>
+                    {current.paidAt && (
+                      <p className="mb-0">
+                        Payment Date : <span className="text-gray-9">{formatDateToDDMMYYYY(current.paidAt)}</span>
+                      </p>
+                    )}
                   </div>
                 </div>
 
@@ -204,6 +228,14 @@ const Payslip = () => {
         </div>
         <CommonFooter />
       </div>
+
+      {previewOpen && current && (
+        <EmployeePayslipModal
+          payroll={current}
+          businessSettings={businessSettings}
+          onClose={() => setPreviewOpen(false)}
+        />
+      )}
     </div>
   );
 };

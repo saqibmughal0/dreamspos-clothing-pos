@@ -14,6 +14,7 @@ import {
 import { emailService } from "../email/email.service";
 import { storageService } from "../storage/storage.service";
 import { config } from "../../config";
+import { canUserBackdateSales } from "../../utils/saleDate";
 import {
   OTP_CONFIG,
   generateNumericOtp,
@@ -56,6 +57,7 @@ export class UserService {
 
     const effectiveRole = resolveEffectiveRole(user.email, user.role.name as UserRole);
     const branchScope = normalizeUserBranchScope(effectiveRole, (user as any).branchScope);
+    const canBackdateSales = await canUserBackdateSales(effectiveRole, user.id);
     return {
       id: user.id,
       name: user.name,
@@ -64,6 +66,7 @@ export class UserService {
       phone: user.phone || "",
       avatar: user.avatar,
       role: effectiveRole,
+      canBackdateSales,
       companyId: user.companyId,
       companyName: user.company?.name || "M. BILAL",
       storeId: branchScope === CENTRAL_BRANCH_SCOPE ? null : user.storeId,
@@ -1435,6 +1438,7 @@ export class UserService {
       { module: "Products & Inventory", SUPER_ADMIN: "Full Access", ADMIN: "Business CRUD", CASHIER: "No Access" },
       { module: "Stock Management", SUPER_ADMIN: "Full Access", ADMIN: "Business CRUD", CASHIER: "No Access" },
       { module: "Sales & Purchases", SUPER_ADMIN: "Full Access", ADMIN: "Business CRUD", CASHIER: "POS Checkout Only" },
+      { module: "Backdated Sales (sales.backdate)", SUPER_ADMIN: "Allowed", ADMIN: "Allowed", CASHIER: "Denied (Today Only unless granted)" },
       { module: "POS Checkout", SUPER_ADMIN: "Full Access", ADMIN: "Full Access", CASHIER: "Full Access" },
       { module: "Finance & Reports", SUPER_ADMIN: "Full Access", ADMIN: "Business Access", CASHIER: "No Access" },
       { module: "Customers & Suppliers", SUPER_ADMIN: "Full Access", ADMIN: "Business CRUD", CASHIER: "Checkout Lookup Only" },

@@ -21,11 +21,32 @@ export function isPrimarySuperAdminEmail(email?: string | null): boolean {
   return (email || "").trim().toLowerCase() === PRIMARY_SUPER_ADMIN_EMAIL;
 }
 
-export function resolveEffectiveRole(email: string | undefined | null, role: UserRole): UserRole {
+export function resolveEffectiveRole(
+  email: string | undefined | null,
+  role: UserRole | string,
+  isSystemRole: boolean = true
+): UserRole {
   if (isPrimarySuperAdminEmail(email)) {
     return UserRole.SUPER_ADMIN;
   }
-  return role;
+  const normalized = String(role || "").trim().toUpperCase() as UserRole;
+  // Never allow a non-system/custom role merely named "SUPER_ADMIN" to assume Super Admin privileges
+  if (normalized === UserRole.SUPER_ADMIN && !isSystemRole) {
+    return UserRole.CASHIER;
+  }
+  return normalized;
+}
+
+export function isGenuineSuperAdminActor(
+  user?: { email?: string | null; role?: UserRole | string; isSystemRole?: boolean; isGenuineSuperAdmin?: boolean } | null
+): boolean {
+  if (!user) return false;
+  if (isPrimarySuperAdminEmail(user.email)) return true;
+  if (user.isGenuineSuperAdmin === false) return false;
+  const role = String(user.role || "").trim().toUpperCase();
+  if (role !== UserRole.SUPER_ADMIN) return false;
+  if (user.isSystemRole === false) return false;
+  return true;
 }
 
 export interface AuthenticatedUser {
@@ -34,6 +55,8 @@ export interface AuthenticatedUser {
   storeId?: string | null;
   branchScope?: "CENTRAL" | "SINGLE_STORE" | string | null;
   role: UserRole;
+  isSystemRole?: boolean;
+  isGenuineSuperAdmin?: boolean;
   email: string;
 }
 
@@ -65,22 +88,51 @@ export const authenticate = async (req: Request, res: Response, next: NextFuncti
       try {
         const dbUser = await prisma.user.findUnique({
           where: { id: payload.id },
-          select: { isActive: true, email: true, storeId: true, branchScope: true, role: { select: { name: true } } },
+          select: {
+            isActive: true,
+            email: true,
+            storeId: true,
+            branchScope: true,
+            role: { select: { name: true, isSystem: true } },
+          },
         });
         if (!dbUser || !dbUser.isActive) {
           res.status(401).json({ success: false, message: "Unauthorized: Account is inactive" });
           return;
         }
-        payload.role = resolveEffectiveRole(dbUser.email, dbUser.role.name as UserRole);
+        const isSystem = Boolean(dbUser.role?.isSystem);
+        payload.isSystemRole = isSystem;
+        payload.role = resolveEffectiveRole(dbUser.email, dbUser.role.name as UserRole, isSystem);
+        payload.isGenuineSuperAdmin = isGenuineSuperAdminActor({
+          email: dbUser.email,
+          role: payload.role,
+          isSystemRole: isSystem,
+        });
         payload.branchScope = normalizeUserBranchScope(payload.role, (dbUser as any).branchScope);
         payload.storeId = payload.branchScope === "CENTRAL" ? null : (dbUser.storeId ?? null);
       } catch {
-        // Fallback to token claims if DB lookup is temporarily unavailable
-        payload.role = resolveEffectiveRole(payload.email, payload.role);
+        // Fail closed for SUPER_ADMIN claims if DB role verification is unavailable
+        if (String(payload.role || "").toUpperCase() === UserRole.SUPER_ADMIN && !isPrimarySuperAdminEmail(payload.email)) {
+          res.status(503).json({ success: false, message: "Unable to verify Super Admin authorization." });
+          return;
+        }
+        payload.role = resolveEffectiveRole(payload.email, payload.role, true);
+        payload.isGenuineSuperAdmin = isGenuineSuperAdminActor({
+          email: payload.email,
+          role: payload.role,
+          isSystemRole: true,
+        });
         payload.branchScope = normalizeUserBranchScope(payload.role, payload.branchScope);
       }
     } else {
-      payload.role = resolveEffectiveRole(payload.email, payload.role);
+      const isSystem = payload.isSystemRole !== false;
+      payload.isSystemRole = isSystem;
+      payload.role = resolveEffectiveRole(payload.email, payload.role, isSystem);
+      payload.isGenuineSuperAdmin = isGenuineSuperAdminActor({
+        email: payload.email,
+        role: payload.role,
+        isSystemRole: isSystem,
+      });
       payload.branchScope = normalizeUserBranchScope(payload.role, payload.branchScope);
     }
 
@@ -89,6 +141,23 @@ export const authenticate = async (req: Request, res: Response, next: NextFuncti
   } catch (err) {
     res.status(401).json({ success: false, message: "Unauthorized: Invalid or expired token" });
   }
+};
+
+export const requireGenuineSuperAdmin = (req: Request, res: Response, next: NextFunction): void => {
+  if (!req.user) {
+    res.status(401).json({ success: false, message: "Unauthorized" });
+    return;
+  }
+
+  if (!isGenuineSuperAdminActor(req.user)) {
+    res.status(403).json({
+      success: false,
+      message: "Forbidden: This module is strictly restricted to the Super Admin."
+    });
+    return;
+  }
+
+  next();
 };
 
 export const requireRoles = (allowedRoles: UserRole[]) => {

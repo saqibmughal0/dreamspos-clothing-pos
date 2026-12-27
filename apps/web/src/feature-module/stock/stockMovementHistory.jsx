@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback, useMemo } from "react";
 import { Link } from "react-router-dom";
 import { apiClient } from "../../core/apiClient";
 import CommonFooter from "../../core/common/footer/commonFooter";
-import { getEffectiveRole, isRouteAllowedForRole } from "../../core/utils/rbac";
+import { getEffectiveRole, isRouteAllowedForRole, isSuperAdminUser } from "../../core/utils/rbac";
 import { fetchBusinessSettings } from "../../core/utils/businessSettings";
 import { resolveReceiptBranding } from "../../core/utils/receiptHelpers";
 import { resolveMediaUrl } from "../../core/utils/mediaUrl";
@@ -79,6 +79,12 @@ export function resolveRelatedTransactionLink(movement, user) {
   } else if (refType.includes("TRANSFER")) {
     route = "/stock-transfer";
     label = "View Stock Transfers";
+  } else if (refType.includes("DAMAGED")) {
+    route = "/damaged-stock";
+    label = "Manage Damaged Stock";
+  } else if (refType.includes("MISSING")) {
+    route = "/missing-stock";
+    label = "Manage Missing Stock";
   } else if (refType.includes("COUNT") || refType.includes("AUDIT")) {
     route = "/stock-count";
     label = "View Stock Audits";
@@ -208,19 +214,12 @@ export function buildStockMovementSlipHtml(movement, businessSettings = null) {
     .notes-box {
       border: 1px solid #333333;
       padding: 8px 10px;
-      margin-bottom: 16px;
+      margin-bottom: 0;
     }
     .notes-title {
       font-weight: 700;
       margin-bottom: 4px;
       font-size: 12px;
-    }
-    .slip-footer {
-      border-top: 1.5px solid #111111;
-      padding-top: 8px;
-      text-align: center;
-      font-size: 11px;
-      color: #333333;
     }
   </style>
 </head>
@@ -300,10 +299,6 @@ export function buildStockMovementSlipHtml(movement, businessSettings = null) {
       <div class="notes-title">Notes / Remarks</div>
       <div>${escapeHtml(notes)}</div>
     </div>
-
-    <div class="slip-footer">
-      Developed &amp; Powered By Blank Slate Technology Pvt. Ltd.
-    </div>
   </div>
 </body>
 </html>`;
@@ -321,6 +316,7 @@ function formatDateParts(iso) {
 
 const StockMovementHistory = () => {
   const currentUser = getCurrentUserFromStorage();
+  const isSuperAdmin = isSuperAdminUser(currentUser);
   const [items, setItems] = useState([]);
   const [summary, setSummary] = useState({ totalMovements: 0, byUnit: [], hasInternalTransfers: false });
   const [meta, setMeta] = useState({ total: 0, page: 1, limit: 25, totalPages: 1 });
@@ -330,7 +326,13 @@ const StockMovementHistory = () => {
   const [exporting, setExporting] = useState(false);
   const [businessSettings, setBusinessSettings] = useState(null);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
   const [selectedMovement, setSelectedMovement] = useState(null);
+  const [editingMovement, setEditingMovement] = useState(null);
+  const [editForm, setEditForm] = useState({ correctedQuantity: "", notes: "", correctionReason: "" });
+  const [deletingMovement, setDeletingMovement] = useState(null);
+  const [deleteReason, setDeleteReason] = useState("");
+  const [mutating, setMutating] = useState(false);
 
   const [search, setSearch] = useState("");
   const [locationFilter, setLocationFilter] = useState("");
@@ -575,6 +577,77 @@ const StockMovementHistory = () => {
 
   const relatedLink = selectedMovement ? resolveRelatedTransactionLink(selectedMovement, currentUser) : null;
 
+  const isStandaloneAdjustmentMovement = (m) => {
+    const ref = String(m?.referenceType || "").trim().toUpperCase();
+    const tp = String(m?.type || "").trim().toUpperCase();
+    if (ref && !["MANUAL_ADJUSTMENT", "ADJUSTMENT", "OPENING_STOCK"].includes(ref)) return false;
+    return ["ADJUSTMENT_ADD", "ADJUSTMENT_SUB", "OPENING_STOCK"].includes(tp);
+  };
+
+  const openEditMovement = (m) => {
+    const qtyAbs = Number(m?.stockIn || 0) > 0 ? Number(m.stockIn) : Number(m?.stockOut || 0);
+    setEditingMovement(m);
+    setEditForm({
+      correctedQuantity: String(qtyAbs || 0),
+      notes: m?.notes || "",
+      correctionReason: "",
+    });
+  };
+
+  const handleSaveMovementEdit = async (e) => {
+    e.preventDefault();
+    if (!editingMovement || mutating) return;
+    if (editForm.correctionReason.trim().length < 3) {
+      setError("Please enter a mandatory correction reason (at least 3 characters).");
+      return;
+    }
+    setMutating(true);
+    setError("");
+    setNotice("");
+    try {
+      const payload = {
+        notes: editForm.notes,
+        correctionReason: editForm.correctionReason.trim(),
+      };
+      if (isStandaloneAdjustmentMovement(editingMovement)) {
+        payload.correctedQuantity = Number(editForm.correctedQuantity);
+      }
+      const res = await apiClient.put(`/inventory/movements/${editingMovement.id}`, payload);
+      setEditingMovement(null);
+      setNotice(res.data?.message || "Stock movement updated.");
+      await loadData();
+    } catch (err) {
+      setError(err?.response?.data?.message || "Failed to update stock movement.");
+    } finally {
+      setMutating(false);
+    }
+  };
+
+  const handleConfirmMovementReverse = async (e) => {
+    e.preventDefault();
+    if (!deletingMovement || mutating) return;
+    if (deleteReason.trim().length < 3) {
+      setError("A mandatory reversal reason (at least 3 characters) is required.");
+      return;
+    }
+    setMutating(true);
+    setError("");
+    setNotice("");
+    try {
+      const res = await apiClient.delete(`/inventory/movements/${deletingMovement.id}`, {
+        data: { reason: deleteReason.trim() },
+      });
+      setDeletingMovement(null);
+      setDeleteReason("");
+      setNotice(res.data?.message || "Stock movement reversed safely.");
+      await loadData();
+    } catch (err) {
+      setError(err?.response?.data?.message || "Failed to reverse stock movement.");
+    } finally {
+      setMutating(false);
+    }
+  };
+
   return (
     <div className="page-wrapper">
       <style>{`
@@ -788,6 +861,7 @@ const StockMovementHistory = () => {
         </div>
 
         {error && <div className="alert alert-danger py-2 fs-13 mb-3">{error}</div>}
+        {notice && <div className="alert alert-success py-2 fs-13 mb-3">{notice}</div>}
 
         {/* 4 Compact Summary Cards */}
         <div className="row g-3 mb-2">
@@ -1011,7 +1085,7 @@ const StockMovementHistory = () => {
                     <th className="text-end">Stock Out</th>
                     <th className="text-end">Closing Qty</th>
                     <th className="d-none d-xl-table-cell">Ref #</th>
-                    <th className="text-center" style={{ minWidth: 92 }}>Action</th>
+                    <th className="text-center" style={{ minWidth: isSuperAdmin ? 148 : 92 }}>Action</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -1090,8 +1164,8 @@ const StockMovementHistory = () => {
                           <td className="d-none d-xl-table-cell text-muted small text-truncate" style={{ maxWidth: 120 }}>
                             {m.referenceId || "—"}
                           </td>
-                          <td className="text-center">
-                            <div className="d-inline-flex align-items-center justify-content-center" style={{ gap: "7px" }}>
+                          <td className="text-center text-nowrap">
+                            <div className="d-inline-flex align-items-center justify-content-center" style={{ gap: "6px" }}>
                               <button
                                 type="button"
                                 className="smh-action-btn"
@@ -1110,6 +1184,31 @@ const StockMovementHistory = () => {
                               >
                                 <i className="ti ti-printer" aria-hidden="true" />
                               </button>
+                              {isSuperAdmin && (
+                                <>
+                                  <button
+                                    type="button"
+                                    className="smh-action-btn text-primary"
+                                    title="Edit / Correct Movement (Super Admin)"
+                                    aria-label="Edit Movement"
+                                    onClick={() => openEditMovement(m)}
+                                  >
+                                    <i className="ti ti-edit" aria-hidden="true" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="smh-action-btn text-danger"
+                                    title="Reverse / Delete Movement (Super Admin)"
+                                    aria-label="Delete Movement"
+                                    onClick={() => {
+                                      setDeleteReason("");
+                                      setDeletingMovement(m);
+                                    }}
+                                  >
+                                    <i className="ti ti-trash" aria-hidden="true" />
+                                  </button>
+                                </>
+                              )}
                             </div>
                           </td>
                         </tr>
@@ -1348,6 +1447,291 @@ const StockMovementHistory = () => {
                   Close
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Super Admin Edit / Correct Movement Modal */}
+      {isSuperAdmin && editingMovement && (
+        <div
+          className="modal fade show d-block"
+          tabIndex={-1}
+          role="dialog"
+          aria-modal="true"
+          style={{ backgroundColor: "rgba(9, 13, 26, 0.55)", zIndex: 1065 }}
+        >
+          <div className="modal-dialog modal-dialog-centered modal-lg">
+            <div className="modal-content">
+              <div className="modal-header border-bottom">
+                <div>
+                  <h5 className="modal-title fw-bold mb-0" style={{ color: "#101E40" }}>
+                    Edit / Correct Stock Movement
+                  </h5>
+                  <small className="text-muted">Super Admin audited ledger correction</small>
+                </div>
+                <button
+                  type="button"
+                  className="btn-close"
+                  aria-label="Close"
+                  onClick={() => !mutating && setEditingMovement(null)}
+                />
+              </div>
+              <form onSubmit={handleSaveMovementEdit}>
+                <div className="modal-body">
+                  {(() => {
+                    const standalone = isStandaloneAdjustmentMovement(editingMovement);
+                    const link = resolveRelatedTransactionLink(editingMovement);
+                    const u = editingMovement.unitName || "Pcs";
+                    return (
+                      <>
+                        <div className="row g-2 small bg-light border rounded p-2 mb-3">
+                          <div className="col-md-6">
+                            <span className="text-muted">Movement Ref:</span>{" "}
+                            <strong className="text-dark">{editingMovement.id}</strong>
+                          </div>
+                          <div className="col-md-6">
+                            <span className="text-muted">Date &amp; Time:</span>{" "}
+                            <strong className="text-dark">{formatDateTimePkt(editingMovement.createdAt)}</strong>
+                          </div>
+                          <div className="col-md-6">
+                            <span className="text-muted">Product:</span>{" "}
+                            <strong className="text-dark">
+                              {editingMovement.articleCode ? `${editingMovement.articleCode} — ` : ""}
+                              {editingMovement.productName}
+                            </strong>
+                          </div>
+                          <div className="col-md-6">
+                            <span className="text-muted">SKU:</span>{" "}
+                            <strong className="text-dark">{editingMovement.productSku || "—"}</strong>
+                          </div>
+                          <div className="col-md-6">
+                            <span className="text-muted">Location:</span>{" "}
+                            <strong className="text-dark">
+                              {editingMovement.locationName || editingMovement.warehouseName || "—"} (
+                              {editingMovement.locationType === "STORE" ? "Store" : "Warehouse"})
+                            </strong>
+                          </div>
+                          <div className="col-md-6">
+                            <span className="text-muted">Type / Bucket:</span>{" "}
+                            <strong className="text-dark">
+                              {getMovementTypeBadgeMeta(editingMovement.type).label} / {editingMovement.stockBucket || "SELLABLE"}
+                            </strong>
+                          </div>
+                          <div className="col-md-3">
+                            <span className="text-muted">Prev Qty:</span>{" "}
+                            <strong>{editingMovement.previousQuantity ?? "—"}</strong>
+                          </div>
+                          <div className="col-md-3">
+                            <span className="text-muted">Stock In:</span>{" "}
+                            <strong className="text-success">{editingMovement.stockIn > 0 ? `+${editingMovement.stockIn} ${u}` : "—"}</strong>
+                          </div>
+                          <div className="col-md-3">
+                            <span className="text-muted">Stock Out:</span>{" "}
+                            <strong className="text-danger">{editingMovement.stockOut > 0 ? `-${editingMovement.stockOut} ${u}` : "—"}</strong>
+                          </div>
+                          <div className="col-md-3">
+                            <span className="text-muted">Closing Qty:</span>{" "}
+                            <strong>{editingMovement.resultingQuantity ?? "—"}</strong>
+                          </div>
+                          <div className="col-12">
+                            <span className="text-muted">Related Transaction Ref:</span>{" "}
+                            <strong>
+                              {editingMovement.referenceId
+                                ? `${editingMovement.referenceType ? `${editingMovement.referenceType}: ` : ""}${editingMovement.referenceId}`
+                                : "Standalone Adjustment"}
+                            </strong>
+                          </div>
+                        </div>
+
+                        {standalone ? (
+                          <div className="mb-3">
+                            <label className="form-label fw-semibold small">
+                              Corrected Quantity ({u}) <span className="text-danger">*</span>
+                            </label>
+                            <input
+                              type="number"
+                              min={0}
+                              step={1}
+                              className="form-control form-control-sm"
+                              value={editForm.correctedQuantity}
+                              onChange={(e) => setEditForm((prev) => ({ ...prev, correctedQuantity: e.target.value }))}
+                              required
+                            />
+                            <div className="form-text">
+                              An audited offsetting ledger adjustment will be recorded for any quantity difference; the original movement row is never overwritten.
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="alert alert-warning py-2 small mb-3">
+                            <i className="ti ti-alert-triangle me-1" />
+                            This movement is linked to a source business transaction (<strong>{getMovementTypeBadgeMeta(editingMovement.type).label}</strong>).
+                            You may update its remarks below; to change quantities or reverse stock, edit the source record directly.
+                            {link && (
+                              <div className="mt-1">
+                                <Link
+                                  to={link.route}
+                                  className="fw-semibold text-decoration-underline"
+                                  onClick={() => setEditingMovement(null)}
+                                >
+                                  Open {link.label} &rarr;
+                                </Link>
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                        <div className="mb-3">
+                          <label className="form-label fw-semibold small">Notes / Remarks</label>
+                          <textarea
+                            className="form-control form-control-sm"
+                            rows={2}
+                            value={editForm.notes}
+                            onChange={(e) => setEditForm((prev) => ({ ...prev, notes: e.target.value }))}
+                            placeholder="Optional updated notes or remarks..."
+                          />
+                        </div>
+
+                        <div className="mb-1">
+                          <label className="form-label fw-semibold small">
+                            Correction Reason <span className="text-danger">*</span>
+                          </label>
+                          <textarea
+                            className="form-control form-control-sm"
+                            rows={2}
+                            required
+                            minLength={3}
+                            value={editForm.correctionReason}
+                            onChange={(e) => setEditForm((prev) => ({ ...prev, correctionReason: e.target.value }))}
+                            placeholder="Enter mandatory audit reason for this correction..."
+                          />
+                        </div>
+                      </>
+                    );
+                  })()}
+                </div>
+                <div className="modal-footer border-top py-2">
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={mutating}
+                    onClick={() => setEditingMovement(null)}
+                  >
+                    Cancel
+                  </button>
+                  <button type="submit" className="btn btn-primary btn-sm" disabled={mutating}>
+                    {mutating ? "Saving..." : "Save Correction"}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Super Admin Reverse / Delete Movement Modal */}
+      {isSuperAdmin && deletingMovement && (
+        <div
+          className="modal fade show d-block"
+          tabIndex={-1}
+          role="dialog"
+          aria-modal="true"
+          style={{ backgroundColor: "rgba(9, 13, 26, 0.55)", zIndex: 1065 }}
+        >
+          <div className="modal-dialog modal-dialog-centered">
+            <div className="modal-content">
+              <div className="modal-header border-bottom">
+                <div>
+                  <h5 className="modal-title fw-bold mb-0 text-danger">
+                    Reverse Stock Movement
+                  </h5>
+                  <small className="text-muted">Audited Super Admin inventory reversal</small>
+                </div>
+                <button
+                  type="button"
+                  className="btn-close"
+                  aria-label="Close"
+                  onClick={() => !mutating && setDeletingMovement(null)}
+                />
+              </div>
+              <form onSubmit={handleConfirmMovementReverse}>
+                <div className="modal-body">
+                  {(() => {
+                    const standalone = isStandaloneAdjustmentMovement(deletingMovement);
+                    const link = resolveRelatedTransactionLink(deletingMovement);
+                    const u = deletingMovement.unitName || "Pcs";
+                    const qtyImpact =
+                      deletingMovement.stockIn > 0
+                        ? `-${deletingMovement.stockIn} ${u} (reversing +${deletingMovement.stockIn} ${u})`
+                        : `+${deletingMovement.stockOut} ${u} (reversing -${deletingMovement.stockOut} ${u})`;
+                    return (
+                      <>
+                        <div className="small bg-light border rounded p-2 mb-3">
+                          <div><span className="text-muted">Movement Ref:</span> <strong>{deletingMovement.id}</strong></div>
+                          <div><span className="text-muted">Product:</span> <strong>{deletingMovement.productName}</strong> ({deletingMovement.articleCode || deletingMovement.productSku || "—"})</div>
+                          <div><span className="text-muted">Type:</span> <strong>{getMovementTypeBadgeMeta(deletingMovement.type).label}</strong></div>
+                          <div><span className="text-muted">Location:</span> <strong>{deletingMovement.locationName || deletingMovement.warehouseName || "—"}</strong></div>
+                          <div><span className="text-muted">Stock Bucket:</span> <strong>{deletingMovement.stockBucket || "SELLABLE"}</strong></div>
+                          <div><span className="text-muted">Reversal Impact:</span> <strong className="text-danger">{qtyImpact}</strong></div>
+                        </div>
+
+                        {standalone ? (
+                          <>
+                            <p className="small text-muted mb-2">
+                              This will post an offsetting reversal entry to the stock ledger and update the warehouse balance atomically. The original movement row will remain preserved for audit trail integrity.
+                            </p>
+                            <div className="mb-1">
+                              <label className="form-label fw-semibold small">
+                                Reversal Reason <span className="text-danger">*</span>
+                              </label>
+                              <textarea
+                                className="form-control form-control-sm"
+                                rows={2}
+                                required
+                                minLength={3}
+                                value={deleteReason}
+                                onChange={(e) => setDeleteReason(e.target.value)}
+                                placeholder="Enter mandatory audit reason for reversing this movement..."
+                              />
+                            </div>
+                          </>
+                        ) : (
+                          <div className="alert alert-warning py-2 small mb-0">
+                            <i className="ti ti-alert-triangle me-1" />
+                            Direct reversal is blocked for linked <strong>{getMovementTypeBadgeMeta(deletingMovement.type).label}</strong> movements to keep stock, transfers, and accounting synchronized.
+                            {link && (
+                              <div className="mt-2">
+                                <Link
+                                  to={link.route}
+                                  className="btn btn-sm btn-outline-primary"
+                                  onClick={() => setDeletingMovement(null)}
+                                >
+                                  Go to {link.label} &rarr;
+                                </Link>
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </>
+                    );
+                  })()}
+                </div>
+                <div className="modal-footer border-top py-2">
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={mutating}
+                    onClick={() => setDeletingMovement(null)}
+                  >
+                    Cancel
+                  </button>
+                  {isStandaloneAdjustmentMovement(deletingMovement) && (
+                    <button type="submit" className="btn btn-danger btn-sm" disabled={mutating}>
+                      {mutating ? "Reversing..." : "Confirm Reversal"}
+                    </button>
+                  )}
+                </div>
+              </form>
             </div>
           </div>
         </div>

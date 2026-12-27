@@ -2,6 +2,7 @@ import React, { useEffect, useState, useCallback } from "react";
 import { APP_VERSION_INFO } from "@dreamspos/shared";
 import { apiClient } from "../../core/apiClient";
 import CommonFooter from "../../core/common/footer/commonFooter";
+import { getEffectiveRole } from "../../core/utils/rbac";
 import ReleaseDetailsModal, {
   formatDateSafe,
   formatReleaseChannelLabel,
@@ -10,6 +11,7 @@ import ReleaseDetailsModal, {
 } from "./ReleaseDetailsModal";
 
 const WhatsNew = () => {
+  const isSuperAdmin = getEffectiveRole() === "SUPER_ADMIN";
   const [releases, setReleases] = useState([]);
   const [installedVersion, setInstalledVersion] = useState(APP_VERSION_INFO.version);
   const [loading, setLoading] = useState(true);
@@ -17,6 +19,10 @@ const WhatsNew = () => {
   const [selectedRelease, setSelectedRelease] = useState(null);
 
   const loadWhatsNew = useCallback(async () => {
+    if (!isSuperAdmin) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     setError("");
     try {
@@ -35,6 +41,22 @@ const WhatsNew = () => {
   useEffect(() => {
     loadWhatsNew();
   }, [loadWhatsNew]);
+
+  if (!isSuperAdmin) {
+    return (
+      <div className="page-wrapper">
+        <div className="content">
+          <div className="card">
+            <div className="card-body text-center py-5">
+              <i className="ti ti-shield-lock fs-40 text-danger d-block mb-2" />
+              <h5 className="fw-bold text-danger">Access Denied</h5>
+              <p className="text-muted mb-0">Version Control is strictly restricted to the Super Admin.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="page-wrapper">

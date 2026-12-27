@@ -88,6 +88,7 @@ export const RolePermissions: Record<UserRole, string[]> = {
     "reports.store",
     "reports.receivables.view",
     "cash_register.manage",
+    "sales.backdate",
     "settings.invoice.view",
     "settings.invoice.update"
   ],

@@ -5,6 +5,7 @@ import CollapesIcon from '../../../core/common/tooltip-content/collapes';
 import CommonFooter from '../../../core/common/footer/commonFooter';
 import { apiClient } from '../../../core/apiClient';
 import { extractApiError } from '../../../core/utils/businessSettings';
+import BranchPricingAccessSection from './BranchPricingAccessSection';
 
 const DEFAULT_RECEIPT = {
     headerMessage: '',
@@ -646,6 +647,9 @@ const PosSettings = () => {
                                                 </div>
                                             )}
                                         </div>
+
+                                        {/* Branch-Based Pricing Category Access Section */}
+                                        <BranchPricingAccessSection />
 
                                         {/* Cash Registers Management Section */}
                                         <div className="mt-4 pt-4 border-top">

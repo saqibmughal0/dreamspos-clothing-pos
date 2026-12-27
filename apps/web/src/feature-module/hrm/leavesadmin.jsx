@@ -6,14 +6,19 @@ import RefreshIcon from "../../core/common/tooltip-content/refresh";
 import CollapesIcon from "../../core/common/tooltip-content/collapes";
 import CommonFooter from "../../core/common/footer/commonFooter";
 import { apiClient } from "../../core/apiClient";
+import { isSuperAdminUser } from "../../core/utils/rbac";
 
 const LeavesAdmin = () => {
+  const isSuperAdmin = isSuperAdminUser();
   const [dataSource, setDataSource] = useState([]);
   const [employees, setEmployees] = useState([]);
   const [leaveTypes, setLeaveTypes] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const [notice, setNotice] = useState("");
   const [form, setForm] = useState({ employeeId: "", leaveTypeId: "", startDate: "", endDate: "", days: "1", reason: "" });
+  const [editTarget, setEditTarget] = useState(null);
+  const [editForm, setEditForm] = useState({ leaveTypeId: "", startDate: "", endDate: "", days: "1", reason: "", status: "PENDING" });
   const [submitting, setSubmitting] = useState(false);
 
   const fetchData = useCallback(async () => {
@@ -32,7 +37,12 @@ const LeavesAdmin = () => {
         id: l.id,
         key: l.id,
         empname: l.employee ? `${l.employee.firstName} ${l.employee.lastName}` : "—",
+        leaveTypeId: l.leaveTypeId,
         type: l.leaveType?.name || "—",
+        rawStartDate: l.startDate ? new Date(l.startDate).toISOString().slice(0, 10) : "",
+        rawEndDate: l.endDate ? new Date(l.endDate).toISOString().slice(0, 10) : "",
+        rawDays: Number(l.days || 1),
+        rawReason: l.reason || "",
         fromdate: new Date(l.startDate).toLocaleDateString("en-PK"),
         todate: new Date(l.endDate).toLocaleDateString("en-PK"),
         days: `${l.days} Day(s)`,
@@ -75,6 +85,41 @@ const LeavesAdmin = () => {
     }
   };
 
+  const handleUpdate = async (e) => {
+    e.preventDefault();
+    if (!editTarget) return;
+    setSubmitting(true);
+    setError(null);
+    try {
+      await apiClient.put(`/hrm/leaves/${editTarget.id}`, {
+        leaveTypeId: editForm.leaveTypeId || undefined,
+        startDate: editForm.startDate,
+        endDate: editForm.endDate,
+        days: Number(editForm.days || 1),
+        reason: editForm.reason,
+        status: editForm.status,
+      });
+      setNotice(`Leave request for ${editTarget.empname} updated.`);
+      setEditTarget(null);
+      fetchData();
+    } catch (err) {
+      setError(err?.response?.data?.message || "Failed to update leave request.");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleDelete = async (record) => {
+    if (!window.confirm(`Delete leave request for ${record.empname} (${record.fromdate} - ${record.todate})?`)) return;
+    try {
+      await apiClient.delete(`/hrm/leaves/${record.id}`);
+      setNotice("Leave request deleted.");
+      fetchData();
+    } catch (err) {
+      setError(err?.response?.data?.message || "Failed to delete leave request.");
+    }
+  };
+
   const columns = [
     { title: "Employee", dataIndex: "empname" },
     { title: "Type", dataIndex: "type" },
@@ -93,13 +138,46 @@ const LeavesAdmin = () => {
     {
       title: "Actions",
       key: "actions",
-      render: (_, record) =>
-        record.status === "PENDING" ? (
-          <div className="d-flex gap-1">
-            <button type="button" className="btn btn-sm btn-outline-success" onClick={() => handleStatus(record.id, "APPROVED")}>Approve</button>
-            <button type="button" className="btn btn-sm btn-outline-danger" onClick={() => handleStatus(record.id, "REJECTED")}>Reject</button>
-          </div>
-        ) : null,
+      render: (_, record) => (
+        <div className="d-inline-flex align-items-center gap-1 flex-wrap">
+          {record.status === "PENDING" && (
+            <>
+              <button type="button" className="btn btn-sm btn-outline-success" onClick={() => handleStatus(record.id, "APPROVED")}>Approve</button>
+              <button type="button" className="btn btn-sm btn-outline-danger" onClick={() => handleStatus(record.id, "REJECTED")}>Reject</button>
+            </>
+          )}
+          {isSuperAdmin && (
+            <>
+              <button
+                type="button"
+                className="btn btn-sm btn-outline-primary"
+                title="Edit Leave (Super Admin)"
+                onClick={() => {
+                  setEditTarget(record);
+                  setEditForm({
+                    leaveTypeId: record.leaveTypeId || "",
+                    startDate: record.rawStartDate,
+                    endDate: record.rawEndDate,
+                    days: String(record.rawDays || 1),
+                    reason: record.rawReason || "",
+                    status: record.status || "PENDING",
+                  });
+                }}
+              >
+                <i className="ti ti-edit" />
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-outline-danger"
+                title="Delete Leave (Super Admin)"
+                onClick={() => handleDelete(record)}
+              >
+                <i className="ti ti-trash" />
+              </button>
+            </>
+          )}
+        </div>
+      ),
     },
   ];
 
@@ -127,6 +205,7 @@ const LeavesAdmin = () => {
 
         <div className="card table-list-card">
           <div className="card-body">
+            {notice && <div className="alert alert-success py-2 fs-13">{notice}</div>}
             <div className="table-responsive">
               {loading && <div className="text-center py-5"><div className="spinner-border text-primary" /></div>}
               {!loading && error && <div className="alert alert-danger">{error}</div>}
@@ -188,6 +267,61 @@ const LeavesAdmin = () => {
           </div>
         </div>
       </div>
+
+      {isSuperAdmin && editTarget && (
+        <div className="modal fade show d-block" style={{ backgroundColor: "rgba(9, 13, 26, 0.55)", zIndex: 1065 }}>
+          <div className="modal-dialog modal-dialog-centered">
+            <div className="modal-content">
+              <div className="modal-header">
+                <h5 className="modal-title fw-bold">Edit Leave — {editTarget.empname}</h5>
+                <button type="button" className="btn-close" onClick={() => setEditTarget(null)} />
+              </div>
+              <form onSubmit={handleUpdate}>
+                <div className="modal-body">
+                  <div className="mb-3">
+                    <label className="form-label">Leave Type</label>
+                    <select className="form-select" value={editForm.leaveTypeId} onChange={(e) => setEditForm({ ...editForm, leaveTypeId: e.target.value })}>
+                      {leaveTypes.map((lt) => <option key={lt.id} value={lt.id}>{lt.name}</option>)}
+                    </select>
+                  </div>
+                  <div className="row mb-3">
+                    <div className="col-6">
+                      <label className="form-label">Start Date</label>
+                      <input type="date" className="form-control" value={editForm.startDate} onChange={(e) => setEditForm({ ...editForm, startDate: e.target.value })} required />
+                    </div>
+                    <div className="col-6">
+                      <label className="form-label">End Date</label>
+                      <input type="date" className="form-control" value={editForm.endDate} onChange={(e) => setEditForm({ ...editForm, endDate: e.target.value })} required />
+                    </div>
+                  </div>
+                  <div className="row mb-3">
+                    <div className="col-6">
+                      <label className="form-label">Days</label>
+                      <input type="number" min="1" className="form-control" value={editForm.days} onChange={(e) => setEditForm({ ...editForm, days: e.target.value })} required />
+                    </div>
+                    <div className="col-6">
+                      <label className="form-label">Status</label>
+                      <select className="form-select" value={editForm.status} onChange={(e) => setEditForm({ ...editForm, status: e.target.value })}>
+                        <option value="PENDING">PENDING</option>
+                        <option value="APPROVED">APPROVED</option>
+                        <option value="REJECTED">REJECTED</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div className="mb-0">
+                    <label className="form-label">Reason</label>
+                    <input type="text" className="form-control" value={editForm.reason} onChange={(e) => setEditForm({ ...editForm, reason: e.target.value })} />
+                  </div>
+                </div>
+                <div className="modal-footer">
+                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => setEditTarget(null)} disabled={submitting}>Cancel</button>
+                  <button type="submit" className="btn btn-primary btn-sm" disabled={submitting}>{submitting ? "Saving..." : "Save Changes"}</button>
+                </div>
+              </form>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

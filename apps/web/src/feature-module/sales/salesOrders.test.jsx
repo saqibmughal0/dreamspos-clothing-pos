@@ -118,4 +118,106 @@ describe("SalesOrders — Date Range Filters, Reset Dates & Empty State", () => 
     expect(toInput.value).toBe("");
     expect(searchInput.value).toBe("Tariq");
   });
+
+  it("Isolates Branch, Fulfillment Warehouse (locked for single-branch users), and Pricing Category in Create Sales Order modal via /sales/create-context", async () => {
+    const openCreateOrderModal = async (ctxData, pricingAccess) => {
+      apiClient.get.mockImplementation(async (url) => {
+        if (url === "/sales/orders") return { data: { success: true, data: { items: [] } } };
+        if (url === "/sales/create-context") return { data: { success: true, data: ctxData } };
+        if (url === "/settings/branch-pricing-access/effective") return { data: { success: true, data: pricingAccess } };
+        if (url === "/customers") return { data: { success: true, data: [] } };
+        if (url === "/products") return { data: { success: true, data: { items: [] } } };
+        return { data: { success: true, data: { items: [] } } };
+      });
+      await act(async () => {
+        root.render(React.createElement(SalesOrders));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      const createBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+        (b.textContent || "").includes("Create Sales Order")
+      );
+      expect(createBtn).toBeTruthy();
+      await act(async () => {
+        createBtn.click();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+    };
+
+    // 1. Canal Point Cashier: ONLY Canal Point (locked) & Canal Point Store Inventory (locked), Super Wholesale (default) & Wholesale
+    await openCreateOrderModal(
+      {
+        isUnrestricted: false,
+        stores: [{ id: "st-canal", name: "Canal Point" }],
+        warehouses: [{ id: "wh-canal", name: "Canal Point Store Inventory", storeId: "st-canal" }],
+        configError: null,
+      },
+      {
+        featureEnabled: true,
+        restricted: true,
+        allowedCategories: ["SUPER_WHOLESALE", "WHOLESALE"],
+        defaultCategory: "SUPER_WHOLESALE",
+        availableCategories: [
+          { code: "SUPER_WHOLESALE", label: "Super Wholesale" },
+          { code: "WHOLESALE", label: "Wholesale" },
+        ],
+      }
+    );
+    let br = container.querySelector("#so-create-branch");
+    let wh = container.querySelector("#so-create-warehouse");
+    let pc = container.querySelector("#so-create-pricing-category");
+    expect(br.disabled).toBe(true);
+    expect(Array.from(br.options).map((o) => o.textContent)).toEqual(["Canal Point"]);
+    expect(wh.disabled).toBe(true);
+    expect(Array.from(wh.options).map((o) => o.textContent)).toEqual(["Canal Point Store Inventory"]);
+    expect(pc.value).toBe("SUPER_WHOLESALE");
+    expect(Array.from(pc.options).map((o) => o.value)).toEqual(["SUPER_WHOLESALE", "WHOLESALE"]);
+
+    // 2. Genuine Super Admin: ALL branches unlocked, eligible warehouses for selected branch (linked store + Main Warehouse), all 3 pricing categories
+    await act(async () => { root.unmount(); });
+    root = createRoot(container);
+    await openCreateOrderModal(
+      {
+        isUnrestricted: true,
+        stores: [
+          { id: "st-canal", name: "Canal Point" },
+          { id: "st-azam", name: "Azam Market" },
+        ],
+        warehouses: [
+          { id: "wh-main", name: "Main Warehouse", storeId: null },
+          { id: "wh-canal", name: "Canal Point Store Inventory", storeId: "st-canal" },
+          { id: "wh-azam", name: "Azam Market Store Inventory", storeId: "st-azam" },
+        ],
+        configError: null,
+      },
+      {
+        featureEnabled: true,
+        restricted: false,
+        allowedCategories: ["SUPER_WHOLESALE", "WHOLESALE", "WALK_IN"],
+        defaultCategory: "WALK_IN",
+        availableCategories: [
+          { code: "SUPER_WHOLESALE", label: "Super Wholesale" },
+          { code: "WHOLESALE", label: "Wholesale" },
+          { code: "WALK_IN", label: "Retail / Walk-in" },
+        ],
+      }
+    );
+    br = container.querySelector("#so-create-branch");
+    wh = container.querySelector("#so-create-warehouse");
+    pc = container.querySelector("#so-create-pricing-category");
+    expect(br.disabled).toBe(false);
+    expect(Array.from(br.options).map((o) => o.textContent)).toEqual(["Canal Point", "Azam Market"]);
+    expect(wh.disabled).toBe(false);
+    expect(Array.from(wh.options).map((o) => o.textContent)).toEqual([
+      "Main Warehouse",
+      "Canal Point Store Inventory",
+    ]);
+    expect(Array.from(pc.options).map((o) => o.value)).toEqual([
+      "SUPER_WHOLESALE",
+      "WHOLESALE",
+      "WALK_IN",
+    ]);
+  });
 });

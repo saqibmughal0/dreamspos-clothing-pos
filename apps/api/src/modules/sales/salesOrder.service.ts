@@ -7,6 +7,7 @@ import {
   resolveProductPricingForCustomer,
 } from "../../utils/customerPricing";
 import { settingsService } from "../settings/settings.service";
+import { branchPricingAccessService } from "../settings/branchPricingAccess.service";
 import { AppError, BadRequestError, ForbiddenError, NotFoundError } from "../../utils/errors";
 import { isMultiBranchRole, resolveAuthorizedStoreScope } from "../../utils/branchScope";
 import { postLedgerEntryTx } from "../customer-credit/customerCredit.service";
@@ -16,10 +17,33 @@ function roundQty(v: number): number {
   return Math.round((Number(v || 0) + Number.EPSILON) * 10000) / 10000;
 }
 
+function isGenuineSuperAdminScope(scope: { role: UserRole | string; isSystemRole?: boolean }): boolean {
+  const roleUpper = String(scope.role || "").trim().toUpperCase();
+  if (roleUpper !== UserRole.SUPER_ADMIN) return false;
+  return scope.isSystemRole !== false;
+}
+
+function assertSalesOrderBranchAccess(
+  scope: { role: UserRole | string; userStoreId?: string | null; isSystemRole?: boolean },
+  targetStoreId: string,
+  forbiddenMsg: string
+): void {
+  if (isGenuineSuperAdminScope(scope)) return;
+  const assigned = String(scope.userStoreId || "").trim();
+  if (!assigned) {
+    throw new ForbiddenError(
+      "Your account has not been assigned an authorized branch. Please contact your administrator."
+    );
+  }
+  if (targetStoreId !== assigned) {
+    throw new ForbiddenError(forbiddenMsg);
+  }
+}
+
 export class SalesOrderService {
   async listOrders(
     companyId: string,
-    scope: { role: UserRole; userStoreId?: string | null; branchScope?: string | null },
+    scope: { role: UserRole; userStoreId?: string | null; branchScope?: string | null; isSystemRole?: boolean },
     filters: {
       status?: string;
       storeId?: string;
@@ -99,11 +123,12 @@ export class SalesOrderService {
   async createOrder(
     companyId: string,
     userId: string,
-    scope: { role: UserRole; userStoreId?: string | null },
+    scope: { role: UserRole; userStoreId?: string | null; isSystemRole?: boolean },
     input: {
       storeId: string;
       warehouseId: string;
       customerId?: string | null;
+      pricingCategory?: string | null;
       expectedDeliveryDate?: string | null;
       deliveryAddress?: string | null;
       customerReference?: string | null;
@@ -117,11 +142,10 @@ export class SalesOrderService {
     if (!Array.isArray(input.items) || input.items.length === 0) {
       throw new BadRequestError("Select at least one article for the sales order.");
     }
-    resolveAuthorizedStoreScope(
-      scope.role,
-      scope.userStoreId,
+    assertSalesOrderBranchAccess(
+      scope,
       input.storeId,
-      "You cannot create a sales order for another branch."
+      "Forbidden: You cannot create a sales order for another branch."
     );
 
     const [store, warehouse, customer] = await Promise.all([
@@ -139,6 +163,18 @@ export class SalesOrderService {
     if ((warehouse as any).isActive === false) {
       throw new ForbiddenError(`Warehouse "${warehouse.name}" is currently inactive.`);
     }
+    const whStoreId = (warehouse as any).storeId ?? null;
+    if (!isGenuineSuperAdminScope(scope)) {
+      if (whStoreId !== store.id) {
+        throw new ForbiddenError(
+          "Forbidden: Selected fulfillment warehouse is not authorized for your assigned branch."
+        );
+      }
+    } else if (whStoreId !== null && whStoreId !== store.id) {
+      throw new ForbiddenError(
+        "Forbidden: Selected store inventory warehouse does not belong to the chosen branch."
+      );
+    }
     if (input.customerId && !customer) throw new NotFoundError("Selected customer not found.");
 
     const products = await prisma.product.findMany({
@@ -147,7 +183,31 @@ export class SalesOrderService {
     const prodMap = new Map(products.map((p) => [p.id, p]));
 
     const customerPricingEnabled = await settingsService.isCustomerPricingEnabled(companyId);
-    const customerPricingCategory = normalizePricingCategory((customer as any)?.customerType);
+    const effectiveBranchAccess = await branchPricingAccessService.getEffectiveAccessForUser(
+      companyId,
+      { id: userId, role: scope.role, storeId: store.id },
+      store.id
+    );
+    let customerPricingCategory = effectiveBranchAccess.defaultCategory || "WALK_IN";
+    if (customer) {
+      customerPricingCategory = normalizePricingCategory((customer as any).customerType);
+      if ((input as any).pricingCategory) {
+        const submitted = normalizePricingCategory((input as any).pricingCategory);
+        if (submitted !== customerPricingCategory) {
+          throw new ForbiddenError("Cannot override a registered customer's assigned pricing category.");
+        }
+      }
+    } else if ((input as any).pricingCategory) {
+      customerPricingCategory = normalizePricingCategory((input as any).pricingCategory);
+    }
+
+    // Enforce Dynamic Branch-Based Pricing Category Access Control (server-side HTTP 403)
+    await branchPricingAccessService.assertPricingCategoryAllowed(
+      companyId,
+      { id: userId, role: scope.role, storeId: store.id },
+      store.id,
+      customerPricingCategory
+    );
 
     let grossAmount = 0;
     let itemDiscountTotal = 0;
@@ -284,7 +344,7 @@ export class SalesOrderService {
     companyId: string,
     orderId: string,
     userId: string,
-    scope: { role: UserRole; userStoreId?: string | null }
+    scope: { role: UserRole; userStoreId?: string | null; isSystemRole?: boolean }
   ) {
     return await prisma.$transaction(async (tx) => {
       if (typeof (tx as any).$queryRaw === "function") {
@@ -299,11 +359,10 @@ export class SalesOrderService {
         },
       });
       if (!order) throw new NotFoundError("Sales order not found.");
-      resolveAuthorizedStoreScope(
-        scope.role,
-        scope.userStoreId,
+      assertSalesOrderBranchAccess(
+        scope,
         order.storeId,
-        "You cannot confirm a sales order for another branch."
+        "Forbidden: You cannot confirm a sales order for another branch."
       );
       if (!["DRAFT", "PENDING"].includes(order.status)) {
         throw new AppError(409, `Sales order "${order.orderNumber}" cannot be confirmed from status "${order.status}".`);
@@ -389,7 +448,7 @@ export class SalesOrderService {
     companyId: string,
     orderId: string,
     userId: string,
-    scope: { role: UserRole; userStoreId?: string | null },
+    scope: { role: UserRole; userStoreId?: string | null; isSystemRole?: boolean },
     input: { amount: number; paymentMethod?: string; notes?: string; idempotencyKey?: string; referenceNumber?: string }
   ) {
     const amount = roundMoney(Number(input.amount || 0));
@@ -408,11 +467,10 @@ export class SalesOrderService {
         include: { customer: true },
       });
       if (!order) throw new NotFoundError("Sales order not found.");
-      resolveAuthorizedStoreScope(
-        scope.role,
-        scope.userStoreId,
+      assertSalesOrderBranchAccess(
+        scope,
         order.storeId,
-        "You cannot collect an advance on a sales order for another branch."
+        "Forbidden: You cannot collect an advance on a sales order for another branch."
       );
       if (["CANCELLED", "FULFILLED"].includes(order.status)) {
         throw new AppError(409, `Cannot collect advance on a ${order.status.toLowerCase()} sales order.`);
@@ -520,7 +578,7 @@ export class SalesOrderService {
     companyId: string,
     orderId: string,
     userId: string,
-    scope: { role: UserRole; userStoreId?: string | null },
+    scope: { role: UserRole; userStoreId?: string | null; isSystemRole?: boolean },
     input: {
       items: Array<{ orderItemId: string; quantity: number }>;
       payments?: Array<{ method: string; amount: number; referenceNumber?: string }>;
@@ -556,11 +614,10 @@ export class SalesOrderService {
         },
       });
       if (!order) throw new NotFoundError("Sales order not found.");
-      resolveAuthorizedStoreScope(
-        scope.role,
-        scope.userStoreId,
+      assertSalesOrderBranchAccess(
+        scope,
         order.storeId,
-        "You cannot fulfill a sales order for another branch."
+        "Forbidden: You cannot fulfill a sales order for another branch."
       );
       if (!["CONFIRMED", "PROCESSING", "PARTIALLY_FULFILLED"].includes(order.status)) {
         throw new AppError(409, `Sales order "${order.orderNumber}" must be Confirmed before fulfillment (current status: ${order.status}).`);
@@ -854,7 +911,7 @@ export class SalesOrderService {
     companyId: string,
     orderId: string,
     userId: string,
-    scope: { role: UserRole; userStoreId?: string | null },
+    scope: { role: UserRole; userStoreId?: string | null; isSystemRole?: boolean },
     reason?: string
   ) {
     return await prisma.$transaction(async (tx) => {
@@ -867,11 +924,10 @@ export class SalesOrderService {
         include: { items: true },
       });
       if (!order) throw new NotFoundError("Sales order not found.");
-      resolveAuthorizedStoreScope(
-        scope.role,
-        scope.userStoreId,
+      assertSalesOrderBranchAccess(
+        scope,
         order.storeId,
-        "You cannot cancel a sales order for another branch."
+        "Forbidden: You cannot cancel a sales order for another branch."
       );
       if (order.status === "FULFILLED" || order.status === "CANCELLED") {
         throw new AppError(409, `Cannot cancel a sales order that is already ${order.status.toLowerCase()}.`);

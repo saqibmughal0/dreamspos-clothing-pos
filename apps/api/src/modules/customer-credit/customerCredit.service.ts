@@ -627,7 +627,7 @@ export class CustomerCreditService {
           },
         },
       },
-      orderBy: { createdAt: "asc" },
+      orderBy: [{ saleDate: "asc" }, { createdAt: "asc" }],
     });
 
     const now = new Date();
@@ -642,6 +642,7 @@ export class CustomerCreditService {
         invoiceNumber: s.invoiceNumber,
         storeId: s.storeId,
         storeName: s.store?.name || "",
+        saleDate: (s.saleDate || s.createdAt).toISOString(),
         createdAt: s.createdAt.toISOString(),
         dueDate: s.dueDate ? s.dueDate.toISOString() : null,
         totalAmount,
@@ -793,13 +794,13 @@ export class CustomerCreditService {
         ...(customerId ? { customerId } : {}),
       },
       include: {
-        customer: { select: { id: true, name: true, phone: true } },
-        receivedBy: { select: { id: true, name: true } },
+        customer: { select: { id: true, name: true, phone: true, address: true, customerType: true } },
+        receivedBy: { select: { id: true, name: true, role: { select: { name: true } } } },
         reversedBy: { select: { id: true, name: true } },
-        store: { select: { id: true, name: true } },
+        store: { select: { id: true, name: true, code: true } },
         allocations: {
           include: {
-            sale: { select: { id: true, invoiceNumber: true, totalAmount: true, dueAmount: true } },
+            sale: { select: { id: true, invoiceNumber: true, totalAmount: true, dueAmount: true, paymentStatus: true } },
           },
         },
       },
@@ -813,8 +814,12 @@ export class CustomerCreditService {
       customerId: p.customerId,
       customerName: p.customer?.name || "",
       customerPhone: p.customer?.phone || "",
+      customerAddress: p.customer?.address || "",
+      customerType: (p.customer as any)?.customerType || "WALK_IN",
       storeName: p.store?.name || "",
+      storeCode: p.store?.code || "",
       receivedByName: p.receivedBy?.name || "",
+      receivedByRole: (p.receivedBy as any)?.role?.name || null,
       reversedByName: p.reversedBy?.name || null,
       amount: roundMoney(Number(p.amount)),
       allocatedAmount: roundMoney(Number(p.allocatedAmount)),
@@ -836,6 +841,7 @@ export class CustomerCreditService {
         id: a.id,
         saleId: a.saleId,
         invoiceNumber: a.sale?.invoiceNumber || "",
+        invoiceStatus: a.sale?.paymentStatus || "UPDATED",
         amount: roundMoney(Number(a.amount)),
         status: a.status,
       })),
@@ -1005,7 +1011,7 @@ export class CustomerCreditService {
             status: { notIn: ["CANCELLED", "VOIDED"] },
             dueAmount: { gt: 0 },
           },
-          orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+          orderBy: [{ saleDate: "asc" }, { createdAt: "asc" }, { id: "asc" }],
         });
 
         for (const sale of openSales) {
@@ -1182,14 +1188,25 @@ export class CustomerCreditService {
         where: { id: createdPayment.id },
         include: {
           customer: { select: { id: true, name: true, phone: true, currentBalance: true, advanceBalance: true } },
-          receivedBy: { select: { id: true, name: true } },
+          receivedBy: { select: { id: true, name: true, role: { select: { name: true } } } },
+          store: { select: { id: true, name: true, code: true } },
           allocations: {
             include: { sale: { select: { id: true, invoiceNumber: true, totalAmount: true, paidAmount: true, dueAmount: true, paymentStatus: true } } },
           },
         },
       });
 
-      return { idempotentReplay: false, payment: fullPayment };
+      const enrichedPayment = fullPayment
+        ? {
+            ...fullPayment,
+            receivedByRole: (fullPayment as any).receivedBy?.role?.name || null,
+            storeName: (fullPayment as any).store?.name || "",
+            storeCode: (fullPayment as any).store?.code || "",
+            remainingAdvance: roundMoney(Number((fullPayment as any).customer?.advanceBalance ?? 0)),
+          }
+        : fullPayment;
+
+      return { idempotentReplay: false, payment: enrichedPayment };
     });
   }
 
@@ -1370,7 +1387,7 @@ export class CustomerCreditService {
 
       const openSales = await tx.sale.findMany({
         where: { companyId, customerId: customer.id, status: { notIn: ["CANCELLED", "VOIDED"] }, dueAmount: { gt: 0 } },
-        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+        orderBy: [{ saleDate: "asc" }, { createdAt: "asc" }, { id: "asc" }],
       });
 
       let remaining = amount;
@@ -1712,7 +1729,7 @@ export class CustomerCreditService {
           customerId: filters.customerId || { not: null },
           status: { notIn: ["CANCELLED", "VOIDED"] },
           dueAmount: { gt: 0 },
-          createdAt: { lte: refDate },
+          saleDate: { lte: refDate },
         },
         include: {
           customer: { select: { id: true, name: true, phone: true } },
