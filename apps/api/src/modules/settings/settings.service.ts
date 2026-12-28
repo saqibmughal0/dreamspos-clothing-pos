@@ -1,6 +1,12 @@
 import { prisma } from "@dreamspos/database";
 import { UserRole } from "@dreamspos/shared";
 import { validateCustomerPricingActivationReadiness } from "../../utils/customerPricing";
+import {
+  DEFAULT_STOCK_TRANSFER_PRICING_CONFIG,
+  isValidStockTransferPricingCategory,
+  normalizeStockTransferPricingConfig,
+  StockTransferPricingConfig,
+} from "../../utils/stockTransferPricing";
 import { ForbiddenError } from "../../utils/errors";
 
 export interface ClothingBusinessSettings {
@@ -84,6 +90,7 @@ export interface ClothingBusinessSettings {
   customerPricing: {
     enabled: boolean;
   };
+  stockTransferPricing: StockTransferPricingConfig;
 }
 
 export const DEFAULT_SETTINGS: ClothingBusinessSettings = {
@@ -166,6 +173,9 @@ export const DEFAULT_SETTINGS: ClothingBusinessSettings = {
   },
   customerPricing: {
     enabled: false
+  },
+  stockTransferPricing: {
+    ...DEFAULT_STOCK_TRANSFER_PRICING_CONFIG
   }
 };
 
@@ -187,7 +197,8 @@ const ALLOWED_KEYS = new Set<keyof ClothingBusinessSettings>([
   "invoice",
   "prefixes",
   "localization",
-  "customerPricing"
+  "customerPricing",
+  "stockTransferPricing"
 ]);
 
 const NESTED_OBJECT_KEYS = new Set<keyof ClothingBusinessSettings>([
@@ -200,7 +211,8 @@ const NESTED_OBJECT_KEYS = new Set<keyof ClothingBusinessSettings>([
   "invoice",
   "prefixes",
   "localization",
-  "customerPricing"
+  "customerPricing",
+  "stockTransferPricing"
 ]);
 
 export class SettingsValidationError extends Error {
@@ -372,8 +384,27 @@ export class SettingsService {
             ? map.customerPricing.enabled
             : DEFAULT_SETTINGS.customerPricing.enabled
         )
-      }
+      },
+      stockTransferPricing: normalizeStockTransferPricingConfig(map.stockTransferPricing)
     };
+  }
+
+  async getStockTransferPricingConfig(companyId: string): Promise<StockTransferPricingConfig> {
+    try {
+      const rec = await prisma.setting.findUnique({
+        where: {
+          companyId_group_key: {
+            companyId,
+            group: "BUSINESS",
+            key: "stockTransferPricing"
+          }
+        }
+      });
+      if (!rec?.value) return { ...DEFAULT_STOCK_TRANSFER_PRICING_CONFIG };
+      return normalizeStockTransferPricingConfig(JSON.parse(rec.value));
+    } catch {
+      return { ...DEFAULT_STOCK_TRANSFER_PRICING_CONFIG };
+    }
   }
 
   async isCustomerPricingEnabled(companyId: string): Promise<boolean> {
@@ -439,6 +470,60 @@ export class SettingsService {
       }
     }
 
+    // Guard Stock Transfer Pricing Control: strictly Super Admin only + validate payload
+    let stockTransferPricingChanged = false;
+    let normalizedNextTransferPricing: StockTransferPricingConfig | null = null;
+    if (input.stockTransferPricing !== undefined) {
+      if (
+        typeof input.stockTransferPricing !== "object" ||
+        input.stockTransferPricing === null ||
+        Array.isArray(input.stockTransferPricing)
+      ) {
+        throw new SettingsValidationError("Invalid stockTransferPricing settings payload.");
+      }
+
+      if (
+        input.stockTransferPricing.enabled !== undefined &&
+        typeof input.stockTransferPricing.enabled !== "boolean"
+      ) {
+        throw new SettingsValidationError("stockTransferPricing.enabled must be a boolean.");
+      }
+
+      if (
+        input.stockTransferPricing.defaultPricingCategory !== undefined &&
+        !isValidStockTransferPricingCategory(input.stockTransferPricing.defaultPricingCategory)
+      ) {
+        throw new SettingsValidationError(
+          "stockTransferPricing.defaultPricingCategory must be one of COST, SUPER_WHOLESALE, WHOLESALE, or RETAIL."
+        );
+      }
+
+      const prevCfg = normalizeStockTransferPricingConfig(existing.stockTransferPricing);
+      const nextCfg: StockTransferPricingConfig = {
+        enabled:
+          input.stockTransferPricing.enabled !== undefined
+            ? Boolean(input.stockTransferPricing.enabled)
+            : prevCfg.enabled,
+        defaultPricingCategory:
+          input.stockTransferPricing.defaultPricingCategory !== undefined
+            ? (String(input.stockTransferPricing.defaultPricingCategory).trim().toUpperCase() as any)
+            : prevCfg.defaultPricingCategory,
+      };
+
+      stockTransferPricingChanged =
+        nextCfg.enabled !== prevCfg.enabled ||
+        nextCfg.defaultPricingCategory !== prevCfg.defaultPricingCategory;
+      normalizedNextTransferPricing = nextCfg;
+
+      if (String(actor?.role || "").toUpperCase() !== UserRole.SUPER_ADMIN) {
+        throw new ForbiddenError(
+          "Only Super Admin is authorized to activate, deactivate, or modify Stock Transfer Pricing Control."
+        );
+      }
+
+      input.stockTransferPricing = nextCfg;
+    }
+
     const keys = (Object.keys(input) as (keyof ClothingBusinessSettings)[]).filter((k) =>
       ALLOWED_KEYS.has(k) && input[k] !== undefined
     );
@@ -493,6 +578,25 @@ export class SettingsService {
             entityId: "customerPricing",
             oldValues: JSON.stringify({ enabled: Boolean(existing.customerPricing?.enabled) }),
             newValues: JSON.stringify({ enabled: Boolean(input.customerPricing.enabled) }),
+          },
+        })
+        .catch(() => {});
+    }
+
+    if (
+      stockTransferPricingChanged &&
+      normalizedNextTransferPricing &&
+      (prisma as any).auditLog?.create
+    ) {
+      await (prisma as any).auditLog
+        .create({
+          data: {
+            userId: actor?.id || null,
+            action: "STOCK_TRANSFER_PRICING_UPDATED",
+            entityType: "SETTING",
+            entityId: "stockTransferPricing",
+            oldValues: JSON.stringify(normalizeStockTransferPricingConfig(existing.stockTransferPricing)),
+            newValues: JSON.stringify(normalizedNextTransferPricing),
           },
         })
         .catch(() => {});

@@ -23,7 +23,6 @@ const MULTI_BRANCH_RECEIVER_ROLES = new Set([
   "SUPER_ADMIN",
   "ADMIN",
   "STORE_MANAGER",
-  "INVENTORY",
   "WAREHOUSE_STAFF",
   "INVENTORY_CLERK",
 ]);
@@ -31,6 +30,7 @@ const MULTI_BRANCH_RECEIVER_ROLES = new Set([
 /**
  * Dynamically determines if the authenticated user may execute Receive on a transfer:
  * - Transfer must be in a receivable status with pendingQty > 0.
+ * - INVENTORY (including Central All Stores): strictly view/monitoring only — cannot receive stock.
  * - CASHIER: must be active, assigned to a valid store, and transfer destination storeId must match cashier's storeId.
  * - Authorized multi-branch/warehouse roles: preserve existing receiving access.
  */
@@ -42,6 +42,9 @@ export function canUserReceiveTransfer(transfer, user) {
   }
 
   const role = String(user.role || "").toUpperCase();
+  if (role === "INVENTORY") {
+    return false;
+  }
   if (role === "CASHIER") {
     const userStoreId = user.storeId ? String(user.storeId).trim() : "";
     const destStoreId = transfer.toStoreId ? String(transfer.toStoreId).trim() : "";
@@ -188,7 +191,7 @@ const StockReceiving = () => {
       const targetId = searchParams.get("transferId");
       if (targetId) {
         const match = list.find((t) => t.id === targetId && canUserReceiveTransfer(t, currentUser));
-        if (match) openReceiveModal(match);
+        if (match && canUserReceiveTransfer(match, currentUser)) openReceiveModal(match);
       }
     } catch (err) {
       setError(err?.response?.data?.message || "Failed to load stock receiving records.");

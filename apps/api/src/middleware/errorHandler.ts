@@ -44,9 +44,18 @@ export const errorHandler = (
     if (status >= 500) {
       logger.error(`Error [${status}] at ${req.method} ${req.originalUrl}:`, err.message);
     }
+    const extra: Record<string, any> = {};
+    if ((err as any).code) extra.code = (err as any).code;
+    if ((err as any).missingProducts) extra.missingProducts = (err as any).missingProducts;
+    if ((err as any).pricingCategory) extra.pricingCategory = (err as any).pricingCategory;
+    if ((err as any).pricingBasis) extra.pricingBasis = (err as any).pricingBasis;
+    if ((err as any).pricingLabel) extra.pricingLabel = (err as any).pricingLabel;
+    if ((err as any).pricingBasisLabel) extra.pricingBasisLabel = (err as any).pricingBasisLabel;
+    if ((err as any).changes) extra.changes = (err as any).changes;
     res.status(status).json({
       success: false,
-      message: err.message
+      message: err.message,
+      ...extra,
     });
     return;
   }

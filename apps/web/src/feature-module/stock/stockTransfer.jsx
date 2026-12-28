@@ -8,6 +8,12 @@ import CollapesIcon from "../../core/common/tooltip-content/collapes";
 import { Download } from "feather-icons-react/build/IconComponents";
 import { apiClient } from "../../core/apiClient";
 import { extractApiError, fetchBusinessSettings } from "../../core/utils/businessSettings";
+import {
+  getStockTransferPricingLabel,
+  normalizeStockTransferPricingConfig,
+  resolveProductTransferPriceClient,
+  roundMoney2,
+} from "../../core/utils/stockTransferPricing";
 import StockTransferSlipModal from "./StockTransferSlipModal";
 import {
   downloadTransferImportTemplate,
@@ -114,8 +120,10 @@ const StockTransfer = () => {
   const [configuringStoreId, setConfiguringStoreId] = useState(null);
   const addSubmittingRef = useRef(false);
 
-  // Dispatch Draft Action
+  // Dispatch Draft Action & Draft Price-Change Review Modal
   const [dispatchingId, setDispatchingId] = useState(null);
+  const [priceReviewTarget, setPriceReviewTarget] = useState(null);
+  const [confirmingPriceReview, setConfirmingPriceReview] = useState(false);
 
   // Delete Draft Confirmation Modal
   const [deleteDraftTarget, setDeleteDraftTarget] = useState(null);
@@ -135,9 +143,16 @@ const StockTransfer = () => {
   const [viewTarget, setViewTarget] = useState(null);
   const [businessSettings, setBusinessSettings] = useState(null);
 
+  const transferPricingConfig = normalizeStockTransferPricingConfig(
+    businessSettings?.stockTransferPricing
+  );
+  const transferPricingLabel = getStockTransferPricingLabel(
+    transferPricingConfig.defaultPricingCategory
+  );
+
   useEffect(() => {
     let active = true;
-    fetchBusinessSettings()
+    fetchBusinessSettings({ forceRefresh: true })
       .then((settings) => {
         if (active && settings) {
           setBusinessSettings(settings);
@@ -199,12 +214,16 @@ const StockTransfer = () => {
     setError(null);
     try {
       const transferParams = buildTransferQueryParams({ exportAll: false });
-      const [trfRes, whRes, storeRes, valRes] = await Promise.all([
+      const [trfRes, whRes, storeRes, valRes, freshSettings] = await Promise.all([
         apiClient.get("/inventory/transfers", { params: transferParams }),
         apiClient.get("/catalog/warehouses").catch(() => ({ data: { data: { items: [] } } })),
         apiClient.get("/catalog/stores").catch(() => ({ data: { data: { items: [] } } })),
         apiClient.get("/inventory/valuation").catch(() => ({ data: { data: { items: [] } } })),
+        fetchBusinessSettings({ forceRefresh: true }).catch(() => null),
       ]);
+      if (freshSettings) {
+        setBusinessSettings(freshSettings);
+      }
 
       const whList = whRes.data?.data?.items || [];
       const storeList = storeRes.data?.data?.items || [];
@@ -259,6 +278,9 @@ const StockTransfer = () => {
             notes: t.notes || "",
             status: t.status || "COMPLETED",
             shippingCharge: Number(t.shippingCharge || 0),
+            pricingBasis: t.pricingBasis || null,
+            pricingBasisLabel:
+              t.pricingBasisLabel || getStockTransferPricingLabel(t.pricingBasis) || null,
             createdByName: t.createdBy?.name || "—",
             items: t.items || [],
           };
@@ -511,12 +533,22 @@ const StockTransfer = () => {
       const avail = matchedProd
         ? getAvailableSellableStockAtWarehouse(matchedProd, record.fromWarehouseId)
         : null;
-      const resolvedPrice =
+      let resolvedPrice =
         item.unitPrice !== undefined && item.unitPrice !== null
           ? Number(item.unitPrice)
           : matchedProd?.sellingPrice !== undefined && matchedProd?.sellingPrice !== null
             ? Number(matchedProd.sellingPrice)
             : null;
+      let priceError = null;
+      if (transferPricingConfig.enabled && matchedProd) {
+        const pr = resolveProductTransferPriceClient(matchedProd, transferPricingConfig);
+        if (pr.valid) {
+          resolvedPrice = pr.unitPrice;
+        } else {
+          resolvedPrice = null;
+          priceError = pr.error;
+        }
+      }
       return {
         key: item.productId,
         productId: item.productId,
@@ -527,10 +559,15 @@ const StockTransfer = () => {
         quantity: Number(item.quantity || 1),
         unitCost: Number(item.unitCost ?? matchedProd?.costPrice ?? 0),
         unitPrice: resolvedPrice,
+        priceError,
         availableInSource: avail,
       };
     });
     setTransferLines(mappedLines);
+    const missingLineErrors = mappedLines.filter((l) => l.priceError).map((l) => l.priceError);
+    if (missingLineErrors.length > 0) {
+      setAddError(missingLineErrors.join(" "));
+    }
     setAddModalOpen(true);
   };
 
@@ -601,10 +638,11 @@ const StockTransfer = () => {
     }
 
     const internalVariantId = activeProduct.variants?.[0]?.id || null;
-    const sellingPrice =
-      activeProduct.sellingPrice !== undefined && activeProduct.sellingPrice !== null
-        ? Number(activeProduct.sellingPrice)
-        : null;
+    const priceRes = resolveProductTransferPriceClient(activeProduct, transferPricingConfig);
+    if (!priceRes.valid) {
+      setAddError(priceRes.error);
+      return;
+    }
     setTransferLines((prev) => [
       ...prev,
       {
@@ -616,7 +654,7 @@ const StockTransfer = () => {
         variantId: internalVariantId,
         quantity: qty,
         unitCost: Number(activeProduct.costPrice || 0),
-        unitPrice: sellingPrice,
+        unitPrice: priceRes.unitPrice,
         availableInSource: activeSourceStock,
       },
     ]);
@@ -648,6 +686,7 @@ const StockTransfer = () => {
       return;
     }
     const newLines = [];
+    const missingPriceProducts = [];
     for (const [prodId, rawQty] of entries) {
       if (transferLines.some((l) => l.productId === prodId)) continue;
       const prod = transferableProducts.find((p) => p.id === prodId);
@@ -664,10 +703,11 @@ const StockTransfer = () => {
         );
         return;
       }
-      const prodSellingPrice =
-        prod.sellingPrice !== undefined && prod.sellingPrice !== null
-          ? Number(prod.sellingPrice)
-          : null;
+      const priceRes = resolveProductTransferPriceClient(prod, transferPricingConfig);
+      if (!priceRes.valid) {
+        missingPriceProducts.push(priceRes.error);
+        continue;
+      }
       newLines.push({
         key: prod.id,
         productId: prod.id,
@@ -677,9 +717,13 @@ const StockTransfer = () => {
         variantId: prod.variants?.[0]?.id || null,
         quantity: qty,
         unitCost: Number(prod.costPrice || 0),
-        unitPrice: prodSellingPrice,
+        unitPrice: priceRes.unitPrice,
         availableInSource: avail,
       });
+    }
+    if (missingPriceProducts.length > 0) {
+      setAddError(missingPriceProducts.join(" "));
+      return;
     }
     if (newLines.length === 0) {
       setAddError("All selected products are already in the transfer list.");
@@ -714,6 +758,7 @@ const StockTransfer = () => {
     }
 
     const normalizedItems = [];
+    const missingPriceErrors = [];
     for (const l of transferLines) {
       const qty = Number(l.quantity);
       if (!Number.isFinite(qty) || qty <= 0 || !Number.isInteger(qty)) {
@@ -737,15 +782,30 @@ const StockTransfer = () => {
         );
         return;
       }
+      let effectiveUnitPrice = l.unitPrice;
+      if (transferPricingConfig.enabled && matchedProd) {
+        const priceRes = resolveProductTransferPriceClient(matchedProd, transferPricingConfig);
+        if (!priceRes.valid) {
+          missingPriceErrors.push(priceRes.error);
+          continue;
+        }
+        effectiveUnitPrice = priceRes.unitPrice;
+      }
       normalizedItems.push({
         productId: l.productId,
         ...(l.variantId ? { variantId: l.variantId } : {}),
         quantity: qty,
         unitCost: l.unitCost,
-        ...(l.unitPrice !== undefined && l.unitPrice !== null
-          ? { unitPrice: l.unitPrice }
+        ...(!transferPricingConfig.enabled &&
+        effectiveUnitPrice !== undefined &&
+        effectiveUnitPrice !== null
+          ? { unitPrice: effectiveUnitPrice }
           : {}),
       });
+    }
+    if (missingPriceErrors.length > 0) {
+      setAddError(missingPriceErrors.join(" "));
+      return;
     }
 
     addSubmittingRef.current = true;
@@ -784,7 +844,7 @@ const StockTransfer = () => {
         showNotice(
           "success",
           mode === "DRAFT"
-            ? "Draft stock transfer saved (no inventory deducted until dispatched)."
+            ? "Stock transfer saved as draft successfully."
             : "Stock transfer dispatched into In-Transit. Destination stock will update after Stock Receiving."
         );
         await fetchData({ silent: true });
@@ -809,7 +869,42 @@ const StockTransfer = () => {
 
   const handleCreateTransfer = (e) => {
     e.preventDefault();
-    submitTransfer(editingTransfer ? "UPDATE_DRAFT" : "DISPATCH");
+    if (addSubmittingRef.current || addSubmitting) return;
+    submitTransfer(editingTransfer ? "UPDATE_DRAFT" : "DRAFT");
+  };
+
+  const handleTransferFormKeyDown = (e) => {
+    if (e.key !== "Enter") return;
+
+    // Prevent duplicate draft creation from held or rapid repeated Enter presses
+    if (e.repeat || addSubmittingRef.current || addSubmitting) {
+      e.preventDefault();
+      return;
+    }
+
+    const target = e.target;
+    const tagName = String(target?.tagName || "").toUpperCase();
+
+    // Allow Enter inside textarea for new lines
+    if (tagName === "TEXTAREA") return;
+
+    // Allow native Enter behavior on buttons (explicit activation) and dropdowns/comboboxes
+    if (
+      tagName === "BUTTON" ||
+      tagName === "SELECT" ||
+      target?.getAttribute?.("aria-expanded") === "true" ||
+      target?.getAttribute?.("role") === "combobox" ||
+      target?.getAttribute?.("role") === "listbox" ||
+      target?.closest?.('[role="listbox"], [aria-expanded="true"]')
+    ) {
+      return;
+    }
+
+    // Do not submit the transfer when pressing Enter inside the product search input
+    if (target?.getAttribute?.("data-transfer-product-search") === "true") {
+      e.preventDefault();
+      return;
+    }
   };
 
   const handleConfirmDeleteDraft = async () => {
@@ -835,20 +930,39 @@ const StockTransfer = () => {
     }
   };
 
-  const handleDispatchDraft = async (record) => {
+  const handleDispatchDraft = async (record, { confirmUpdatedPrices = false } = {}) => {
     if (dispatchingId) return;
     setDispatchingId(record.id);
     try {
-      await apiClient.post(`/inventory/transfers/${record.id}/dispatch`);
+      await apiClient.post(
+        `/inventory/transfers/${record.id}/dispatch`,
+        confirmUpdatedPrices ? { confirmUpdatedPrices: true } : {}
+      );
+      setPriceReviewTarget(null);
       showNotice(
         "success",
         `Transfer ${record.refNumber} dispatched into In-Transit stock.`
       );
       await fetchData({ silent: true });
     } catch (err) {
-      showNotice("danger", extractApiError(err, "Failed to dispatch draft transfer."));
+      const respData = err?.response?.data;
+      if (err?.response?.status === 409 && respData?.code === "DRAFT_PRICES_CHANGED") {
+        setPriceReviewTarget({
+          record,
+          message: respData.message,
+          pricingBasisLabel:
+            respData.pricingBasisLabel ||
+            getStockTransferPricingLabel(respData.pricingBasis) ||
+            transferPricingLabel ||
+            "Configured Pricing",
+          changes: Array.isArray(respData.changes) ? respData.changes : [],
+        });
+      } else {
+        showNotice("danger", extractApiError(err, "Failed to dispatch draft transfer."));
+      }
     } finally {
       setDispatchingId(null);
+      setConfirmingPriceReview(false);
     }
   };
 
@@ -877,11 +991,19 @@ const StockTransfer = () => {
         const prod = prodMap.get(row.productSku.toLowerCase());
         if (row.productSku && !prod) {
           errs.push(`SKU "${row.productSku}" not found`);
-        } else if (prod && row.variantSku) {
-          const hasVar = (prod.variants || []).some(
-            (v) => v.sku?.toLowerCase() === row.variantSku.toLowerCase()
-          );
-          if (!hasVar) errs.push(`Variant SKU "${row.variantSku}" not found`);
+        } else if (prod) {
+          if (row.variantSku) {
+            const hasVar = (prod.variants || []).some(
+              (v) => v.sku?.toLowerCase() === row.variantSku.toLowerCase()
+            );
+            if (!hasVar) errs.push(`Variant SKU "${row.variantSku}" not found`);
+          }
+          if (transferPricingConfig.enabled) {
+            const priceRes = resolveProductTransferPriceClient(prod, transferPricingConfig);
+            if (!priceRes.valid) {
+              errs.push(priceRes.error);
+            }
+          }
         }
         if (row.transferReference) {
           const refKey = `${row.transferReference.toLowerCase()}::${row.productSku.toLowerCase()}::${row.variantSku.toLowerCase()}`;
@@ -1605,7 +1727,7 @@ const StockTransfer = () => {
                   <i className="ti ti-x" aria-hidden="true" style={{ fontSize: "15px", lineHeight: 1 }} />
                 </button>
               </div>
-              <form onSubmit={handleCreateTransfer}>
+              <form onSubmit={handleCreateTransfer} onKeyDown={handleTransferFormKeyDown}>
                 <div className="modal-body" style={{ maxHeight: "72dvh", overflowY: "auto" }}>
                   {addError && <div className="alert alert-danger py-2">{addError}</div>}
 
@@ -1892,6 +2014,27 @@ const StockTransfer = () => {
                       </div>
                     )}
 
+                  {/* Read-Only Transfer Pricing Policy Banner (when Automatic Transfer Pricing is ON) */}
+                  {transferPricingConfig.enabled && (
+                    <div
+                      id="stock-transfer-pricing-policy-banner"
+                      className="d-flex align-items-center justify-content-between flex-wrap gap-2 px-3 py-2 mb-3 rounded border border-primary-subtle bg-primary-subtle"
+                    >
+                      <div className="d-flex align-items-center gap-2">
+                        <i className="ti ti-lock text-primary fs-16" aria-hidden="true" />
+                        <div>
+                          <div className="fw-semibold small text-dark">
+                            Transfer Pricing: {transferPricingLabel}
+                          </div>
+                          <div className="text-muted" style={{ fontSize: "12px" }}>
+                            Automatically applied from POS Settings. Manual price overrides are disabled.
+                          </div>
+                        </div>
+                      </div>
+                      <span className="badge bg-primary">Locked</span>
+                    </div>
+                  )}
+
                   {/* Product Picker (Available Sellable Stock Only, No Variants Column) */}
                   <div className="border rounded p-3 mb-3 bg-light">
                     <div className="d-flex justify-content-between align-items-center mb-2 flex-wrap gap-2">
@@ -1915,6 +2058,7 @@ const StockTransfer = () => {
                         <input
                           type="text"
                           className="form-control form-control-sm"
+                          data-transfer-product-search="true"
                           placeholder="Search product, SKU, article code..."
                           value={productQuery}
                           onChange={(e) => setProductQuery(e.target.value)}
@@ -2070,19 +2214,28 @@ const StockTransfer = () => {
                     )}
                   </div>
 
-                  {/* Transfer Lines Table — Article Code | Qty | Price (Rs) | Action */}
+                  {/* Transfer Lines Table — Article Code | Qty | Price (Rs) | Amount (Rs) | Action */}
                   <div className="table-responsive mb-3">
                     <table className="table table-sm table-bordered mb-0 align-middle">
                       <thead>
                         <tr>
                           <th>Article Code</th>
-                          <th className="text-end" style={{ width: 100 }}>
+                          <th className="text-end" style={{ width: 95 }}>
                             Qty
                           </th>
-                          <th className="text-end" style={{ width: 140 }}>
+                          <th className="text-end" style={{ width: 135 }}>
                             Price (Rs)
+                            {transferPricingConfig.enabled && (
+                              <i
+                                className="ti ti-lock ms-1 text-primary"
+                                title={`Locked to ${transferPricingLabel}`}
+                              />
+                            )}
                           </th>
-                          <th className="text-center" style={{ width: 70 }}>
+                          <th className="text-end" style={{ width: 140 }}>
+                            Amount (Rs)
+                          </th>
+                          <th className="text-center" style={{ width: 65 }}>
                             Action
                           </th>
                         </tr>
@@ -2090,7 +2243,7 @@ const StockTransfer = () => {
                       <tbody>
                         {transferLines.length === 0 ? (
                           <tr>
-                            <td colSpan={4} className="text-center text-muted py-3">
+                            <td colSpan={5} className="text-center text-muted py-3">
                               No items added yet. Select a product and click &ldquo;Add Line&rdquo;
                               or use &ldquo;Bulk Add Products&rdquo;.
                             </td>
@@ -2104,14 +2257,26 @@ const StockTransfer = () => {
                                   resolvedSourceWarehouseId
                                 )
                               : l.availableInSource;
+                            const numQty = Number(l.quantity || 0);
+                            const hasPrice =
+                              l.unitPrice !== undefined &&
+                              l.unitPrice !== null &&
+                              Number.isFinite(Number(l.unitPrice));
+                            const lineAmount =
+                              hasPrice && Number.isFinite(numQty) && numQty > 0
+                                ? roundMoney2(numQty * Number(l.unitPrice))
+                                : null;
                             return (
-                              <tr key={l.key}>
+                              <tr key={l.key} className={l.priceError ? "table-danger" : ""}>
                                 <td>
                                   <div className="fw-semibold">{l.articleCode || "—"}</div>
                                   {liveAvail !== null && liveAvail !== undefined && (
                                     <div className="small text-muted">
                                       Avail: {liveAvail} {matchedProd?.unit || "Pcs"}
                                     </div>
+                                  )}
+                                  {l.priceError && (
+                                    <div className="small text-danger">{l.priceError}</div>
                                   )}
                                 </td>
                                 <td className="text-end fw-semibold">
@@ -2133,10 +2298,15 @@ const StockTransfer = () => {
                                   />
                                 </td>
                                 <td className="text-end">
-                                  {l.unitPrice !== undefined &&
-                                  l.unitPrice !== null &&
-                                  Number.isFinite(Number(l.unitPrice))
+                                  {hasPrice
                                     ? Number(l.unitPrice).toLocaleString("en-US", {
+                                        maximumFractionDigits: 2,
+                                      })
+                                    : "—"}
+                                </td>
+                                <td className="text-end fw-semibold">
+                                  {lineAmount !== null
+                                    ? lineAmount.toLocaleString("en-US", {
                                         maximumFractionDigits: 2,
                                       })
                                     : "—"}
@@ -2156,6 +2326,41 @@ const StockTransfer = () => {
                           })
                         )}
                       </tbody>
+                      {transferLines.length > 0 && (() => {
+                        const allPriced = transferLines.every(
+                          (l) =>
+                            l.unitPrice !== undefined &&
+                            l.unitPrice !== null &&
+                            Number.isFinite(Number(l.unitPrice))
+                        );
+                        const subtotalAmt = allPriced
+                          ? roundMoney2(
+                              transferLines.reduce(
+                                (sum, l) =>
+                                  sum +
+                                  Math.max(0, Number(l.quantity || 0)) * Number(l.unitPrice || 0),
+                                0
+                              )
+                            )
+                          : null;
+                        return (
+                          <tfoot className="table-light">
+                            <tr>
+                              <td colSpan={3} className="text-end fw-semibold small">
+                                Total Amount (Rs)
+                              </td>
+                              <td className="text-end fw-semibold">
+                                {subtotalAmt !== null
+                                  ? subtotalAmt.toLocaleString("en-US", {
+                                      maximumFractionDigits: 2,
+                                    })
+                                  : "—"}
+                              </td>
+                              <td />
+                            </tr>
+                          </tfoot>
+                        );
+                      })()}
                     </table>
                   </div>
 
@@ -2207,27 +2412,27 @@ const StockTransfer = () => {
                   ) : (
                     <>
                       <button
-                        type="button"
+                        type="submit"
                         className="btn btn-outline-primary"
                         disabled={
                           addSubmitting ||
                           !endpointValidation.valid ||
                           transferLines.length === 0
                         }
-                        onClick={() => submitTransfer("DRAFT")}
                       >
                         {addSubmitting && addSubmitMode === "DRAFT"
                           ? "Saving Draft..."
                           : "Save as Draft"}
                       </button>
                       <button
-                        type="submit"
+                        type="button"
                         className="btn btn-primary"
                         disabled={
                           addSubmitting ||
                           !endpointValidation.valid ||
                           transferLines.length === 0
                         }
+                        onClick={() => submitTransfer("DISPATCH")}
                       >
                         {addSubmitting && addSubmitMode === "DISPATCH"
                           ? "Dispatching..."
@@ -2268,6 +2473,16 @@ const StockTransfer = () => {
                 </button>
               </div>
               <div className="modal-body">
+                {transferPricingConfig.enabled && (
+                  <div className="alert alert-info py-2 small d-flex align-items-center gap-2">
+                    <i className="ti ti-lock fs-16" aria-hidden="true" />
+                    <span>
+                      <strong>Automatic Transfer Pricing ({transferPricingLabel})</strong> is active.
+                      Any prices supplied in the imported file will be replaced by each product&apos;s
+                      configured <strong>{transferPricingLabel}</strong> from the product master.
+                    </span>
+                  </div>
+                )}
                 {importError && <div className="alert alert-danger py-2">{importError}</div>}
                 {importSummary && (
                   <div className="alert alert-info py-2 small">
@@ -2535,6 +2750,119 @@ const StockTransfer = () => {
                   </button>
                 </div>
               </form>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Review Updated Draft Transfer Prices Modal */}
+      {priceReviewTarget && (
+        <div
+          className="modal fade show d-block"
+          tabIndex={-1}
+          role="dialog"
+          aria-modal="true"
+          style={{ backgroundColor: "rgba(9, 13, 26, 0.55)", zIndex: 1065 }}
+        >
+          <div className="modal-dialog modal-dialog-centered modal-lg">
+            <div className="modal-content">
+              <div className="modal-header bg-warning-subtle">
+                <div className="d-flex align-items-center gap-2">
+                  <i className="ti ti-alert-triangle text-warning fs-18" />
+                  <h5 className="modal-title mb-0">
+                    Review Updated Transfer Prices — {priceReviewTarget.record?.refNumber}
+                  </h5>
+                </div>
+                <button
+                  type="button"
+                  className="btn-close"
+                  aria-label="Close"
+                  disabled={confirmingPriceReview}
+                  onClick={() => setPriceReviewTarget(null)}
+                />
+              </div>
+              <div className="modal-body">
+                <div className="alert alert-warning py-2 small mb-3">
+                  {priceReviewTarget.message ||
+                    `Product prices or the active pricing basis (${priceReviewTarget.pricingBasisLabel}) changed since this draft was saved. Review the updated prices before confirming dispatch.`}
+                </div>
+                <div className="small mb-2">
+                  <strong>Active Pricing Basis:</strong>{" "}
+                  <span className="badge bg-primary">{priceReviewTarget.pricingBasisLabel}</span>
+                </div>
+                <div className="table-responsive">
+                  <table className="table table-sm table-bordered mb-0 align-middle small">
+                    <thead className="table-light">
+                      <tr>
+                        <th>Article / Product</th>
+                        <th className="text-end">Qty</th>
+                        <th className="text-end">Saved Draft Price (Rs)</th>
+                        <th className="text-end">Updated Price (Rs)</th>
+                        <th className="text-end">Updated Amount (Rs)</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(priceReviewTarget.changes || []).map((ch) => (
+                        <tr key={ch.productId}>
+                          <td>
+                            <div className="fw-semibold">{ch.articleCode || ch.productName}</div>
+                            {ch.articleCode && ch.productName && (
+                              <div className="text-muted">{ch.productName}</div>
+                            )}
+                          </td>
+                          <td className="text-end">{Number(ch.quantity || 0).toLocaleString("en-US")}</td>
+                          <td className="text-end text-muted">
+                            {ch.previousPrice !== null && ch.previousPrice !== undefined
+                              ? Number(ch.previousPrice).toLocaleString("en-US", {
+                                  maximumFractionDigits: 2,
+                                })
+                              : "—"}
+                          </td>
+                          <td className="text-end fw-bold text-primary">
+                            {ch.updatedPrice !== null && ch.updatedPrice !== undefined
+                              ? Number(ch.updatedPrice).toLocaleString("en-US", {
+                                  maximumFractionDigits: 2,
+                                })
+                              : "—"}
+                          </td>
+                          <td className="text-end fw-semibold">
+                            {ch.updatedPrice !== null && ch.updatedPrice !== undefined
+                              ? roundMoney2(
+                                  Number(ch.quantity || 0) * Number(ch.updatedPrice)
+                                ).toLocaleString("en-US", { maximumFractionDigits: 2 })
+                              : "—"}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+              <div className="modal-footer">
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  disabled={confirmingPriceReview}
+                  onClick={() => setPriceReviewTarget(null)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={confirmingPriceReview}
+                  onClick={() => {
+                    setConfirmingPriceReview(true);
+                    handleDispatchDraft(priceReviewTarget.record, {
+                      confirmUpdatedPrices: true,
+                    });
+                  }}
+                >
+                  {confirmingPriceReview
+                    ? "Confirming..."
+                    : "Confirm Transfer with Updated Prices"}
+                </button>
+              </div>
             </div>
           </div>
         </div>

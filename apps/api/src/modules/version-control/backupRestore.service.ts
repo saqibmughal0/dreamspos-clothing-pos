@@ -57,11 +57,24 @@ function resolveUploadsDir(): string {
   return rootUploads;
 }
 
-function resolveMigrationsDir(): string {
+export function resolveMigrationsDir(): string {
+  // Always prioritize the active release directory relative to this compiled/source module (__dirname)
+  // over process.cwd() so an outdated systemd WorkingDirectory can never shadow the active release's migrations.
   const candidates = [
-    path.resolve(process.cwd(), "database/prisma/migrations"),
-    path.resolve(__dirname, "../../../../database/prisma/migrations"),
     path.resolve(__dirname, "../../../../../database/prisma/migrations"),
+    path.resolve(__dirname, "../../../../database/prisma/migrations"),
+    path.resolve(process.cwd(), "database/prisma/migrations"),
+  ];
+  for (const c of candidates) {
+    if (fs.existsSync(c)) return c;
+  }
+  return candidates[0];
+}
+
+export function resolvePrismaCliPath(dbDir: string): string {
+  const candidates = [
+    path.join(dbDir, "node_modules", "prisma", "build", "index.js"),
+    path.resolve(dbDir, "..", "node_modules", "prisma", "build", "index.js"),
   ];
   for (const c of candidates) {
     if (fs.existsSync(c)) return c;
@@ -101,7 +114,7 @@ async function runPrismaMigrateDeployOnDb(
   databaseName: string
 ): Promise<{ appliedOutput: string }> {
   const dbDir = path.resolve(resolveMigrationsDir(), "../..");
-  const prismaCli = path.join(dbDir, "node_modules", "prisma", "build", "index.js");
+  const prismaCli = resolvePrismaCliPath(dbDir);
   const targetUrl = buildMysqlUrlForDatabase(creds, databaseName);
   const { stdout, stderr } = await execFileAsync(process.execPath, [prismaCli, "migrate", "deploy"], {
     cwd: dbDir,

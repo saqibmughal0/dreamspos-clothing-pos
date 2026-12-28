@@ -30,6 +30,17 @@ describe("Stock Transfer Component & Lifecycle Regression", () => {
     expect(source).not.toMatch(/apiClient\.post\(\s*["']\/inventory\/transfers["']/);
   });
 
+  it("defaults Enter / form submission to Save as Draft and protects Confirm Transfer from accidental keyboard confirmation", () => {
+    expect(source).toContain('submitTransfer(editingTransfer ? "UPDATE_DRAFT" : "DRAFT")');
+    expect(source).not.toContain('submitTransfer(editingTransfer ? "UPDATE_DRAFT" : "DISPATCH")');
+    expect(source).toContain('onSubmit={handleCreateTransfer} onKeyDown={handleTransferFormKeyDown}');
+    expect(source).toContain('data-transfer-product-search="true"');
+    expect(source).toContain('"Stock transfer saved as draft successfully."');
+    expect(source).toContain('onClick={() => submitTransfer("DISPATCH")}');
+    expect(source).toContain('if (e.repeat || addSubmittingRef.current || addSubmitting)');
+    expect(source).toContain('if (tagName === "TEXTAREA") return;');
+  });
+
   it("supports Warehouse and Store location selection, Bulk Add Products, modal X/Cancel close guard, and removes Variant column", () => {
     expect(source).toContain("From Location Type");
     expect(source).toContain("To Location Type");

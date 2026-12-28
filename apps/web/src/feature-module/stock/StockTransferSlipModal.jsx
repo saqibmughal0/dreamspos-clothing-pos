@@ -1,6 +1,7 @@
 import React from "react";
 import { resolveMediaUrl } from "../../core/utils/mediaUrl";
 import { resolveReceiptBranding } from "../../core/utils/receiptHelpers";
+import { getStockTransferPricingLabel } from "../../core/utils/stockTransferPricing";
 
 const DEFAULT_LOGO_PATH = "/assets/img/logo.png";
 
@@ -148,6 +149,10 @@ const StockTransferSlipModal = ({ transfer, businessSettings, onClose }) => {
   const dateTimeText = resolveTransferDateTimeText(transfer);
   const createdBy = transfer.createdByName || transfer.createdBy?.name || "—";
   const statusLabel = formatStatusLabel(transfer.status, refNumber);
+  const pricingBasisLabel =
+    (transfer.pricingBasisLabel && String(transfer.pricingBasisLabel).trim()) ||
+    getStockTransferPricingLabel(transfer.pricingBasis) ||
+    null;
   const notes = typeof transfer.notes === "string" ? transfer.notes.trim() : "";
 
   const contactParts = [
@@ -402,6 +407,17 @@ const StockTransferSlipModal = ({ transfer, businessSettings, onClose }) => {
                       {createdBy}
                     </div>
                   </div>
+
+                  {pricingBasisLabel && (
+                    <div style={{ gridColumn: "1 / -1", paddingTop: "6px", borderTop: "1px dashed #cbd5e1" }}>
+                      <span style={{ fontSize: "11px", color: "#64748b", textTransform: "uppercase", fontWeight: 600 }}>
+                        Pricing Basis:{" "}
+                      </span>
+                      <span style={{ fontSize: "12.5px", fontWeight: 700, color: "#090d1a" }}>
+                        {pricingBasisLabel}
+                      </span>
+                    </div>
+                  )}
                 </div>
 
                 {/* 3. Product Details Table (5 Columns — Sr #, Article Code, Qty, Rate (Rs), Amount (Rs)) */}

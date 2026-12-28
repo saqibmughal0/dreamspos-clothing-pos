@@ -6,6 +6,8 @@ import CommonFooter from '../../../core/common/footer/commonFooter';
 import { apiClient } from '../../../core/apiClient';
 import { extractApiError } from '../../../core/utils/businessSettings';
 import BranchPricingAccessSection from './BranchPricingAccessSection';
+import StockTransferPricingSection from './StockTransferPricingSection';
+import { normalizeStockTransferPricingConfig } from '../../../core/utils/stockTransferPricing';
 
 const DEFAULT_RECEIPT = {
     headerMessage: '',
@@ -37,6 +39,11 @@ const PosSettings = () => {
     const [togglingPricing, setTogglingPricing] = useState(false);
     const [pricingError, setPricingError] = useState('');
     const [pricingSuccess, setPricingSuccess] = useState('');
+
+    // Stock Transfer Pricing Control state (OFF by default, Wholesale Price default, Super Admin controlled)
+    const [stockTransferPricing, setStockTransferPricing] = useState(() =>
+        normalizeStockTransferPricingConfig(null)
+    );
 
     const isSuperAdmin = (() => {
         try {
@@ -107,6 +114,7 @@ const PosSettings = () => {
             setPolicies(loadedPolicies);
             setSavedState({ receipt: loadedReceipt, policies: loadedPolicies });
             setCustomerPricingEnabled(Boolean(s.customerPricing?.enabled));
+            setStockTransferPricing(normalizeStockTransferPricingConfig(s.stockTransferPricing));
         } catch (err) {
             setError(extractApiError(err, 'Failed to load POS and receipt settings.'));
         } finally {
@@ -650,6 +658,13 @@ const PosSettings = () => {
 
                                         {/* Branch-Based Pricing Category Access Section */}
                                         <BranchPricingAccessSection />
+
+                                        {/* Stock Transfer Pricing Control Section */}
+                                        <StockTransferPricingSection
+                                            isSuperAdmin={isSuperAdmin}
+                                            initialConfig={stockTransferPricing}
+                                            onConfigSaved={(updated) => setStockTransferPricing(updated)}
+                                        />
 
                                         {/* Cash Registers Management Section */}
                                         <div className="mt-4 pt-4 border-top">

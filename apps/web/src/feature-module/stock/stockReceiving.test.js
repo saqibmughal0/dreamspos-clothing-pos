@@ -98,6 +98,19 @@ describe("Stock Receiving Page UI, Date Filters & Destination-Based Cashier Perm
     expect(canUserReceiveTransfer(completedTransfer, azamCashier)).toBe(false);
     expect(canUserReceiveTransfer(canalToAzam, superAdmin)).toBe(true);
     expect(canUserReceiveTransfer(canalToAzam, accountant)).toBe(false);
+
+    // INVENTORY role (branch-assigned and Central All Stores) is strictly view-only across all 4 transfer types
+    const branchInventory = { id: "inv1", role: "INVENTORY", storeId: "store-azam", branchScope: "SINGLE_STORE", isActive: true };
+    const centralInventory = { id: "inv2", role: "INVENTORY", storeId: null, branchScope: "CENTRAL", isActive: true };
+    const whToWh = { id: "t4", status: "IN_TRANSIT", pendingQty: 50, fromStoreId: null, toStoreId: null };
+    const whToStore = { id: "t5", status: "IN_TRANSIT", pendingQty: 50, fromStoreId: null, toStoreId: "store-azam" };
+    const storeToWh = { id: "t6", status: "PARTIALLY_RECEIVED", pendingQty: 20, fromStoreId: "store-azam", toStoreId: null };
+
+    for (const tr of [canalToAzam, azamToCanal, whToWh, whToStore, storeToWh]) {
+      expect(canUserReceiveTransfer(tr, branchInventory)).toBe(false);
+      expect(canUserReceiveTransfer(tr, centralInventory)).toBe(false);
+      expect(canUserReceiveTransfer(tr, superAdmin)).toBe(true);
+    }
   });
 
   it("includes Receiver Details section inside Receive Stock modal directly below product table and above Receiving Notes", () => {

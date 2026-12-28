@@ -8,6 +8,11 @@ import {
   isMultiBranchRole,
   UNASSIGNED_STORE_SETUP_MESSAGE,
 } from "../../utils/branchScope";
+import { settingsService } from "../settings/settings.service";
+import {
+  getStockTransferPricingLabel,
+  resolveTransferItemsPricing,
+} from "../../utils/stockTransferPricing";
 
 export class InventoryService {
   /**
@@ -547,6 +552,22 @@ export class InventoryService {
         );
       }
 
+      const pricingConfig = await settingsService.getStockTransferPricingConfig(companyId);
+
+      // Preload all products for authoritative pricing resolution & validation before stock movement
+      const products = await tx.product.findMany({
+        where: { id: { in: input.items.map(i => i.productId) }, companyId }
+      });
+      const prodMap = new Map(products.map(p => [p.id, p]));
+      for (const item of input.items) {
+        if (!prodMap.has(item.productId)) {
+          throw new AppError(404, `Product not found for your company: ${item.productId}`);
+        }
+      }
+
+      // Resolve authoritative unit prices & validate missing configured prices before creating transfer
+      const pricingResolution = resolveTransferItemsPricing(pricingConfig, prodMap, input.items);
+
       const transferNumber =
         input.transferNumber && input.transferNumber.trim()
           ? input.transferNumber.trim()
@@ -560,6 +581,7 @@ export class InventoryService {
           toWarehouseId: input.toWarehouseId,
           transferNumber,
           shippingCharge: input.shippingCharge || 0,
+          pricingBasis: pricingResolution.pricingBasis,
           notes: input.notes || null,
           status: "COMPLETED"
         }
@@ -567,12 +589,7 @@ export class InventoryService {
 
       // Transfer each item with concurrency-safe atomic conditional deduction
       for (const item of input.items) {
-        const product = await tx.product.findFirst({
-          where: { id: item.productId, companyId }
-        });
-        if (!product) {
-          throw new AppError(404, `Product not found for your company: ${item.productId}`);
-        }
+        const product = prodMap.get(item.productId)!;
 
         if (item.variantId) {
           const variant = await tx.productVariant.findFirst({
@@ -583,17 +600,14 @@ export class InventoryService {
           }
         }
 
-        const unitCost = item.unitCost !== undefined ? item.unitCost : Number(product.costPrice || 0);
-        const rawUnitPrice =
-          (item as any).unitPrice !== undefined && (item as any).unitPrice !== null
-            ? Number((item as any).unitPrice)
-            : product.sellingPrice !== undefined && product.sellingPrice !== null
-              ? Number(product.sellingPrice)
-              : null;
+        const resolvedPricing = pricingResolution.resolvedByProductId.get(item.productId)!;
+        const unitCost = resolvedPricing.unitCost;
+        const rawUnitPrice = resolvedPricing.unitPrice;
+        const appliedPricingCategory = resolvedPricing.appliedPricingCategory;
         if (rawUnitPrice !== null && (!Number.isFinite(rawUnitPrice) || rawUnitPrice < 0)) {
           throw new AppError(400, "Transfer item price must be a valid non-negative number.");
         }
-        const subtotal = item.quantity * unitCost;
+        const subtotal = resolvedPricing.subtotal;
 
         // Atomic concurrency-safe deduction from source warehouse (protects reserved stock & prevents negative stock)
         const balRes = await deductAvailableSellableStockTx(
@@ -661,6 +675,7 @@ export class InventoryService {
             quantity: item.quantity,
             unitCost,
             unitPrice: rawUnitPrice,
+            appliedPricingCategory,
             subtotal
           }
         });
@@ -994,7 +1009,21 @@ export class InventoryService {
       }
     }
 
-    return { imported, skipped, failed, results };
+    const pricingConfig = await settingsService.getStockTransferPricingConfig(companyId);
+
+    return {
+      imported,
+      skipped,
+      failed,
+      results,
+      pricingControl: {
+        enabled: pricingConfig.enabled,
+        defaultPricingCategory: pricingConfig.defaultPricingCategory,
+        pricingBasisLabel: pricingConfig.enabled
+          ? getStockTransferPricingLabel(pricingConfig.defaultPricingCategory)
+          : null,
+      },
+    };
   }
 
   /**
@@ -1206,6 +1235,8 @@ export class InventoryService {
           toLocationName,
           toLocationLabel,
           shippingCharge: Number(t.shippingCharge),
+          pricingBasis: (t as any).pricingBasis || null,
+          pricingBasisLabel: getStockTransferPricingLabel((t as any).pricingBasis),
           status: t.status,
           itemCount: t.items.length,
           totalQuantity: t.items.reduce((sum, i) => sum + Number(i.quantity), 0),
@@ -1226,6 +1257,7 @@ export class InventoryService {
             unitCost: Number(i.unitCost),
             unitPrice:
               i.unitPrice !== null && i.unitPrice !== undefined ? Number(i.unitPrice) : null,
+            appliedPricingCategory: (i as any).appliedPricingCategory || null,
             currentSellingPrice:
               i.product?.sellingPrice !== null && i.product?.sellingPrice !== undefined
                 ? Number(i.product.sellingPrice)
@@ -1458,6 +1490,14 @@ export class InventoryService {
         taxRate: Number(p.taxRate || 0),
         taxType: p.taxType || "EXCLUSIVE",
         costPrice,
+        superWholesalePrice:
+          (p as any).superWholesalePrice !== null && (p as any).superWholesalePrice !== undefined
+            ? Number((p as any).superWholesalePrice)
+            : null,
+        wholesalePrice:
+          (p as any).wholesalePrice !== null && (p as any).wholesalePrice !== undefined
+            ? Number((p as any).wholesalePrice)
+            : null,
         sellingPrice,
         costValue,
         retailValue,

@@ -455,6 +455,7 @@ model StockTransfer {
   transferNumber  String   @unique @map("transfer_number")
   status          String   @default("COMPLETED")
   shippingCharge    Decimal   @default(0.0000) @map("shipping_charge") @db.Decimal(14, 4)
+  pricingBasis      String?   @map("pricing_basis")
   notes             String?   @db.Text
   dispatchedAt      DateTime? @map("dispatched_at")
   dispatchedById    String?   @map("dispatched_by_id")
@@ -485,6 +486,7 @@ model StockTransferItem {
   quantity   Decimal  @db.Decimal(14, 4)
   unitCost   Decimal  @default(0.0000) @map("unit_cost") @db.Decimal(14, 4)
   unitPrice  Decimal? @map("unit_price") @db.Decimal(14, 4)
+  appliedPricingCategory String? @map("applied_pricing_category")
   subtotal   Decimal  @default(0.0000) @db.Decimal(14, 4)
 
   transfer     StockTransfer              @relation(fields: [transferId], references: [id], onDelete: Cascade)

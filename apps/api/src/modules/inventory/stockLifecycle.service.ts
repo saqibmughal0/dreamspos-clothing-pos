@@ -9,6 +9,12 @@ import {
 import { inventoryService } from "./inventory.service";
 import { stockNotificationsService } from "./stockNotifications.service";
 import { parseKarachiDateRange } from "../finance/finance.service";
+import { settingsService } from "../settings/settings.service";
+import {
+  getStockTransferPricingLabel,
+  resolveTransferItemsPricing,
+  roundMoney2,
+} from "../../utils/stockTransferPricing";
 
 export type TransferLocationType = "WAREHOUSE" | "STORE";
 
@@ -305,28 +311,32 @@ export class StockLifecycleService {
       }
     }
 
-    const products = await prisma.product.findMany({
-      where: { id: { in: input.items.map((i) => i.productId) }, companyId },
-      include: { unit: true },
-    });
+    const [products, pricingConfig] = await Promise.all([
+      prisma.product.findMany({
+        where: { id: { in: input.items.map((i) => i.productId) }, companyId },
+        include: { unit: true },
+      }),
+      settingsService.getStockTransferPricingConfig(companyId),
+    ]);
     const prodMap = new Map(products.map((p) => [p.id, p]));
 
-    const itemCreates = input.items.map((it) => {
+    for (const it of input.items) {
       const prod = prodMap.get(it.productId);
       if (!prod) throw new NotFoundError(`Product not found for your company: ${it.productId}`);
       validateWholeNumberForPieces(Number(it.quantity), prod.unit?.shortName, prod.unit?.allowDecimal);
-      const unitCost = it.unitCost !== undefined ? Number(it.unitCost) : Number(prod.costPrice || 0);
-      let unitPrice: number | null = null;
-      if (it.unitPrice !== undefined && it.unitPrice !== null) {
+      if (!pricingConfig.enabled && it.unitPrice !== undefined && it.unitPrice !== null) {
         const parsedPrice = Number(it.unitPrice);
         if (!Number.isFinite(parsedPrice) || parsedPrice < 0) {
           throw new BadRequestError("Transfer item price must be a valid non-negative number.");
         }
-        unitPrice = parsedPrice;
-      } else if (prod.sellingPrice !== undefined && prod.sellingPrice !== null) {
-        const prodPrice = Number(prod.sellingPrice);
-        unitPrice = Number.isFinite(prodPrice) && prodPrice >= 0 ? prodPrice : null;
       }
+    }
+
+    const pricingResolution = resolveTransferItemsPricing(pricingConfig, prodMap, input.items);
+
+    const itemCreates = input.items.map((it) => {
+      const prod = prodMap.get(it.productId)!;
+      const resolvedPricing = pricingResolution.resolvedByProductId.get(prod.id)!;
       return {
         productId: prod.id,
         ...(it.variantId ? { variantId: it.variantId } : {}),
@@ -335,9 +345,10 @@ export class StockLifecycleService {
         receivedSellableQty: 0,
         receivedDamagedQty: 0,
         missingResolvedQty: 0,
-        unitCost,
-        unitPrice,
-        subtotal: Number(it.quantity) * unitCost,
+        unitCost: resolvedPricing.unitCost,
+        unitPrice: resolvedPricing.unitPrice,
+        appliedPricingCategory: resolvedPricing.appliedPricingCategory,
+        subtotal: resolvedPricing.subtotal,
       };
     });
 
@@ -351,6 +362,7 @@ export class StockLifecycleService {
         transferNumber,
         status: "DRAFT",
         shippingCharge: Number(input.shippingCharge || 0),
+        pricingBasis: pricingResolution.pricingBasis,
         expectedArrivalAt: input.expectedArrivalAt ? new Date(input.expectedArrivalAt) : null,
         notes: input.notes || null,
         items: { create: itemCreates },
@@ -476,28 +488,32 @@ export class StockLifecycleService {
       }
     }
 
-    const products = await prisma.product.findMany({
-      where: { id: { in: input.items.map((i) => i.productId) }, companyId },
-      include: { unit: true },
-    });
+    const [products, pricingConfig] = await Promise.all([
+      prisma.product.findMany({
+        where: { id: { in: input.items.map((i) => i.productId) }, companyId },
+        include: { unit: true },
+      }),
+      settingsService.getStockTransferPricingConfig(companyId),
+    ]);
     const prodMap = new Map(products.map((p) => [p.id, p]));
 
-    const itemCreates = input.items.map((it) => {
+    for (const it of input.items) {
       const prod = prodMap.get(it.productId);
       if (!prod) throw new NotFoundError(`Product not found for your company: ${it.productId}`);
       validateWholeNumberForPieces(Number(it.quantity), prod.unit?.shortName, prod.unit?.allowDecimal);
-      const unitCost = it.unitCost !== undefined ? Number(it.unitCost) : Number(prod.costPrice || 0);
-      let unitPrice: number | null = null;
-      if (it.unitPrice !== undefined && it.unitPrice !== null) {
+      if (!pricingConfig.enabled && it.unitPrice !== undefined && it.unitPrice !== null) {
         const parsedPrice = Number(it.unitPrice);
         if (!Number.isFinite(parsedPrice) || parsedPrice < 0) {
           throw new BadRequestError("Transfer item price must be a valid non-negative number.");
         }
-        unitPrice = parsedPrice;
-      } else if (prod.sellingPrice !== undefined && prod.sellingPrice !== null) {
-        const prodPrice = Number(prod.sellingPrice);
-        unitPrice = Number.isFinite(prodPrice) && prodPrice >= 0 ? prodPrice : null;
       }
+    }
+
+    const pricingResolution = resolveTransferItemsPricing(pricingConfig, prodMap, input.items);
+
+    const itemCreates = input.items.map((it) => {
+      const prod = prodMap.get(it.productId)!;
+      const resolvedPricing = pricingResolution.resolvedByProductId.get(prod.id)!;
       return {
         transferId,
         productId: prod.id,
@@ -507,9 +523,10 @@ export class StockLifecycleService {
         receivedSellableQty: 0,
         receivedDamagedQty: 0,
         missingResolvedQty: 0,
-        unitCost,
-        unitPrice,
-        subtotal: Number(it.quantity) * unitCost,
+        unitCost: resolvedPricing.unitCost,
+        unitPrice: resolvedPricing.unitPrice,
+        appliedPricingCategory: resolvedPricing.appliedPricingCategory,
+        subtotal: resolvedPricing.subtotal,
       };
     });
 
@@ -591,6 +608,7 @@ export class StockLifecycleService {
           toWarehouseId: toWh.id,
           status: "DRAFT",
           shippingCharge: Number(input.shippingCharge || 0),
+          pricingBasis: pricingResolution.pricingBasis,
           expectedArrivalAt: input.expectedArrivalAt ? new Date(input.expectedArrivalAt) : null,
           notes: input.notes !== undefined ? (input.notes || null) : existing.notes,
           items: {
@@ -761,8 +779,11 @@ export class StockLifecycleService {
     companyId: string,
     transferId: string,
     userId?: string,
-    actor?: TransferActor
+    actor?: TransferActor,
+    options?: { confirmUpdatedPrices?: boolean }
   ) {
+    const pricingConfig = await settingsService.getStockTransferPricingConfig(companyId);
+
     const result = await prisma.$transaction(async (tx) => {
       if (typeof (tx as any).$queryRaw === "function") {
         await (tx as any).$queryRaw`SELECT id FROM stock_transfers WHERE id = ${transferId} AND company_id = ${companyId} FOR UPDATE`;
@@ -809,6 +830,68 @@ export class StockLifecycleService {
         );
       }
 
+      // Validate current pricing configuration & applicable product prices at draft confirmation
+      let updatedPricingResolution: ReturnType<typeof resolveTransferItemsPricing> | null = null;
+      if (pricingConfig.enabled) {
+        const prodMap = new Map(transfer.items.map((it) => [it.productId, it.product]));
+        updatedPricingResolution = resolveTransferItemsPricing(
+          pricingConfig,
+          prodMap,
+          transfer.items.map((it) => ({
+            productId: it.productId,
+            quantity: Number(it.quantity),
+            unitCost: Number(it.unitCost || 0),
+          }))
+        );
+
+        const changes: Array<{
+          productId: string;
+          articleCode: string | null;
+          productName: string;
+          quantity: number;
+          previousPrice: number | null;
+          updatedPrice: number | null;
+          previousBasis: string | null;
+          updatedBasis: string | null;
+        }> = [];
+
+        const existingTransferBasis = (transfer as any).pricingBasis || null;
+        for (const it of transfer.items) {
+          const resolved = updatedPricingResolution.resolvedByProductId.get(it.productId)!;
+          const prevPrice =
+            it.unitPrice !== null && it.unitPrice !== undefined ? roundMoney2(Number(it.unitPrice)) : null;
+          const nextPrice = resolved.unitPrice !== null ? roundMoney2(resolved.unitPrice) : null;
+          const prevBasis = (it as any).appliedPricingCategory || existingTransferBasis || null;
+          const nextBasis = resolved.appliedPricingCategory || null;
+
+          if (prevPrice !== nextPrice || prevBasis !== nextBasis) {
+            changes.push({
+              productId: it.productId,
+              articleCode: it.product?.articleCode || it.product?.sku || null,
+              productName: it.product?.name || "Product",
+              quantity: Number(it.quantity),
+              previousPrice: prevPrice,
+              updatedPrice: nextPrice,
+              previousBasis: prevBasis,
+              updatedBasis: nextBasis,
+            });
+          }
+        }
+
+        if (changes.length > 0 && !options?.confirmUpdatedPrices) {
+          const basisLabel = getStockTransferPricingLabel(pricingConfig.defaultPricingCategory) || pricingConfig.defaultPricingCategory;
+          const err: any = new Error(
+            `Transfer prices or pricing basis (${basisLabel}) have changed since this draft was saved. Please review the updated prices before confirming.`
+          );
+          err.statusCode = 409;
+          err.code = "DRAFT_PRICES_CHANGED";
+          err.pricingBasis = pricingConfig.defaultPricingCategory;
+          err.pricingBasisLabel = basisLabel;
+          err.changes = changes;
+          throw err;
+        }
+      }
+
       let totalDispatchedQty = 0;
 
       for (const item of transfer.items) {
@@ -834,9 +917,19 @@ export class StockLifecycleService {
           );
         }
 
+        const resolvedItemPricing = updatedPricingResolution?.resolvedByProductId.get(item.productId);
         await tx.stockTransferItem.update({
           where: { id: item.id },
-          data: { dispatchedQty: qty },
+          data: {
+            dispatchedQty: qty,
+            ...(resolvedItemPricing
+              ? {
+                  unitPrice: resolvedItemPricing.unitPrice,
+                  appliedPricingCategory: resolvedItemPricing.appliedPricingCategory,
+                  subtotal: resolvedItemPricing.subtotal,
+                }
+              : {}),
+          },
         });
 
         await tx.stockMovement.create({
@@ -864,6 +957,9 @@ export class StockLifecycleService {
           status: "IN_TRANSIT",
           dispatchedAt: new Date(),
           dispatchedById: userId || null,
+          ...(updatedPricingResolution
+            ? { pricingBasis: updatedPricingResolution.pricingBasis }
+            : {}),
         },
         include: {
           fromWarehouse: true,
@@ -925,7 +1021,9 @@ export class StockLifecycleService {
     actor?: TransferActor
   ) {
     const draft = await this.createDraftTransfer(companyId, input, userId, actor);
-    const dispatched = await this.dispatchTransfer(companyId, draft.id, userId, actor);
+    const dispatched = await this.dispatchTransfer(companyId, draft.id, userId, actor, {
+      confirmUpdatedPrices: true,
+    });
     return {
       ...dispatched,
       fromLocationType: draft.fromLocationType,
@@ -1012,6 +1110,14 @@ export class StockLifecycleService {
     }
     if (!isActiveUser) {
       throw new ForbiddenError("Your user account is inactive and cannot receive stock.");
+    }
+
+    // INVENTORY role (including Central All Stores) has view/monitoring access only to Stock Receiving
+    const effectiveActorRole = String(recordedByRole || actor?.role || "").trim().toUpperCase();
+    if (effectiveActorRole === "INVENTORY") {
+      throw new ForbiddenError(
+        "Users with the INVENTORY role have view-only access to Stock Receiving and are not authorized to receive stock."
+      );
     }
 
     let physicalReceiverName: string;
@@ -2534,6 +2640,7 @@ export class StockLifecycleService {
         unitCost: Number(i.unitCost || 0),
         unitPrice:
           i.unitPrice !== null && i.unitPrice !== undefined ? Number(i.unitPrice) : null,
+        appliedPricingCategory: (i as any).appliedPricingCategory || null,
         subtotal: Number(i.subtotal || 0),
       };
     });
@@ -2561,6 +2668,8 @@ export class StockLifecycleService {
       toLocationLabel: toDisp.label,
       status: t.status,
       shippingCharge: Number(t.shippingCharge || 0),
+      pricingBasis: (t as any).pricingBasis || null,
+      pricingBasisLabel: getStockTransferPricingLabel((t as any).pricingBasis),
       notes: t.notes || "",
       totalArticles: items.length,
       totalQuantity: items.reduce((s: number, i: any) => s + i.quantity, 0),

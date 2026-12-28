@@ -67,7 +67,8 @@ export class StockLifecycleController {
         req.user!.companyId,
         String(req.params.id),
         req.user!.id,
-        { id: req.user!.id, role: req.user!.role, storeId: req.user!.storeId, branchScope: req.user!.branchScope }
+        { id: req.user!.id, role: req.user!.role, storeId: req.user!.storeId, branchScope: req.user!.branchScope },
+        { confirmUpdatedPrices: Boolean(req.body?.confirmUpdatedPrices) }
       );
       res.status(200).json({ success: true, data });
     } catch (err) {
